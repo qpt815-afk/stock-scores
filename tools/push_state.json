@@ -289,19 +289,19 @@
    "total": 82
   },
   "AAPL": {
-   "date": "2026-11-04",
-   "gate": "watch",
-   "total": 65
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 71
   },
   "ABBV": {
-   "date": "2026-11-03",
-   "gate": "below",
-   "total": 68
-  },
-  "AMAT": {
-   "date": "2026-12-01",
+   "date": "2026-12-02",
    "gate": "ok",
    "total": 75
+  },
+  "AMAT": {
+   "date": "2026-12-02",
+   "gate": "watch",
+   "total": 58
   },
   "AMD": {
    "date": "2026-12-01",
@@ -309,14 +309,14 @@
    "total": 66
   },
   "AMGN": {
-   "date": "2026-11-24",
-   "gate": "watch",
-   "total": 68
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 81
   },
   "AMZN": {
-   "date": "2026-12-01",
-   "gate": "watch",
-   "total": 69
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 83
   },
   "ANET": {
    "date": "2026-11-11",
@@ -399,14 +399,14 @@
    "total": 77
   },
   "HD": {
-   "date": "2026-11-06",
-   "gate": "watch",
-   "total": 57
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 71
   },
   "IBM": {
-   "date": "2026-11-28",
-   "gate": "below",
-   "total": 57
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 68
   },
   "INTC": {
    "date": "2026-12-01",
@@ -434,19 +434,19 @@
    "total": 60
   },
   "LLY": {
-   "date": "2026-11-04",
-   "gate": "watch",
-   "total": 64
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 75
   },
   "LRCX": {
-   "date": "2026-12-01",
-   "gate": "ok",
-   "total": 80
+   "date": "2026-12-02",
+   "gate": "watch",
+   "total": 59
   },
   "MA": {
-   "date": "2026-11-04",
-   "gate": "watch",
-   "total": 64
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 75
   },
   "META": {
    "date": "2026-11-28",
@@ -484,9 +484,9 @@
    "total": 69
   },
   "ORCL": {
-   "date": "2026-12-01",
-   "gate": "ok",
-   "total": 76
+   "date": "2026-12-02",
+   "gate": "watch",
+   "total": 59
   },
   "PANW": {
    "date": "2026-11-20",
@@ -509,9 +509,9 @@
    "total": 0
   },
   "RTX": {
-   "date": "2026-11-21",
-   "gate": "watch",
-   "total": 58
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 78
   },
   "SPCX": {
    "date": "2026-11-26",
@@ -529,9 +529,9 @@
    "total": 51
   },
   "TXN": {
-   "date": "2026-12-01",
-   "gate": "watch",
-   "total": 69
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 79
   },
   "UNH": {
    "date": "2026-11-28",
@@ -539,9 +539,9 @@
    "total": 67
   },
   "V": {
-   "date": "2026-11-26",
-   "gate": "watch",
-   "total": 54
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 71
   },
   "WFC": {
    "date": "2026-11-26",
@@ -549,9 +549,9 @@
    "total": 64
   },
   "WMT": {
-   "date": "2026-11-05",
-   "gate": "watch",
-   "total": 67
+   "date": "2026-12-02",
+   "gate": "ok",
+   "total": 72
   },
   "XOM": {
    "date": "2026-11-28",
@@ -559,5 +559,5 @@
    "total": 60
   }
  },
- "updated_at": "2026-12-01T20:59:37+09:00"
+ "updated_at": "2026-12-02T17:15:19+09:00"
 }
