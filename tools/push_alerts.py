@@ -26,6 +26,8 @@ v3.5 (2026-11-18) — "알림이 안 온다" 수정
   - --test CODE: 앱 알림 카드에 보이는 '테스트 코드'의 기기 1대(토픽 t_<CODE>)에만 테스트 알림 1건. 기준선·브리핑과 무관.
   - 브리핑도 priority high(화면 꺼진 Doze 상태에서 늦게 뜨던 것 방지). iOS 대비 apns sound 지정.
   - 월요일 아침 브리핑이 '🇺🇸 휴장' 으로 나가던 것 수정(그 시각 뉴욕은 일요일 저녁일 뿐 — 직전 거래일 결과를 보여준다).
+  - (2026-12-03) 검토제외 드나듦은 '67점 → 검토제외' / '검토제외 → 67점' 으로 알린다. 총점이 0 으로 바뀌는 것이라
+    '67→0점 (-67)'·'0→67점 (+67)' 이 폭락·급등처럼 읽혔고(10/15~12/02 알림의 약 20%), 본문에 'EXCLUDE' 영문이 나갔다.
 
 사용
   python tools/push_alerts.py --auto                       # 워크플로(점수 갱신 직후 · 예비 cron)
@@ -76,7 +78,11 @@ def label_of(row: dict) -> str:
 
 def type_label(row: dict) -> str:
     t = row.get("type_v3_0") or row.get("type") or ""
-    return {"A": "추세추종형", "B": "바닥회복형", "C": "박스권형"}.get(t, t)
+    return {"A": "추세추종형", "B": "바닥회복형", "C": "박스권형", "EXCLUDE": ""}.get(t, t)
+
+
+def joined(*parts) -> str:
+    return " · ".join(p for p in parts if p)
 
 
 def load_json(p: Path, default):
@@ -172,14 +178,20 @@ def detect_changes(scores: dict, state: dict, market: str, today: str):
 
 
 def build_score_message(a: dict) -> dict:
-    sign = "+" if a["d"] > 0 else ""
     flag = "🇰🇷" if a["market"] == "kr" else "🇺🇸"
-    title = f"{flag} {a['name']} {int(round(a['old']))}→{int(round(a['new']))}점 ({sign}{a['d']})"
-    if a["ok_change"]:
-        trans = "기준충족 진입" if a["new_gate"] == "ok" else "기준충족 이탈"
-        body = f"{trans} · {a['type']} · {a['reason']}".strip(" ·")
+    old, new = int(round(a["old"])), int(round(a["new"]))
+    trans = ("기준충족 진입" if a["new_gate"] == "ok" else "기준충족 이탈") if a["ok_change"] else ""
+    if a["new_gate"] == "exclude" and a["old_gate"] != "exclude":
+        # 검토제외는 총점을 0 으로 두는 '상태'다. '67→0점 (-67)' 처럼 폭락으로 읽히지 않게 상태로 알린다.
+        title = f"{flag} {a['name']} {old}점 → 검토제외"
+        body = joined(trans, a["reason"] or "검토 조건에서 벗어남")
+    elif a["old_gate"] == "exclude" and a["new_gate"] != "exclude":
+        title = f"{flag} {a['name']} 검토제외 → {new}점"
+        body = joined(trans or a["label"], a["type"], a["reason"])
     else:
-        body = f"{a['label']} · {a['type']} · {a['reason']}".strip(" ·")
+        sign = "+" if a["d"] > 0 else ""
+        title = f"{flag} {a['name']} {old}→{new}점 ({sign}{a['d']})"
+        body = joined(trans or a["label"], a["type"], a["reason"])
     return {
         "topic": topic_of(a["ticker"]),
         "notification": {"title": title[:80], "body": body[:120]},
