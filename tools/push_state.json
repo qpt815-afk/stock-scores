@@ -289,9 +289,9 @@
    "total": 82
   },
   "AAPL": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 71
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 59
   },
   "ABBV": {
    "date": "2026-12-02",
@@ -299,14 +299,14 @@
    "total": 75
   },
   "AMAT": {
-   "date": "2026-12-02",
-   "gate": "watch",
-   "total": 58
+   "date": "2026-12-03",
+   "gate": "ok",
+   "total": 78
   },
   "AMD": {
-   "date": "2026-12-01",
-   "gate": "ok",
-   "total": 66
+   "date": "2026-12-03",
+   "gate": "risk",
+   "total": 71
   },
   "AMGN": {
    "date": "2026-12-02",
@@ -324,9 +324,9 @@
    "total": 0
   },
   "AVGO": {
-   "date": "2026-12-01",
-   "gate": "ok",
-   "total": 73
+   "date": "2026-12-03",
+   "gate": "risk",
+   "total": 74
   },
   "AXP": {
    "date": "2026-11-17",
@@ -334,14 +334,14 @@
    "total": 56
   },
   "BAC": {
-   "date": "2026-12-01",
-   "gate": "ok",
-   "total": 66
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 46
   },
   "BRK-B": {
-   "date": "2026-11-04",
-   "gate": "watch",
-   "total": 69
+   "date": "2026-12-03",
+   "gate": "ok",
+   "total": 73
   },
   "CAT": {
    "date": "2026-11-28",
@@ -349,9 +349,9 @@
    "total": 75
   },
   "COST": {
-   "date": "2026-11-04",
-   "gate": "watch",
-   "total": 64
+   "date": "2026-12-03",
+   "gate": "ok",
+   "total": 73
   },
   "CRWD": {
    "date": "2026-11-06",
@@ -374,9 +374,9 @@
    "total": 68
   },
   "GE": {
-   "date": "2026-11-24",
-   "gate": "watch",
-   "total": 54
+   "date": "2026-12-03",
+   "gate": "ok",
+   "total": 71
   },
   "GEV": {
    "date": "2026-10-31",
@@ -399,14 +399,14 @@
    "total": 77
   },
   "HD": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 71
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 67
   },
   "IBM": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 68
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 62
   },
   "INTC": {
    "date": "2026-12-01",
@@ -439,9 +439,9 @@
    "total": 75
   },
   "LRCX": {
-   "date": "2026-12-02",
-   "gate": "watch",
-   "total": 59
+   "date": "2026-12-03",
+   "gate": "ok",
+   "total": 81
   },
   "MA": {
    "date": "2026-12-02",
@@ -449,9 +449,9 @@
    "total": 75
   },
   "META": {
-   "date": "2026-11-28",
-   "gate": "setup",
-   "total": 65
+   "date": "2026-12-03",
+   "gate": "exclude",
+   "total": 0
   },
   "MRK": {
    "date": "2026-11-26",
@@ -504,9 +504,9 @@
    "total": 65
   },
   "PM": {
-   "date": "2026-12-01",
-   "gate": "exclude",
-   "total": 0
+   "date": "2026-12-03",
+   "gate": "setup",
+   "total": 67
   },
   "RTX": {
    "date": "2026-12-02",
@@ -519,9 +519,9 @@
    "total": 61
   },
   "TMO": {
-   "date": "2026-11-24",
-   "gate": "watch",
-   "total": 58
+   "date": "2026-12-03",
+   "gate": "ok",
+   "total": 77
   },
   "TSLA": {
    "date": "2026-11-24",
@@ -539,9 +539,9 @@
    "total": 67
   },
   "V": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 71
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 69
   },
   "WFC": {
    "date": "2026-11-26",
@@ -559,5 +559,5 @@
    "total": 60
   }
  },
- "updated_at": "2026-12-03T03:23:10+09:00"
+ "updated_at": "2026-12-03T21:52:20+09:00"
 }
