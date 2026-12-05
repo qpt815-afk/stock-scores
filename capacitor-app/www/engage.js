@@ -149,7 +149,7 @@
     ensureChannels: async function () {
       var P = window.MSNative.Push;
       try {
-        await P.createChannel({ id: "score", name: "관심종목 점수 변동", description: "관심종목 점수가 크게 바뀌거나 기준충족에 들어오고 나갈 때 (하루 1~2회)", importance: 4, visibility: 1, vibration: true });
+        await P.createChannel({ id: "score", name: "관심종목 점수 변동", description: "관심종목 점수가 크게 바뀌거나 기준충족에 들어오고 나간 변화가 이틀 이어질 때 (하루 1~2회)", importance: 4, visibility: 1, vibration: true });
         await P.createChannel({ id: "brief", name: "아침 브리핑", description: "장 시작 전 한·미 시장 점수 요약 (평일 08:30)", importance: 3, visibility: 1 });
       } catch (e) {}   // iOS·안드로이드 7 이하는 채널이 없다
     },
