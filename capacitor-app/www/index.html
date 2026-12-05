@@ -1158,7 +1158,7 @@ function WatchCard({ data, watchList, pushOn, pushAvail, pushBusy, enablePush, o
     /*#__PURE__*/React.createElement("div", { className: "wcard-h" },
       /*#__PURE__*/React.createElement("span", { className: "l" }, "내 관심종목"),
       /*#__PURE__*/React.createElement("span", { className: "r" }, rows.length ? rows.length + "종목 · 탭하면 근거 보기" : "")),
-    rows.length === 0 ? /*#__PURE__*/React.createElement("div", { className: "wempty" }, "관심종목을 등록해 두면 점수가 ±10점 넘게 움직이거나 기준충족에 들어오고 나갈 때 알려드려요.",
+    rows.length === 0 ? /*#__PURE__*/React.createElement("div", { className: "wempty" }, "관심종목을 등록해 두면 점수가 ±10점 넘게 움직이거나 기준충족에 들어오고 나간 변화가 이틀 이어질 때 알려드려요.",
         /*#__PURE__*/React.createElement("div", { className: "wbtn-row" }, /*#__PURE__*/React.createElement("button", { className: "btn-s gold", onClick: onPick }, "종목 고르기")))
       : rows.map(({ m, x }) => {
         const s = STATUS[x.gate_v3_0] || STATUS[x.gate] || STATUS.pending;
@@ -1198,7 +1198,7 @@ function Onboard({ data, pick, setPick, finish, native }) {
   return /*#__PURE__*/React.createElement("div", { className: "onb-bg", onClick: e => { if (e.target === e.currentTarget) finish(true); } },
     /*#__PURE__*/React.createElement("div", { className: "onb" },
       /*#__PURE__*/React.createElement("h2", null, "관심종목 3개만 골라두세요"),
-      /*#__PURE__*/React.createElement("p", null, native ? "점수가 ±10점 넘게 움직이거나 기준충족에 들어오고 나가면 알려드려요. 하루 1~2번, 변동이 있을 때만." : "브리핑 첫 화면에서 점수 변화를 바로 볼 수 있어요. 알림은 앱에서 받을 수 있습니다."),
+      /*#__PURE__*/React.createElement("p", null, native ? "점수가 ±10점 넘게 움직이거나 기준충족에 들어오고 나간 변화가 이틀 이어지면 알려드려요. 하루 1~2번, 변동이 있을 때만." : "브리핑 첫 화면에서 점수 변화를 바로 볼 수 있어요. 알림은 앱에서 받을 수 있습니다."),
       grp("🇰🇷 코스피 시총 상위", kr), grp("🇺🇸 미국 시총 상위", us),
       /*#__PURE__*/React.createElement("div", { className: "acts" },
         /*#__PURE__*/React.createElement("button", { className: "btn-s gold", disabled: !pick.length, onClick: () => finish(false) }, native ? "저장하고 알림 받기" : "저장")),
