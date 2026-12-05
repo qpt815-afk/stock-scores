@@ -299,24 +299,24 @@
    "total": 69
   },
   "AMAT": {
-   "date": "2026-12-04",
-   "gate": "risk",
-   "total": 76
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 52
   },
   "AMD": {
-   "date": "2026-12-04",
-   "gate": "exclude",
-   "total": 0
+   "date": "2026-12-05",
+   "gate": "risk",
+   "total": 61
   },
   "AMGN": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 81
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 66
   },
   "AMZN": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 83
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 61
   },
   "ANET": {
    "date": "2026-11-11",
@@ -324,9 +324,9 @@
    "total": 0
   },
   "AVGO": {
-   "date": "2026-12-03",
-   "gate": "risk",
-   "total": 74
+   "date": "2026-12-05",
+   "gate": "ok",
+   "total": 66
   },
   "AXP": {
    "date": "2026-11-17",
@@ -349,9 +349,9 @@
    "total": 75
   },
   "COST": {
-   "date": "2026-12-03",
-   "gate": "ok",
-   "total": 73
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 68
   },
   "CRWD": {
    "date": "2026-11-06",
@@ -364,9 +364,9 @@
    "total": 0
   },
   "CVX": {
-   "date": "2026-12-04",
+   "date": "2026-12-05",
    "gate": "setup",
-   "total": 88
+   "total": 78
   },
   "DELL": {
    "date": "2026-11-14",
@@ -374,9 +374,9 @@
    "total": 68
   },
   "GE": {
-   "date": "2026-12-03",
-   "gate": "ok",
-   "total": 71
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 64
   },
   "GEV": {
    "date": "2026-10-31",
@@ -414,9 +414,9 @@
    "total": 73
   },
   "JNJ": {
-   "date": "2026-12-04",
-   "gate": "exclude",
-   "total": 0
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 49
   },
   "JPM": {
    "date": "2026-11-28",
@@ -429,24 +429,24 @@
    "total": 52
   },
   "KO": {
-   "date": "2026-11-04",
+   "date": "2026-12-05",
    "gate": "watch",
    "total": 60
   },
   "LLY": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 75
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 69
   },
   "LRCX": {
-   "date": "2026-12-04",
-   "gate": "risk",
-   "total": 78
+   "date": "2026-12-05",
+   "gate": "ok",
+   "total": 69
   },
   "MA": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 75
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 68
   },
   "META": {
    "date": "2026-12-04",
@@ -459,9 +459,9 @@
    "total": 64
   },
   "MS": {
-   "date": "2026-12-01",
-   "gate": "ok",
-   "total": 68
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 44
   },
   "MSFT": {
    "date": "2026-12-04",
@@ -474,19 +474,19 @@
    "total": 72
   },
   "NFLX": {
-   "date": "2026-11-28",
-   "gate": "ok",
-   "total": 78
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 58
   },
   "NVDA": {
-   "date": "2026-12-04",
-   "gate": "risk",
-   "total": 67
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 51
   },
   "ORCL": {
-   "date": "2026-12-04",
-   "gate": "ok",
-   "total": 81
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 61
   },
   "PANW": {
    "date": "2026-11-20",
@@ -494,9 +494,9 @@
    "total": 0
   },
   "PG": {
-   "date": "2026-12-04",
-   "gate": "ok",
-   "total": 75
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 64
   },
   "PLTR": {
    "date": "2026-12-04",
@@ -509,19 +509,19 @@
    "total": 67
   },
   "RTX": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 78
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 65
   },
   "SPCX": {
-   "date": "2026-12-04",
-   "gate": "risk",
-   "total": 74
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 48
   },
   "TMO": {
-   "date": "2026-12-03",
-   "gate": "ok",
-   "total": 77
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 66
   },
   "TSLA": {
    "date": "2026-11-24",
@@ -529,9 +529,9 @@
    "total": 51
   },
   "TXN": {
-   "date": "2026-12-02",
-   "gate": "ok",
-   "total": 79
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 57
   },
   "UNH": {
    "date": "2026-11-28",
@@ -539,9 +539,9 @@
    "total": 67
   },
   "V": {
-   "date": "2026-12-04",
-   "gate": "ok",
-   "total": 71
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 64
   },
   "WFC": {
    "date": "2026-11-26",
@@ -563,5 +563,5 @@
   "kr": "v3.1",
   "us": "v3.1"
  },
- "updated_at": "2026-12-04T19:22:28+09:00"
+ "updated_at": "2026-12-05T11:52:21+09:00"
 }
