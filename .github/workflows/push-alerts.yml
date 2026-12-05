@@ -12,6 +12,7 @@ name: Push alerts (관심종목 점수 변동 · 아침 브리핑)
 #   '19:45 미국 알림'이 새벽 02:40~06:05 에 갔다(2026-11 실측).
 # 무엇: tools/push_alerts.py 가 scores.json 과 tools/push_state.json(마지막 알림 기준선)을 비교해
 #       FCM 토픽(s_<ticker>)으로 점수 변동 알림, brief_kr 로 아침 브리핑을 보낸다. 서버에 사용자 데이터 없음.
+#       변동은 다음 거래일에도 같은 방향일 때만 보낸다(이틀 확인, 2026-12-06) — 첫날 본 변동은 push_state.json 의 pending 에.
 # 비밀: FCM_SERVICE_ACCOUNT (Firebase 콘솔 > 프로젝트 설정 > 서비스 계정 > 새 비공개 키 생성 → JSON 전체).
 #       없으면 dry-run 으로만 돌고 실패하지 않는다(Firebase 설정 전 단계).
 # 기기 테스트: Actions > 이 워크플로 > Run workflow > mode=test, test_code=<앱 '내 관심종목' 카드의 테스트 코드>

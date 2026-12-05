@@ -5,7 +5,8 @@ push_alerts.py — 관심종목 점수 변동 푸시 + 아침 브리핑 (FCM HTT
 동작
   - scores.json 의 현재 점수를 tools/push_state.json(마지막으로 알린 점수)과 비교해
       |총점 변동| >= THRESHOLD(10)  또는  기준충족(ok) 진입/이탈
-    인 종목만 FCM 토픽 `s_<ticker>` 로 1건씩 보낸다 (앱 engage.js 가 관심종목마다 같은 이름의 토픽을 구독).
+    이고 그 변동이 같은 방향으로 CONFIRM_DAYS(2)개 거래일 연속 보인 종목만 FCM 토픽 `s_<ticker>` 로 1건씩 보낸다
+    (앱 engage.js 가 관심종목마다 같은 이름의 토픽을 구독). 첫 거래일에 본 변동은 state 의 pending 에 적어 두고 기다린다.
     각자 자기 관심종목 토픽만 받으므로 한 사람이 한 번에 받는 알림은 많아야 관심종목 수(최대 30)다.
   - 아침 브리핑: 토픽 `brief_kr` 로 시장 요약 1건 (평일 08:30 KST).
   - 서버에는 사용자 데이터가 없다. 누가 무엇을 받는지는 FCM 토픽 구독(기기)이 결정한다.
@@ -28,6 +29,10 @@ v3.5 (2026-11-18) — "알림이 안 온다" 수정
   - 월요일 아침 브리핑이 '🇺🇸 휴장' 으로 나가던 것 수정(그 시각 뉴욕은 일요일 저녁일 뿐 — 직전 거래일 결과를 보여준다).
   - (2026-12-03) 검토제외 드나듦은 '67점 → 검토제외' / '검토제외 → 67점' 으로 알린다. 총점이 0 으로 바뀌는 것이라
     '67→0점 (-67)'·'0→67점 (+67)' 이 폭락·급등처럼 읽혔고(10/15~12/02 알림의 약 20%), 본문에 'EXCLUDE' 영문이 나갔다.
+  - (2026-12-06) 이틀 확인: 기준선 대비 변동이 다음 거래일 점수에도 같은 방향으로 남아 있을 때만 그날 점수로 보낸다.
+    기준충족 진입의 절반이 하루 만에 끝나서, 상한을 없앤 뒤로 같은 종목 알림이 아침·저녁 반대로 가곤 했다(12/04 11종목 중 8종목).
+    10/01~12/04 점수 이력 재생: 알림 1,277→649건, 다음 거래일 반대 알림 28%→0%, 사흘 안 반대 알림 56%→24%,
+    사흘 이상 이어진 기준충족 진입 78건은 모두 알림(평균 0.9거래일 늦게). 점수 계산은 건드리지 않는다.
 
 사용
   python tools/push_alerts.py --auto                       # 워크플로(점수 갱신 직후 · 예비 cron)
@@ -52,6 +57,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCORES = ROOT / "scores.json"
 STATE = ROOT / "tools" / "push_state.json"
 THRESHOLD = 10            # 총점 변동 알림 기준(점)
+CONFIRM_DAYS = 2          # 같은 방향 변동이 이만큼의 거래일에 연속으로 보여야 보낸다(하루 만에 되돌아가는 변동 거르기)
 SYSTEMIC_FRAC = 0.9       # 한 시장에서 이 비율 이상이 한꺼번에 후보면 규칙·데이터 이상으로 보고 보내지 않는다
 SYSTEMIC_MIN_ROWS = 20    #   (비교 가능한 종목이 이만큼은 있을 때만 판단)
 BASELINE_MAX_AGE = 30     # 기준선이 이보다 오래되면 조용히 재설정(일)
@@ -83,6 +89,11 @@ def type_label(row: dict) -> str:
 
 def joined(*parts) -> str:
     return " · ".join(p for p in parts if p)
+
+
+def trade_date_of(scores: dict, market: str, today: str) -> str:
+    """그 시장 점수의 거래일(엔진의 trade_date). 없으면 실행 날짜로 대신한다."""
+    return str((scores.get("trade_date") or {}).get(market) or today)
 
 
 def load_json(p: Path, default):
@@ -132,18 +143,26 @@ def us_closed_for_brief(scores: dict, now: dt.datetime) -> bool:
 def detect_changes(scores: dict, state: dict, market: str, today: str):
     """반환: (candidates, baseline_only, note)
     새 종목·오래된 기준선·점수 규칙 변경은 여기서 기준선만 기록한다(알림 없음).
-    후보(candidates)의 기준선은 호출한 쪽이 발송 성공 뒤에 갱신한다 — 실패한 알림이 다음 실행에서 다시 후보가 되도록."""
+    기준선 대비 변동(±THRESHOLD · 기준충족 진입/이탈)은 state['pending'][market][ticker] = {방향, 본 거래일 수, 마지막 거래일}
+    로 적어 두고, 같은 방향으로 CONFIRM_DAYS 번째 거래일에도 보이면 후보로 낸다. 방향이 바뀌면 새로 세고, 변동이 사라지면 지운다.
+    후보의 기준선 갱신과 대기 삭제는 호출한 쪽이 발송 성공 뒤에 한다 — 실패한 알림이 다음 실행에서 다시 후보가 되도록."""
     rows = scores.get(market) or []
     st = state.setdefault("last", {})
+    pend = state.setdefault("pending", {}).setdefault(market, {})
     vers = state.setdefault("score_version", {})
     ver = str(scores.get("score_version") or "")
     rebase = bool(vers.get(market)) and bool(ver) and vers.get(market) != ver
     if ver:
         vers[market] = ver
-    cands, baseline_only, evaluable = [], 0, 0
+    if rebase:
+        pend.clear()
+    td = trade_date_of(scores, market, today)
+    moved, baseline_only, evaluable, present = [], 0, 0, set()
     for r in rows:
         t = r.get("ticker")
         total = r.get("total")
+        if t:
+            present.add(t)
         if not t or not isinstance(total, (int, float)):
             continue
         g = gate_of(r)
@@ -156,22 +175,39 @@ def detect_changes(scores: dict, state: dict, market: str, today: str):
                 too_old = True
         if not prev or too_old or rebase:
             st[t] = {"total": total, "gate": g, "date": today}
+            pend.pop(t, None)
             baseline_only += 1
             continue
         evaluable += 1
         d = int(round(total - prev["total"]))
         ok_now, ok_prev = (g == "ok"), (prev.get("gate") == "ok")
         if abs(d) >= THRESHOLD or ok_now != ok_prev:
-            cands.append({"ticker": t, "market": market, "name": r.get("name", t), "old": prev["total"], "new": total, "d": d,
+            moved.append({"ticker": t, "market": market, "name": r.get("name", t), "old": prev["total"], "new": total, "d": d,
                           "old_gate": prev.get("gate", ""), "new_gate": g, "label": label_of(r), "type": type_label(r),
-                          "reason": (r.get("gate_reason") or "")[:60], "ok_change": ok_now != ok_prev})
+                          "reason": (r.get("gate_reason") or "")[:60], "ok_change": ok_now != ok_prev,
+                          "dir": (1 if ok_now else -1) if ok_now != ok_prev else (1 if d > 0 else -1)})
+        else:
+            pend.pop(t, None)      # 기준선 근처로 되돌아감 — 확인 대기 취소
+    for t in [t for t in pend if t not in present]:
+        pend.pop(t)                # 상위 종목에서 빠짐
     note = f"점수 규칙 변경({ver}) — 기준선만 다시 기록" if rebase else ""
-    if evaluable >= SYSTEMIC_MIN_ROWS and len(cands) >= SYSTEMIC_FRAC * evaluable:
-        for a in cands:
+    if evaluable >= SYSTEMIC_MIN_ROWS and len(moved) >= SYSTEMIC_FRAC * evaluable:
+        for a in moved:
             st[a["ticker"]] = {"total": a["new"], "gate": a["new_gate"], "date": today}
-        note = f"{len(cands)}/{evaluable}종목이 한꺼번에 움직임 — 규칙·데이터 이상으로 보고 보내지 않음(기준선만 갱신)"
-        baseline_only += len(cands)
-        cands = []
+            pend.pop(a["ticker"], None)
+        note = f"{len(moved)}/{evaluable}종목이 한꺼번에 움직임 — 규칙·데이터 이상으로 보고 보내지 않음(기준선만 갱신)"
+        baseline_only += len(moved)
+        moved = []
+    cands = []
+    for a in moved:                # 이틀 확인: 같은 방향 변동을 서로 다른 거래일에 CONFIRM_DAYS 번 봐야 보낸다
+        p = pend.get(a["ticker"]) or {}
+        if p.get("dir") != a["dir"]:
+            p = {"dir": a["dir"], "n": 1, "td": td}
+        elif str(p.get("td", "")) < td:
+            p = {"dir": a["dir"], "n": int(p.get("n", 1)) + 1, "td": td}
+        pend[a["ticker"]] = p
+        if p["n"] >= CONFIRM_DAYS:
+            cands.append(a)
     # 기준충족 변동 우선, 그다음 큰 변동 순으로 보낸다.
     cands.sort(key=lambda a: (not a["ok_change"], -abs(a["d"])))
     return cands, baseline_only, note
@@ -386,10 +422,13 @@ def main():
             print(f"[{m}] 데이터 DEGRADED(엔진이 직전 데이터로 복원) — 변동 알림 보류")
             continue
         cands, baseline, note = detect_changes(scores, state, m, today)
-        print(f"[{m}] 알림 후보 {len(cands)}건 (기준선만 기록 {baseline})" + (f" · {note}" if note else ""))
+        waiting = len(state["pending"][m]) - len(cands)
+        print(f"[{m}] 알림 후보 {len(cands)}건 · 다음 거래일 확인 대기 {waiting}건 (기준선만 기록 {baseline})"
+              + (f" · {note}" if note else ""))
         for a in cands:
             if sender.send(build_score_message(a)):
                 state["last"][a["ticker"]] = {"total": a["new"], "gate": a["new_gate"], "date": today}
+                state["pending"][m].pop(a["ticker"], None)
                 total_alerts += 1
 
     if do_brief:
