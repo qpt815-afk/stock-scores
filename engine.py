@@ -310,6 +310,31 @@ def notices(kr_c, kr_n, us_c, us_n):
     return s, "   ".join(full)
 
 # ── 데이터 수집 ──────────────────────────────────────────────
+_TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")   # 미국 티커·ADR 티커(KB, SHG 등)
+
+
+def _valid_ticker(t):
+    return bool(_KRX_RE.match(t) or _TICKER_RE.match(t))
+
+
+def _ranking_ticker(code_el, rank):
+    """company-code 칸에서 티커만 꺼낸다.
+    2026-12-06경부터 companiesmarketcap가 같은 칸에 순위 숫자를 함께 넣어 '1AAPL'·'7KB'·'1005930.KS'처럼
+    붙어 나오는 문제 대응. ① 하위 태그(순위 span 등)를 뺀 직접 텍스트 → ② 앞에 붙은 순위 숫자 제거.
+    올바른 티커(예: 373220.KS)는 절대 자르지 않으며, 끝내 해석이 안 되면 ''를 돌려준다."""
+    direct = "".join(code_el.find_all(string=True, recursive=False)).strip()
+    for t in (direct, code_el.get_text(strip=True)):
+        if not t:
+            continue
+        if _valid_ticker(t):
+            return t
+        cands = [str(rank)] + [t[:k] for k in (1, 2, 3)]
+        for p in cands:
+            if p.isdigit() and t.startswith(p) and _valid_ticker(t[len(p):]):
+                return t[len(p):]
+    return ""
+
+
 def fetch_ranking(market, top=30, retries=3):
     """시총 랭킹 상위 top. HTTP 오류·Cloudflare 챌린지·빈 표는 재시도, 끝내 실패하면 [] (main이 이월 처리)."""
     from bs4 import BeautifulSoup
@@ -325,7 +350,11 @@ def fetch_ranking(market, top=30, retries=3):
             for tr in soup.select("table tbody tr"):
                 nm, code = tr.select_one(".company-name"), tr.select_one(".company-code")
                 if nm and code:
-                    out.append({"rank": len(out)+1, "name": nm.text.strip(), "ticker": code.text.strip()})
+                    t = _ranking_ticker(code, len(out) + 1)
+                    if not t:
+                        print(f"::warning::{market} 랭킹 티커 해석 불가 — 건너뜀: {code.get_text(strip=True)!r}")
+                        continue
+                    out.append({"rank": len(out)+1, "name": nm.text.strip(), "ticker": t})
                 if len(out) >= top: break
             if out:
                 return out
