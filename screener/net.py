@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import json
 import random
+import re
 import threading
 import time
 from pathlib import Path
@@ -84,13 +85,23 @@ def _fresh(path, ttl_hours):
     return (time.time() - path.stat().st_mtime) < ttl_hours * 3600
 
 
+_SECRET_PARAM = re.compile(r"((?:crtfc_key|api_key|apikey|token)=)[^&\s'\"]+", re.I)
+
+
+def redact(s):
+    """오류 문구에 섞인 API 키(requests 의 연결 오류는 쿼리 문자열까지 보여 준다)를 가린다."""
+    return _SECRET_PARAM.sub(r"\1***", str(s))
+
+
 class FetchError(Exception):
-    pass
+    def __init__(self, msg):
+        super().__init__(redact(msg))
 
 
 def get_json(url, params=None, kind="misc", ttl_hours=None, tries=4, timeout=40,
-             headers=None, allow_404=False):
-    """JSON GET. 캐시가 신선하면 캐시를 돌려준다. 404 는 allow_404 면 None."""
+             headers=None, allow_404=False, cache_if=None):
+    """JSON GET. 캐시가 신선하면 캐시를 돌려준다. 404 는 allow_404 면 None.
+    cache_if(data) 가 거짓이면 저장하지 않는다(예: 본문에 '한도 초과' 상태가 담긴 200 응답)."""
     if ttl_hours is None:
         ttl_hours = config.CACHE_TTL_HOURS.get(kind, 12)
     path = cache_path(kind, url, params)
@@ -132,7 +143,8 @@ def get_json(url, params=None, kind="misc", ttl_hours=None, tries=4, timeout=40,
             last = FetchError(f"JSON 아님 {url} {r.text[:120]}")
             time.sleep(1.5 * (i + 1))
             continue
-        _save(path, data)
+        if cache_if is None or cache_if(data):
+            _save(path, data)
         return data
     raise FetchError(f"재시도 소진: {url} ({last})")
 
@@ -149,8 +161,8 @@ def _save(path, data):
     tmp.replace(path)
 
 
-def get_bytes(url, params=None, kind="misc", ttl_hours=None, tries=4, timeout=60, suffix=".bin"):
-    """바이너리 GET(예: DART corpCode zip). 캐시 지원."""
+def get_bytes(url, params=None, kind="misc", ttl_hours=None, tries=4, timeout=60, suffix=".bin", cache_if=None):
+    """바이너리 GET(예: DART corpCode zip). 캐시 지원. cache_if(bytes) 가 거짓이면 저장하지 않는다."""
     if ttl_hours is None:
         ttl_hours = config.CACHE_TTL_HOURS.get(kind, 12)
     path = cache_path(kind, url, params, suffix=suffix)
@@ -170,7 +182,8 @@ def get_bytes(url, params=None, kind="misc", ttl_hours=None, tries=4, timeout=60
             last = FetchError(f"HTTP {r.status_code} {url}")
             time.sleep(2 * (i + 1))
             continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(r.content)
+        if cache_if is None or cache_if(r.content):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(r.content)
         return r.content
     raise FetchError(f"재시도 소진: {url} ({last})")

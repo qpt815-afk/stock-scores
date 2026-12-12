@@ -246,3 +246,65 @@ def test_sec_ignores_proxy_statement_values():
     }}}
     n = us_sec.normalize(facts)
     assert n["fy"][-1]["ni"] == 78_522_000
+
+
+def test_dart_interest_prefers_interest_paid_over_finance_costs():
+    from screener import kr_dart
+    items = [
+        {"sj_div": "CIS", "account_id": "ifrs-full_FinanceCosts", "account_nm": "금융원가", "thstrm_amount": "16150015108"},
+        {"sj_div": "CF", "account_id": "ifrs-full_InterestPaidClassifiedAsOperatingActivities",
+         "account_nm": "이자의지급", "thstrm_amount": "-412638766"},
+    ]
+    assert kr_dart._interest(items, "thstrm_amount") == (412638766.0, "이자 지급액")
+    only_fc = items[:1]
+    assert kr_dart._interest(only_fc, "thstrm_amount") == (16150015108.0, "금융원가(보수적)")
+    with_ie = items + [{"sj_div": "CIS", "account_id": "-", "account_nm": "이자비용", "thstrm_amount": "500000000"}]
+    assert kr_dart._interest(with_ie, "thstrm_amount") == (500000000.0, "이자비용")
+
+
+def test_dart_short_term_deposits_only_from_balance_sheet():
+    from screener import kr_dart
+    items = [
+        {"sj_div": "CF", "account_id": "-", "account_nm": "단기금융상품", "thstrm_amount": "999"},
+        {"sj_div": "BS", "account_id": "ifrs-full_ShorttermDepositsNotClassifiedAsCashEquivalents",
+         "account_nm": "단기금융상품", "thstrm_amount": "27669146979"},
+    ]
+    assert kr_dart._pick(items, "sti", "thstrm_amount") == 27669146979.0
+
+
+def _kr_f():
+    return {"fy": [{"end": "2024-12", "revenue": 69.7e9, "op": 10.2e9},
+                   {"end": "2025-12", "revenue": 100.3e9, "op": 17.7e9}],
+            "bs": {"debt_ratio_pct": 19.0, "quick_pct": 300.0, "current_ratio": None,
+                   "equity": None, "cash": None, "debt": None}}
+
+
+def test_apply_dart_attaches_matching_years_and_counts_deposits_as_cash():
+    f = _kr_f()
+    dart = {"fy": {"2025-12": {"ocf": 18.6e9, "interest": 5e7, "interest_src": "이자 지급액",
+                               "_check": {"revenue": 100314289873.0, "op": 17744519813.0}},
+                   "2024-12": {"ocf": 4.7e9, "_check": {"revenue": 69664082922.0, "op": None}}},
+            "bs": {"cash": 2.4e9, "sti": 27.7e9, "debt": 2.6e9, "ca": 56.4e9, "cl": 10.6e9}}
+    normalize.apply_dart(f, dart)
+    assert f["dart_mismatch"] is False
+    assert f["fy"][-1]["ocf"] == 18.6e9 and f["fy"][-1]["interest_src"] == "이자 지급액"
+    assert "_check" not in f["fy"][-1]
+    assert f["bs"]["cash"] == 2.4e9 + 27.7e9
+    assert abs(f["bs"]["current_ratio"] - 56.4 / 10.6) < 1e-9
+
+
+def test_apply_dart_skips_when_statements_do_not_match_naver():
+    # 네이버는 연결, DART 는 별도처럼 매출이 크게 다르면 붙이지 않는다
+    f = _kr_f()
+    dart = {"fy": {"2025-12": {"ocf": 1e9, "_check": {"revenue": 60e9, "op": 5e9}}},
+            "bs": {"cash": 1e9, "debt": 0.0, "ca": 1.0, "cl": 1.0}}
+    normalize.apply_dart(f, dart)
+    assert f["dart_mismatch"] is True
+    assert "ocf" not in f["fy"][-1]
+    assert f["bs"]["cash"] is None and f["bs"]["current_ratio"] is None
+
+
+def test_fetch_errors_hide_api_keys():
+    from screener import net
+    e = net.FetchError("재시도 소진: x (Max retries exceeded with url: /api/a.json?crtfc_key=abcdef0123456789&corp_code=1)")
+    assert "abcdef0123456789" not in str(e) and "crtfc_key=***" in str(e)

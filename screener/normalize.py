@@ -85,20 +85,44 @@ def kr_normalize(fin, summary=None, dart=None):
     return f
 
 
+def _close(a, b, tol):
+    return a is not None and b is not None and abs(a - b) <= tol * max(abs(a), abs(b), 1.0)
+
+
+def dart_matches(rec, check):
+    """DART 값이 네이버의 같은 연도 값과 같은 재무제표(연결/별도)·같은 회계연도인지. 비교할 값이 없으면 True."""
+    rv, op = (check or {}).get("revenue"), (check or {}).get("op")
+    if rv is not None and rec.get("revenue") is not None:
+        return _close(rv, rec["revenue"], 0.03)       # 네이버는 억 단위 반올림
+    if op is not None and rec.get("op") is not None:
+        return _close(op, rec["op"], 0.05)
+    return True
+
+
 def apply_dart(f, dart):
-    """DART 연간 보강값(영업현금흐름·자산·유동자산·부채·이자비용 등)을 연도별로 붙인다."""
+    """DART 연간 보강값(영업현금흐름·자산·유동자산·부채·이자비용 등)을 연도별로 붙인다.
+    네이버 값과 매출(없으면 영업이익)이 어긋나는 연도는 붙이지 않고, 하나라도 어긋나면 재무상태도 쓰지 않는다."""
     by_end = {r["end"]: r for r in f["fy"]}
+    mismatch = False
     for end, vals in (dart.get("fy") or {}).items():
         rec = by_end.get(end)
         if not rec:
             continue
+        if not dart_matches(rec, vals.get("_check")):
+            mismatch = True
+            continue
         for k, v in vals.items():
-            if v is not None:
+            if v is not None and not k.startswith("_"):
                 rec[k] = v
+    f["dart_mismatch"] = mismatch
+    if mismatch:
+        return
     bs = dart.get("bs") or {}
-    for k in ("cash", "debt", "equity", "assets"):
+    for k in ("debt", "equity", "assets"):
         if bs.get(k) is not None:
             f["bs"][k] = bs[k]
+    if bs.get("cash") is not None:
+        f["bs"]["cash"] = bs["cash"] + (bs.get("sti") or 0)      # 미국과 같이 단기금융상품을 현금성으로
     if bs.get("ca") is not None and bs.get("cl"):
         f["bs"]["current_ratio"] = bs["ca"] / bs["cl"]
     if dart.get("shares_now") and dart.get("shares_prev"):

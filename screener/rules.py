@@ -242,8 +242,10 @@ def health(f, m):
             gates.append(("이자 부담", True, "이자비용 미미(매출의 0.5% 미만)"))
         else:
             cov = op_last / intr if intr > 0 else None
+            src = last.get("interest_src")
             gates.append(("이자 부담", None if cov is None else cov >= C.MIN_INTEREST_COVERAGE,
-                          "-" if cov is None else f"이자보상배율 {cov:.1f}배 (기준 ≥{C.MIN_INTEREST_COVERAGE:.0f})"))
+                          "-" if cov is None else f"이자보상배율 {cov:.1f}배 (기준 ≥{C.MIN_INTEREST_COVERAGE:.0f})"
+                          + (f" · {src} 기준" if src and src != "이자비용" else "")))
     elif debt is not None and debt == 0:
         gates.append(("이자 부담", True, "차입금 없음"))
     elif debt is not None and bs.get("assets") and debt / bs["assets"] < 0.05:

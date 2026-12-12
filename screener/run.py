@@ -172,6 +172,7 @@ def run_kr(limit=None, app=None):
         industries = {}
     cands = {"A": [], "B": []}
     n_pass = n_prov = n_liq = n_fin = 0
+    n_dart = {"ok": 0, "none": 0, "mismatch": 0}
     for (r, fin, f), e in zip(stage, enr):
         if isinstance(e, Exception):
             evaluated.append({**_brief(r), "status": "보강실패", "why": str(e)[:120]})
@@ -184,6 +185,8 @@ def run_kr(limit=None, app=None):
             evaluated.append({**_brief(r), "status": "금융업제외", "why": C.KR_EXCLUDE_INDUSTRY[ic]})
             continue
         f = normalize.kr_normalize(fin, summ, dart)
+        if dart_mod:
+            n_dart["none" if not dart else ("mismatch" if f.get("dart_mismatch") else "ok")] += 1
         px = prices.stats(hist)
         if px and px["dollar_vol_20"] < C.KR_MIN_TRADING_VALUE_EOK * 1e8:
             n_liq += 1
@@ -209,7 +212,7 @@ def run_kr(limit=None, app=None):
                 cands[t].append(candidate(r, f, ev, t, extra))
     funnel.update({"financial_excluded": n_fin, "liquidity_fail": n_liq, "health_pass": n_pass,
                    "health_provisional": n_prov, "track_a": len(cands["A"]), "track_b": len(cands["B"]),
-                   "dart": bool(dart_key)})
+                   "dart": bool(dart_key), **({f"dart_{k}": v for k, v in n_dart.items()} if dart_mod else {})})
     return cands, funnel, evaluated
 
 
