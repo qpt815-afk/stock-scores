@@ -60,7 +60,7 @@ SEC_USER_AGENT = "MaesuScoutScreener/0.1"   # data.sec.gov 는 식별 가능한 
 BROWSER_USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 MIN_INTERVAL_SEC = {          # 호스트별 최소 요청 간격(초). 공용 서비스에 부담을 주지 않게
-    "data.sec.gov": 0.15,     # SEC 상한 초당 10회 → 여유 있게 약 6회
+    "data.sec.gov": 0.125,    # SEC 상한 초당 10회 → 여유 있게 약 8회
     "m.stock.naver.com": 0.08,
     "api.nasdaq.com": 0.3,
     "query1.finance.yahoo.com": 0.15,

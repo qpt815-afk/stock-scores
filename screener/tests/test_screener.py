@@ -184,3 +184,19 @@ def test_kr_normalize_from_naver_shape():
     m = rules.metrics(f, {"mcap": 600e8}, None)
     assert abs(m["fwd_op_g"] - (75 / 55 - 1)) < 1e-9
     assert abs(m["roe_avg3"] - 0.12) < 1e-9
+
+
+# ── 백테스트 도우미 ──────────────────────────────────────────────────────
+def test_split_factor_and_forward_return():
+    import datetime as dt
+    from screener import backtest_us, prices
+    d0 = dt.date(2021, 1, 4)
+    hist = [(d0 + dt.timedelta(days=i), 100.0 + i * 0.1, 50.0, 1000.0) for i in range(0, 800)]
+    splits = [(dt.date(2022, 6, 1), 2.0), (dt.date(2020, 1, 1), 3.0)]
+    assert prices.split_factor_after(splits, dt.date(2021, 6, 1)) == 2.0
+    assert prices.split_factor_after(splits, dt.date(2019, 6, 1)) == 6.0
+    r = backtest_us.fwd_return(hist, dt.date(2021, 2, 1), 365)
+    start = 100.0 + 28 * 0.1
+    end = 100.0 + (28 + 365) * 0.1
+    assert abs(r - (end / start - 1)) < 1e-9
+    assert backtest_us.fwd_return(hist, dt.date(2023, 1, 1), 365) is None   # 이력 끝 이후

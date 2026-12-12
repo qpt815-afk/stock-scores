@@ -34,7 +34,9 @@ BENCH = ["SPY", "IWM"]
 TOP_N = 15
 
 
-def universe_ciks(min_assets=100e6):
+def universe_ciks(min_assets=20e6):
+    """과거 여러 연말 중 한 번이라도 자산 ≥ $20M 이었던 CIK. 기준을 낮게 둬서
+    '나중에 커진 회사만 들어가는' 선택 편향을 줄인다(시총 하한은 각 기준일에 따로 적용)."""
     ciks = {}
     for per in UNIVERSE_PERIODS:
         for cik, (val, _, name) in us_sec.frame_map("us-gaap", "Assets", "USD", per).items():
@@ -118,7 +120,7 @@ def summarize(vals, bench):
 
 def run(max_companies=None):
     t0 = time.time()
-    log("[BT] 유니버스 CIK(과거 7개 연말 frames, 자산 $100M 이상)")
+    log("[BT] 유니버스 CIK(과거 7개 연말 frames, 자산 $20M 이상)")
     ciks = universe_ciks()
     log(f"  CIK {len(ciks)}")
     items = sorted(ciks)
