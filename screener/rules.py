@@ -396,7 +396,7 @@ def risks(track, f, m, h, extra):
     out = []
     for name, ok, desc in h["gates"]:
         if ok is None:
-            out.append(f"{name} 미확인({desc})")
+            out.append(f"{name} 미확인" if desc in ("-", "미확인", "") else f"{name} 미확인({desc})")
     if h.get("fscore") is not None and h["fscore"] < 5:
         out.append(f"F-점수 {h['fscore']:.1f}/9 — 작년보다 재무 지표가 나빠진 항목이 많음")
     if m.get("dollar_vol_20") is not None and extra.get("low_liquidity"):

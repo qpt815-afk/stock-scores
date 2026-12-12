@@ -67,6 +67,13 @@ def _days(s, e):
 
 
 # ── companyfacts 파싱(순수 함수) ────────────────────────────────────────────
+def _proxy_form(form):
+    """위임장·정보서(DEF 14A, PRE 14A, DEFM14C 등). '보수 대비 성과' 표의 순이익이 천·백만 단위로 잘못
+    태깅된 경우가 있고, 10-K 보다 늦게 제출돼 '최신 제출값'으로 뽑히므로 재무 수치에서 뺀다."""
+    form = (form or "").upper()
+    return "14A" in form or "14C" in form
+
+
 def collect(tax, tags, unit="USD"):
     """여러 태그의 사실을 (tag 우선순위, fact) 목록으로."""
     out = []
@@ -75,7 +82,7 @@ def collect(tax, tags, unit="USD"):
         if not node:
             continue
         for f in (node.get("units") or {}).get(unit, []):
-            if f.get("val") is None:
+            if f.get("val") is None or _proxy_form(f.get("form")):
                 continue
             out.append((pri, f))
     return out
@@ -394,6 +401,14 @@ def norm_ticker(t):
 
 _NON_COMMON = re.compile(r"\b(warrants?|units?|rights?|preferred|depositary|notes?|debentures?|"
                          r"subordinated|trust preferred|%|when issued|beneficial interest)\b", re.I)
+_NAME_TAIL = re.compile(r"[\s,]+(class [a-z]\s+)?((non[- ]?voting|subordinate voting)\s+)?"
+                        r"(common stock|common shares|ordinary shares|shares)(\s*\(.*\))?\s*$", re.I)
+
+
+def clean_name(name):
+    """표시용 회사명: 'Deckers Outdoor Corporation Common Stock' → 'Deckers Outdoor Corporation'."""
+    s = _NAME_TAIL.sub("", (name or "").strip())
+    return s or (name or "")
 
 
 def _f(s):

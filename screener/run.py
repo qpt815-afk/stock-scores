@@ -289,7 +289,8 @@ def run_us(limit=None, app=None, today=None):
 
     evaluated, stage = [], []
     for (cik, sb, r), fj in zip(joined, facts):
-        r = {**r, "exchange_sec": ",".join(sb.get("exchanges") or []), "cik": cik, "sic": sb.get("sic"),
+        r = {**r, "name": us_sec.clean_name(r["name"]),
+             "exchange_sec": ",".join(sb.get("exchanges") or []), "cik": cik, "sic": sb.get("sic"),
              "sector": sectors.us_sector(sb.get("sic"), fallback=r.get("sector") or sb.get("sic_desc") or "")}
         if isinstance(fj, Exception) or not fj:
             evaluated.append({**_brief(r), "status": "데이터없음"})

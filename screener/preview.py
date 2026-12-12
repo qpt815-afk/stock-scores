@@ -76,7 +76,8 @@ function render(){
   const lst=((D[M]||{})[T])||[];
   document.getElementById("list").innerHTML=lst.length?lst.map(card).join(""):'<div class="empty">지금은 조건을 모두 충족한 종목이 없습니다.</div>';
 }
-document.getElementById("date").textContent="기준 "+(D.generated_at||"").slice(0,10)+" · 주 1회 갱신";
+const kst = D.generated_at ? new Date(D.generated_at).toLocaleDateString("ko-KR", {timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric"}) : "";
+document.getElementById("date").textContent = "기준 " + kst + " · 주 1회 갱신";
 document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{M=b.dataset.m;render();});
 document.querySelectorAll(".chip").forEach(b=>b.onclick=()=>{T=b.dataset.t;render();});
 render();

@@ -6,6 +6,16 @@ import sys
 from pathlib import Path
 
 MK_NAME = {"kr": "🇰🇷 한국", "us": "🇺🇸 미국"}
+
+
+def kst(iso):
+    """UTC ISO 시각 → '2026-12-13 01:53 (한국 시간)'."""
+    import datetime as dt
+    try:
+        t = dt.datetime.fromisoformat(iso).astimezone(dt.timezone(dt.timedelta(hours=9)))
+    except (TypeError, ValueError):
+        return iso or ""
+    return t.strftime("%Y-%m-%d %H:%M") + " (한국 시간)"
 TRACK = {
     "A": ("A. 숨은 성장주", "매출과 이익이 빠르게 커지는데 아직 비싸지 않은 회사 (시총 상위 50 밖, 한국 5조원·미국 $10B 이하)"),
     "B": ("B. 일시적 저평가 우량주", "3년 연속 흑자에 수익성이 좋던 회사가 3년 고점 대비 35% 이상 빠졌지만 이익은 유지되는 경우"),
@@ -127,7 +137,11 @@ def criteria_box(cr):
 <li>최근 연간·최근 4분기 영업흑자, 최근 3년 중 영업적자 ≤ {cr['MAX_LOSS_YEARS_IN_3']}년</li>
 <li>최근 연간 영업현금흐름 흑자</li><li>이자 부담: 순현금 또는 이자보상배율 ≥ {cr['MIN_INTEREST_COVERAGE']:.0f}배</li>
 <li>1년 주식수 증가 ≤ {cr['MAX_SHARE_GROWTH'] * 100:.0f}% (희석 차단)</li><li>피오트로스키 F-점수 ≥ {cr['MIN_FSCORE']}/9</li></ul>
-<span class=sub>'잠정'은 미달 항목은 없지만 일부 항목(주로 한국의 현금흐름·이자비용)을 데이터로 확인하지 못한 경우입니다.</span></div>"""
+<span class=sub>'잠정'은 미달 항목은 없지만 일부 항목(주로 한국의 현금흐름·이자비용)을 데이터로 확인하지 못한 경우입니다.</span>
+<p style="margin:10px 0 0"><b>그 밖의 규칙</b></p>
+<ul><li>금융업(은행·증권·보험·카드·창투 등)은 부채비율·영업이익 잣대가 맞지 않아 제외{', 한국의 외국기업(코드 9로 시작)도 제외' if cr.get('KR_EXCLUDE_FOREIGN') else ''}</li>
+<li>{'경기순환 업종(광업·석유가스·정유·철강/비철·해운)은 A에서 제외 — 업황 정점에서 이익이 가장 크고 PER이 가장 낮아 보이는 함정 방지. B에는 남기되 주의 문구를 붙임' if cr.get('A_EXCLUDE_CYCLICAL') else '경기순환 업종도 포함'}</li>
+<li>각 목록은 점수순 상위 {cr.get('TOP_N_PER_TRACK', 15)}개{f", 한 업종은 최대 {cr['MAX_PER_SECTOR']}개" if cr.get('MAX_PER_SECTOR') else ''} (전체 순위는 evaluated CSV)</li></ul></div>"""
 
 
 def write(result, path):
@@ -135,7 +149,7 @@ def write(result, path):
     parts = [f"<!DOCTYPE html><html lang=ko><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
              f"<title>숨은 우량주 발굴 리포트</title><style>{CSS}</style></head><body><div class=wrap>",
              "<h1>숨은 우량주 발굴 리포트</h1>",
-             f"<div class=sub>생성 {esc(result.get('generated_at'))} · 매수스카우터 확장 실험 {esc(result.get('version'))}</div>",
+             f"<div class=sub>생성 {esc(kst(result.get('generated_at')))} · 매수스카우터 확장 실험 {esc(result.get('version'))}</div>",
              "<div class='card notice'>규칙 기반으로 걸러낸 <b>조사 후보</b>이며 투자 권유가 아닙니다. 재무 데이터는 공시·제공처 기준이라 지연·오류가 있을 수 있고, "
              "주식 투자는 원금 손실이 날 수 있습니다. 매수 전 사업보고서와 최근 공시를 직접 확인하세요.</div>",
              "<h2>걸러진 과정</h2>", funnel(result), criteria_box(cr) if cr else ""]

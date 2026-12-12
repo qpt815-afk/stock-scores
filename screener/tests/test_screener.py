@@ -233,3 +233,16 @@ def test_fix_kr_jumps_back_adjusts_unadjusted_bonus_issue():
     assert fixed[2][2] == 5100 and fixed[3][2] == 5200      # 이후 구간은 그대로
     normal = [(d + dt.timedelta(days=i), c, c, 1.0) for i, c in enumerate([100, 129, 91])]   # 제한폭 안
     assert prices.fix_kr_jumps(normal) == normal
+
+
+def test_sec_ignores_proxy_statement_values():
+    # 위임장(DEF 14A)의 '보수 대비 성과' 표가 순이익을 천 단위로 잘못 태깅 — 10-K 보다 늦게 제출돼도 무시해야 한다
+    def fact(val, filed, form, start="2024-01-01", end="2024-12-31"):
+        return {"start": start, "end": end, "val": val, "filed": filed, "form": form}
+    facts = {"facts": {"us-gaap": {
+        "NetIncomeLoss": {"units": {"USD": [fact(78_522_000, "2025-02-27", "10-K"), fact(78_522, "2025-04-20", "DEF 14A")]}},
+        "Revenues": {"units": {"USD": [fact(271_000_000, "2025-02-27", "10-K")]}},
+        "OperatingIncomeLoss": {"units": {"USD": [fact(90_000_000, "2025-02-27", "10-K")]}},
+    }}}
+    n = us_sec.normalize(facts)
+    assert n["fy"][-1]["ni"] == 78_522_000
