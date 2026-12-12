@@ -297,6 +297,8 @@ def track_a(m, extra=None):
         why_not.append(f"PEG {m['peg']:.2f} > {C.A_MAX_PEG}")
     if m.get("ret_1y") is not None and m["ret_1y"] > C.A_MAX_1Y_RETURN:
         why_not.append(f"1년 상승률 {pct(m['ret_1y'])} — 이미 많이 오름")
+    if C.A_EXCLUDE_CYCLICAL and extra.get("cyclical"):
+        why_not.append("경기순환 업종(원자재·해운 등) — 이익 증가가 업황 덕일 수 있어 성장주에서 제외")
     score = (
         lin(rev_g, 0.10, 0.50, 15) + lin(m["op_g"] if m["op_g"] is not None else (0.5 if m["op_turnaround"] else None), 0.10, 0.80, 15)
         + (5 if (m["rev_g_fy"] or 0) >= 0.10 and (m["rev_g_fy_prev"] or 0) >= 0.10 else 0)
@@ -411,6 +413,8 @@ def risks(track, f, m, h, extra):
         if m["peg"] is None:
             out.append("PEG 계산 불가(성장률 기준 없음)")
     else:
+        if extra.get("cyclical"):
+            out.append("경기순환 업종(원자재·해운 등) — 하락이 업황 사이클 때문이면 이익이 더 줄 수 있음")
         if m.get("from_lo60") is not None and m["from_lo60"] < 0.03:
             out.append("최근 60일 최저가 근처 — 하락이 끝났다는 신호는 아직 없음")
         if m["fwd_op_g"] is not None and m["fwd_op_g"] < 0:

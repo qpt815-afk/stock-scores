@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import config as C
-from . import kr_naver, normalize, prices, rules, us_sec
+from . import kr_naver, normalize, prices, rules, sectors, us_sec
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
@@ -97,6 +97,7 @@ def candidate(row, f, ev, track, extra):
         "market": row["market"], "ticker": row["ticker"], "code": row.get("code"), "name": row["name"],
         "exchange": row.get("exchange") or row.get("exchange_sec"), "sector": row.get("sector") or row.get("industry") or "",
         "track": track, "score": ev[track]["score"], "health_status": h["status"],
+        "cyclical": bool(extra.get("cyclical")),
         "price": row.get("price"), "mcap": row.get("mcap"), "currency": f.get("currency"),
         "metrics": mm,
         "gates": [{"name": n, "ok": ok, "desc": d} for n, ok, d in h["gates"]],
@@ -190,7 +191,8 @@ def run_kr(limit=None, app=None):
             continue
         covered = bool(summ.get("target_price")) or bool(f.get("fy_est"))
         extra = {"price_date": px["date"] if px else None, "uncovered": not covered,
-                 "hidden_note": None if covered else "증권사 컨센서스 없음 — 아직 시장의 관심 밖"}
+                 "hidden_note": None if covered else "증권사 컨센서스 없음 — 아직 시장의 관심 밖",
+                 "cyclical": sectors.kr_cyclical(ic)}
         ev = evaluate(f, r, px, extra)
         st = ev["health"]["status"]
         if st == "fail":
@@ -229,7 +231,8 @@ def _dart_key():
 
 
 def _brief(r):
-    return {"ticker": r["ticker"], "name": r["name"], "mcap": r.get("mcap"), "price": r.get("price")}
+    return {"ticker": r["ticker"], "name": r["name"], "mcap": r.get("mcap"), "price": r.get("price"),
+            "sector": r.get("sector")}
 
 
 def _fails(ev):
@@ -286,8 +289,8 @@ def run_us(limit=None, app=None, today=None):
 
     evaluated, stage = [], []
     for (cik, sb, r), fj in zip(joined, facts):
-        r = {**r, "exchange_sec": ",".join(sb.get("exchanges") or []), "cik": cik,
-             "sector": r.get("sector") or sb.get("sic_desc")}
+        r = {**r, "exchange_sec": ",".join(sb.get("exchanges") or []), "cik": cik, "sic": sb.get("sic"),
+             "sector": sectors.us_sector(sb.get("sic"), fallback=r.get("sector") or sb.get("sic_desc") or "")}
         if isinstance(fj, Exception) or not fj:
             evaluated.append({**_brief(r), "status": "데이터없음"})
             continue
@@ -309,6 +312,10 @@ def run_us(limit=None, app=None, today=None):
     n_pass = n_prov = n_liq = 0
     for (r, f), hist, fc in zip(stage, hists, fcs):
         px = prices.stats(hist) if not isinstance(hist, Exception) else None
+        # 나스닥 목록 가격은 하루 늦을 때가 있다 → Yahoo 최신 종가로 바꾸고 시총도 같은 비율로 보정
+        if px and r.get("price") and px.get("close") and 0.5 < px["close"] / r["price"] < 2:
+            ratio = px["close"] / r["price"]
+            r = {**r, "price": round(px["close"], 4), "mcap": (r.get("mcap") or 0) * ratio}
         if px and px["dollar_vol_20"] < C.US_MIN_DOLLAR_VOLUME:
             n_liq += 1
             evaluated.append({**_brief(r), "status": "유동성부족", "why": f"20일 평균 거래대금 ${px['dollar_vol_20'] / 1e6:.1f}M"})
@@ -318,7 +325,8 @@ def run_us(limit=None, app=None, today=None):
         n_est = (f.get("fwd_eps") or {}).get("n_est")
         uncovered = n_est is not None and n_est <= 2
         extra = {"price_date": px["date"] if px else None, "uncovered": uncovered,
-                 "hidden_note": (f"커버 애널리스트 {n_est}명 — 아직 시장의 관심 밖" if uncovered else None)}
+                 "hidden_note": (f"커버 애널리스트 {n_est}명 — 아직 시장의 관심 밖" if uncovered else None),
+                 "cyclical": sectors.us_cyclical(r.get("sic"))}
         ev = evaluate(f, r, px, extra)
         st = ev["health"]["status"]
         if st == "fail":
@@ -342,7 +350,16 @@ def _rank(cands):
     out = {}
     for t in ("A", "B"):
         lst = sorted(cands[t], key=lambda c: (c["health_status"] != "pass", -c["score"]))
-        out[t] = lst[:C.TOP_N_PER_TRACK]
+        picked, per = [], {}
+        for c in lst:
+            sec = c.get("sector") or "?"
+            if C.MAX_PER_SECTOR and sec != "?" and per.get(sec, 0) >= C.MAX_PER_SECTOR:
+                continue
+            per[sec] = per.get(sec, 0) + 1
+            picked.append(c)
+            if len(picked) >= C.TOP_N_PER_TRACK:
+                break
+        out[t] = picked
     return out
 
 
@@ -376,11 +393,27 @@ def main(argv=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     app = app_universe()
     log(f"앱 유니버스(제외) 티커 표기 {len(app)}개")
-    result = {"version": "gems-0.1", "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    result = {"version": "gems-0.1", "generated_at": now, "generated_at_by_market": {},
               "criteria": criteria(), "funnel": {}, "kr": None, "us": None,
               "notes": ["규칙 기반 선별 결과이며 투자 권유가 아닙니다. 원금 손실이 날 수 있습니다.",
                         "재무 수치는 공시·데이터 제공처 기준이며 지연·오류가 있을 수 있습니다."]}
-    for mk in (("kr", "us") if a.market == "all" else (a.market,)):
+    markets = ("kr", "us") if a.market == "all" else (a.market,)
+    gems_path = out_dir / "gems.json"
+    if a.market != "all" and gems_path.exists():
+        # 한 시장만 다시 돌릴 때는 다른 시장의 직전 결과를 그대로 둔다
+        try:
+            prev = json.loads(gems_path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            prev = {}
+        for mk in ("kr", "us"):
+            if mk not in markets and prev.get(mk) is not None:
+                result[mk] = prev[mk]
+                result[mk + "_all_counts"] = prev.get(mk + "_all_counts")
+                result["funnel"][mk] = (prev.get("funnel") or {}).get(mk)
+                result["generated_at_by_market"][mk] = ((prev.get("generated_at_by_market") or {}).get(mk)
+                                                        or prev.get("generated_at"))
+    for mk in markets:
         t0 = time.time()
         try:
             cands, funnel, evaluated = (run_kr if mk == "kr" else run_us)(limit=a.limit, app=app)
@@ -389,11 +422,12 @@ def main(argv=None):
             continue
         funnel["seconds"] = round(time.time() - t0)
         result["funnel"][mk] = funnel
+        result["generated_at_by_market"][mk] = now
         result[mk] = _rank(cands)
         result[mk + "_all_counts"] = {t: len(cands[t]) for t in cands}
         write_csv(out_dir / f"evaluated_{mk}.csv", evaluated)
         log(f"[{mk}] 깔때기 {json.dumps(funnel, ensure_ascii=False)}")
-    (out_dir / "gems.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    gems_path.write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     from . import preview, report
     report.write(result, out_dir / "report.html")
     preview.write(result, out_dir / "app_preview.html")

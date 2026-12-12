@@ -6,6 +6,28 @@ import math
 from . import config, net
 
 CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
+KR_LIMIT_UP, KR_LIMIT_DN = 1.31, 0.69   # 한국 하루 가격제한 ±30%(호가 단위 반올림 여유 포함)
+
+
+def is_kr(sym):
+    return (sym or "").upper().endswith((".KS", ".KQ"))
+
+
+def fix_kr_jumps(hist):
+    """한국 주가에서 하루 ±30% 가격제한을 넘는 변동은 실제 거래로 생길 수 없다 → Yahoo 가 반영하지 못한
+    무상증자·분할·감자 흔적으로 보고, 그 이전 가격(종가·수정가)을 같은 비율로 이어 붙인다(거래량은 반대로)."""
+    if len(hist) < 2:
+        return hist
+    out, f = [], 1.0
+    for i in range(len(hist) - 1, -1, -1):
+        d, a, c, v = hist[i]
+        out.append((d, a * f, c * f, v / f))
+        if i > 0 and hist[i - 1][2] > 0:
+            r = c / hist[i - 1][2]
+            if r > KR_LIMIT_UP or r < KR_LIMIT_DN:
+                f *= r
+    out.reverse()
+    return out
 
 
 def fetch_history(sym, rng=None, interval="1d"):
@@ -34,7 +56,7 @@ def fetch_history(sym, rng=None, interval="1d"):
         if a is None or c is None or (isinstance(a, float) and math.isnan(a)):
             continue
         out.append((dt.datetime.fromtimestamp(t, dt.timezone.utc).date(), float(a), float(c), float(v or 0)))
-    return out
+    return fix_kr_jumps(out) if is_kr(sym) else out
 
 
 def fetch_full(sym, start="2015-01-01"):
@@ -51,6 +73,8 @@ def fetch_full(sym, start="2015-01-01"):
     if not res:
         return [], []
     rows = fetch_history_from_result(res)
+    if is_kr(sym):
+        rows = fix_kr_jumps(rows)
     splits = []
     for _, s in ((res.get("events") or {}).get("splits") or {}).items():
         try:

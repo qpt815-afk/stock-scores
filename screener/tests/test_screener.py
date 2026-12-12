@@ -200,3 +200,36 @@ def test_split_factor_and_forward_return():
     end = 100.0 + (28 + 365) * 0.1
     assert abs(r - (end / start - 1)) < 1e-9
     assert backtest_us.fwd_return(hist, dt.date(2023, 1, 1), 365) is None   # 이력 끝 이후
+
+
+# ── 업종 · 경기순환주 ────────────────────────────────────────────────────
+def test_sector_mapping_and_cyclical():
+    from screener import sectors
+    assert sectors.us_sector("3674") == "반도체·전자부품"
+    assert sectors.us_sector("7372") == "소프트웨어·IT 서비스"
+    assert sectors.us_sector("", fallback="x") == "x"
+    assert sectors.us_cyclical("1311") and sectors.us_cyclical("4412") and sectors.us_cyclical("3312")
+    assert not sectors.us_cyclical("3674") and not sectors.us_cyclical(None)
+    assert sectors.kr_cyclical("304") and not sectors.kr_cyclical("278")
+
+
+def test_track_a_excludes_cyclical():
+    f = good_f()
+    m = rules.metrics(f, {"mcap": 1500}, {"ret_1y": 0.3, "above_ma200": True, "drawdown_3y": 0.1})
+    assert rules.track_a(m, {})[0]
+    ok, _, why = rules.track_a(m, {"cyclical": True})
+    assert not ok and any("경기순환" in w for w in why)
+
+
+def test_fix_kr_jumps_back_adjusts_unadjusted_bonus_issue():
+    import datetime as dt
+    from screener import prices
+    d = dt.date(2025, 1, 1)
+    # 1:1 무상증자 미반영: 10000 → 5100(−49%) 은 가격제한(±30%)을 넘으므로 기업행위로 본다
+    raw = [(d + dt.timedelta(days=i), c, c, 100.0) for i, c in enumerate([9800, 10000, 5100, 5200])]
+    fixed = prices.fix_kr_jumps(raw)
+    assert abs(fixed[1][2] - 5100) < 1e-6 and abs(fixed[0][2] - 9800 * 0.51) < 1e-6
+    assert abs(fixed[0][3] - 100 / 0.51) < 1e-6           # 거래량은 반대로 → 거래대금 유지
+    assert fixed[2][2] == 5100 and fixed[3][2] == 5200      # 이후 구간은 그대로
+    normal = [(d + dt.timedelta(days=i), c, c, 1.0) for i, c in enumerate([100, 129, 91])]   # 제한폭 안
+    assert prices.fix_kr_jumps(normal) == normal
