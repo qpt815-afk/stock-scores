@@ -43,7 +43,7 @@ h1{font-size:21px;margin:0;line-height:1.35}.date{font-family:var(--mono);font-s
 <div class="seg"><button data-m="kr" class="on">🇰🇷 한국</button><button data-m="us">🇺🇸 미국</button></div>
 <div class="chips"><button class="chip on" data-t="A">성장 중인데 덜 알려짐</button><button class="chip" data-t="B">우량한데 많이 빠짐</button></div>
 <div class="desc" id="desc"></div><div id="list"></div>
-<div class="foot">재무 관문 8개(부채비율·지급능력·영업흑자·현금흐름·이자부담·희석·F-점수 등)를 통과한 종목 중 정해진 규칙의 조건을 충족한 목록입니다. 투자 권유가 아니며, 주식 투자는 원금 손실이 날 수 있습니다. 재무 수치는 공시·제공처 기준이라 지연될 수 있습니다.</div>
+<div class="foot">재무 관문 7개(부채비율·지급능력·영업흑자·현금흐름·이자부담·희석·F-점수)를 통과한 종목 중 정해진 규칙의 조건을 충족한 목록입니다. 투자 권유가 아니며, 주식 투자는 원금 손실이 날 수 있습니다. 재무 수치는 공시·제공처 기준이라 지연될 수 있습니다.</div>
 </div>
 <script>
 const D = __DATA__;
