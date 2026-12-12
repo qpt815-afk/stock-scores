@@ -25,6 +25,7 @@ FUNNEL_LABEL = [("listed", "상장 종목"), ("common_stock", "보통주(우선�
                 ("sec_stage1_cik", "SEC 1차 재무 통과(CIK)"), ("joined", "목록·공시 연결(금융업 제외)"),
                 ("health_prelim_ok", "재무 관문 1차 통과"), ("financial_excluded", "금융업 제외(한국 업종 분류)"),
                 ("liquidity_fail", "거래대금 부족 탈락"),
+                ("dart_ok", "DART 재무제표 보강(네이버 매출과 대조 일치)"),
                 ("health_pass", "재무 관문 전부 확인 통과"), ("health_provisional", "재무 통과(일부 항목 미확인)"),
                 ("track_a", "A 조건 충족"), ("track_b", "B 조건 충족")]
 
