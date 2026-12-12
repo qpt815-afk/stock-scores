@@ -1,0 +1,186 @@
+# -*- coding: utf-8 -*-
+"""순수 함수 단위 테스트: 기간 계산, SEC 파싱, 재무 관문, A/B 판정."""
+import copy
+
+from screener import normalize, periods, rules, us_sec
+
+
+# ── 기간(한국 네이버 분기) ────────────────────────────────────────────────
+def _q(end, rev, op=None):
+    return {"end": end, "revenue": rev, "op": op if op is not None else rev / 10, "est": False}
+
+
+FY = [{"end": "2024-12", "revenue": 400.0, "op": 40.0, "est": False},
+      {"end": "2025-12", "revenue": 500.0, "op": 50.0, "est": False}]
+Q = [_q("2025-09", 120), _q("2025-12", 140), _q("2026-03", 150), _q("2026-06", 160), _q("2026-09", 170)]
+
+
+def test_ytd_uses_fy_minus_q4_when_prior_quarters_missing():
+    cur, prev, months = periods.ytd(FY, Q, "revenue")
+    assert months == 9
+    assert cur == 150 + 160 + 170
+    assert prev == 500 - 140          # 2025 연간 − 2025-12 분기 = 2025 1~3분기
+
+
+def test_ytd_same_quarters_when_available():
+    q = [_q("2025-03", 100), _q("2025-06", 110), _q("2025-09", 120), _q("2025-12", 170), _q("2026-03", 130),
+         _q("2026-06", 140)]
+    cur, prev, months = periods.ytd(FY, q, "revenue")
+    assert months == 6 and cur == 270 and prev == 210
+
+
+def test_ytd_full_year_when_latest_quarter_is_fy_end():
+    q = Q[:2]
+    assert periods.ytd(FY, q, "revenue") == (500.0, 400.0, 12)
+
+
+def test_ttm_requires_contiguous_quarters():
+    assert periods.ttm(Q, "revenue") == 140 + 150 + 160 + 170
+    broken = [Q[0], Q[1], Q[3], Q[4]]
+    assert periods.ttm(broken, "revenue") is None
+
+
+def test_latest_quarter_yoy():
+    assert periods.latest_quarter_yoy(Q, "revenue") == (170, 120)
+
+
+# ── SEC companyfacts 파싱 ────────────────────────────────────────────────
+def _f(start, end, val, filed, fp="Q", form="10-Q"):
+    d = {"end": end, "val": val, "filed": filed, "fp": fp, "form": form}
+    if start:
+        d["start"] = start
+    return d
+
+
+def facts_fixture():
+    rev = [  # FY2024, 2025 분기·누적 혼합, Q4 는 연간−9개월로 유도돼야 함
+        _f("2024-01-01", "2024-12-31", 1000, "2025-02-20", "FY", "10-K"),
+        _f("2025-01-01", "2025-03-31", 300, "2025-05-01"),
+        _f("2025-01-01", "2025-06-30", 620, "2025-08-01"),     # 6M 누적만 → Q2 = 320
+        _f("2025-04-01", "2025-06-30", 320, "2025-08-01"),
+        _f("2025-01-01", "2025-09-30", 960, "2025-11-01"),     # 9M → Q3 = 340
+        _f("2025-01-01", "2025-12-31", 1320, "2026-02-20", "FY", "10-K"),  # Q4 = 360
+        _f("2024-01-01", "2024-03-31", 230, "2024-05-01"),
+        _f("2024-04-01", "2024-06-30", 240, "2024-08-01"),
+        _f("2024-07-01", "2024-09-30", 250, "2024-11-01"),
+        _f("2024-01-01", "2024-09-30", 720, "2024-11-01"),
+        _f("2025-01-01", "2025-03-31", 305, "2026-05-01"),     # 나중에 정정된 값(최신 제출 우선)
+    ]
+    op = [_f(s, e, v // 10, fl, fp, fm) for s, e, v, fl, fp, fm in
+          [(x.get("start"), x["end"], x["val"], x["filed"], x["fp"], x["form"]) for x in rev]]
+    bs = lambda tag_vals: [_f(None, e, v, fl, "FY", "10-K") for e, v, fl in tag_vals]
+    return {"facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": rev}},
+        "OperatingIncomeLoss": {"units": {"USD": op}},
+        "NetIncomeLoss": {"units": {"USD": [dict(x, val=x["val"] * 0.8) for x in op]}},
+        "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": [
+            _f("2024-01-01", "2024-12-31", 90, "2025-02-20", "FY", "10-K"),
+            _f("2025-01-01", "2025-12-31", 140, "2026-02-20", "FY", "10-K")]}},
+        "Assets": {"units": {"USD": bs([("2024-12-31", 2000, "2025-02-20"), ("2025-12-31", 2300, "2026-02-20")])}},
+        "Liabilities": {"units": {"USD": bs([("2024-12-31", 800, "2025-02-20"), ("2025-12-31", 700, "2026-02-20")])}},
+        "StockholdersEquity": {"units": {"USD": bs([("2024-12-31", 1200, "2025-02-20"), ("2025-12-31", 1600, "2026-02-20")])}},
+        "AssetsCurrent": {"units": {"USD": bs([("2025-12-31", 900, "2026-02-20")])}},
+        "LiabilitiesCurrent": {"units": {"USD": bs([("2025-12-31", 300, "2026-02-20")])}},
+    }, "dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [
+        _f(None, "2025-02-10", 100, "2025-02-20"), _f(None, "2026-02-10", 103, "2026-02-20")]}}}}}
+
+
+def test_quarterize_derives_missing_quarters():
+    dur = us_sec.durations(us_sec.collect(facts_fixture()["facts"]["us-gaap"], ["Revenues"]))
+    q = us_sec.quarterize(dur)
+    assert q["2025-03-31"] == 305          # 정정값
+    assert q["2025-06-30"] == 320
+    assert q["2025-09-30"] == 960 - 620
+    assert q["2025-12-31"] == 1320 - 960
+    assert q["2024-12-31"] == 1000 - 720
+
+
+def test_normalize_ttm_and_balance_sheet():
+    n = us_sec.normalize(facts_fixture())
+    rc = n["recent"]
+    assert rc["end"] == "2025-12-31"
+    assert rc["revenue"] == 305 + 320 + 340 + 360
+    assert rc["revenue_prev"] == 230 + 240 + 250 + 280
+    assert n["bs"]["equity"] == 1600 and n["bs"]["liabilities"] == 700
+    assert n["shares_now"] == 103 and n["shares_prev"] == 100
+    assert [r["end"] for r in n["fy"]] == ["2024-12-31", "2025-12-31"]
+
+
+def test_normalize_point_in_time_ignores_later_filings():
+    n = us_sec.normalize(facts_fixture(), asof="2025-12-01")
+    assert n["fy"][-1]["end"] == "2024-12-31"
+    assert n["recent"]["end"] == "2025-09-30"
+    assert n["recent"]["revenue"] == 300 + 320 + 340 + (1000 - 720)   # 정정 전 값 300
+
+
+# ── 규칙 ─────────────────────────────────────────────────────────────────
+def good_f():
+    f = normalize.us_normalize(facts_fixture())
+    return f
+
+
+def test_health_pass_for_strong_company():
+    f = good_f()
+    m = rules.metrics(f, {"mcap": 5000}, None)
+    h = rules.health(f, m)
+    names = {g[0]: g[1] for g in h["gates"]}
+    assert names["부채비율"] is True             # 700/1600 = 44%
+    assert names["단기 지급능력"] is True          # 3.0배
+    assert names["영업이익 흑자"] is True
+    assert names["영업현금흐름"] is True
+    assert h["status"] in ("pass", "provisional")
+
+
+def test_health_fails_on_high_debt():
+    f = good_f()
+    f = copy.deepcopy(f)
+    f["bs"]["debt_ratio_pct"] = 180
+    m = rules.metrics(f, {"mcap": 5000}, None)
+    assert rules.health(f, m)["status"] == "fail"
+
+
+def test_health_fails_on_negative_ttm_op():
+    f = copy.deepcopy(good_f())
+    f["ttm"]["op"] = -5
+    m = rules.metrics(f, {"mcap": 5000}, None)
+    assert dict((g[0], g[1]) for g in rules.health(f, m)["gates"])["영업이익 흑자"] is False
+
+
+def test_track_a_growth_and_valuation():
+    f = good_f()
+    m = rules.metrics(f, {"mcap": 1500}, {"ret_1y": 0.3, "above_ma200": True, "drawdown_3y": 0.1})
+    ok, score, why = rules.track_a(m)
+    # 매출 TTM +32.5%, 영업이익 +32.5%, 시총/영업이익 = 1500/132.5 ≈ 11.3
+    assert ok, why
+    assert score > 30
+    m2 = rules.metrics(f, {"mcap": 9000}, None)    # 시총/영업이익 68배 → 탈락
+    assert not rules.track_a(m2)[0]
+
+
+def test_track_b_requires_drawdown_and_quality():
+    f = good_f()
+    m = rules.metrics(f, {"mcap": 1500}, {"drawdown_3y": 0.5, "from_lo60": 0.1})
+    ok, score, why = rules.track_b(m)
+    assert not ok and any("3년 연속" in w for w in why)    # 연간이 2개뿐 → 3년 연속 흑자 확인 불가
+
+
+def test_kr_normalize_from_naver_shape():
+    fin = {"annual": [
+        {"key": "202312", "end": "2023-12", "est": False, "매출액": 300e8, "영업이익": 30e8, "지배주주순이익": 25e8,
+         "ROE": 10.0, "부채비율": 50.0, "당좌비율": 150.0, "EPS": 2500.0, "PER": 12.0},
+        {"key": "202412", "end": "2024-12", "est": False, "매출액": 400e8, "영업이익": 40e8, "지배주주순이익": 32e8,
+         "ROE": 12.0, "부채비율": 45.0, "당좌비율": 160.0, "EPS": 3200.0, "PER": 11.0},
+        {"key": "202512", "end": "2025-12", "est": False, "매출액": 500e8, "영업이익": 55e8, "지배주주순이익": 44e8,
+         "ROE": 14.0, "부채비율": 40.0, "당좌비율": 170.0, "EPS": 4400.0, "PER": 10.0},
+        {"key": "202612", "end": "2026-12", "est": True, "매출액": 650e8, "영업이익": 75e8, "지배주주순이익": None}],
+        "quarter": [{"key": k.replace("-", ""), "end": k, "est": False, "매출액": v * 1e8, "영업이익": v * 0.12e8,
+                     "지배주주순이익": v * 0.1e8, "부채비율": 38.0, "당좌비율": 180.0}
+                    for k, v in [("2025-09", 120), ("2025-12", 140), ("2026-03", 150), ("2026-06", 160), ("2026-09", 170)]]}
+    f = normalize.kr_normalize(fin, {"pbr": 1.2})
+    assert f["recent"]["label"] == "올해 누적 9개월"
+    assert abs(f["recent"]["revenue"] - 480e8) < 1 and abs(f["recent"]["revenue_prev"] - 360e8) < 1
+    assert f["fy_est"]["end"] == "2026-12"
+    assert f["bs"]["debt_ratio_pct"] == 38.0 and f["bs"]["quick_pct"] == 180.0
+    m = rules.metrics(f, {"mcap": 600e8}, None)
+    assert abs(m["fwd_op_g"] - (75 / 55 - 1)) < 1e-9
+    assert abs(m["roe_avg3"] - 0.12) < 1e-9
