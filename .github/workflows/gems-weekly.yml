@@ -1,8 +1,10 @@
 name: Weekly hidden gems (실험)
 
 # 숨은 우량주 발굴기 — 주 1회 실행해 gems.json 을 커밋한다(앱 연동 준비용).
-# ⚠️ 이 파일은 claude/hidden-gems-screener 브랜치에만 있다. GitHub 예약 실행은 기본 브랜치(main)에서만 돌기 때문에
-#    머지하기 전에는 아무 일도 하지 않는다. 머지 전에 screener/README.md 의 '앱 연동 전 확인할 것'을 먼저 처리한다.
+# ⚠️ 기본은 꺼져 있다. 저장소가 공개라 gems.json(종목 목록)을 커밋하면 곧바로 공개된다.
+#    screener/README.md 의 '앱 연동 전 확인할 것'(법률 확인 등)을 마친 뒤에
+#    Settings → Secrets and variables → Actions → Variables 에서 GEMS_ENABLED 를 true 로 만들면 돈다.
+#    그 전에는 머지해도 예약·수동 실행 모두 건너뛴다.
 on:
   schedule:
     - cron: "37 22 * * 6"   # 일요일 07:37 KST (미국 금요일 장 마감·한국 주말 이후, 한산한 분)
@@ -17,6 +19,7 @@ permissions:
 
 jobs:
   gems:
+    if: ${{ vars.GEMS_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
