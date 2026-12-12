@@ -97,7 +97,7 @@ def candidate(row, f, ev, track, extra):
         "market": row["market"], "ticker": row["ticker"], "code": row.get("code"), "name": row["name"],
         "exchange": row.get("exchange") or row.get("exchange_sec"), "sector": row.get("sector") or row.get("industry") or "",
         "track": track, "score": ev[track]["score"], "health_status": h["status"],
-        "cyclical": bool(extra.get("cyclical")),
+        "cyclical": bool(extra.get("cyclical")), "uncovered": bool(extra.get("uncovered")),
         "price": row.get("price"), "mcap": row.get("mcap"), "currency": f.get("currency"),
         "metrics": mm,
         "gates": [{"name": n, "ok": ok, "desc": d} for n, ok, d in h["gates"]],
@@ -189,9 +189,9 @@ def run_kr(limit=None, app=None):
             n_liq += 1
             evaluated.append({**_brief(r), "status": "유동성부족", "why": f"20일 평균 거래대금 {px['dollar_vol_20'] / 1e8:.1f}억"})
             continue
-        covered = bool(summ.get("target_price")) or bool(f.get("fy_est"))
+        covered = bool(summ.get("target_price"))     # 증권사 목표주가 컨센서스가 있으면 '분석 대상'
         extra = {"price_date": px["date"] if px else None, "uncovered": not covered,
-                 "hidden_note": None if covered else "증권사 컨센서스 없음 — 아직 시장의 관심 밖",
+                 "hidden_note": None if covered else "증권사 목표주가 없음 — 아직 시장의 관심 밖",
                  "cyclical": sectors.kr_cyclical(ic)}
         ev = evaluate(f, r, px, extra)
         st = ev["health"]["status"]
@@ -309,9 +309,10 @@ def run_us(limit=None, app=None, today=None):
     log(f"  1차 재무 통과 {len(stage)} → 주가 수집")
     hists = _pmap(lambda x: prices.fetch_history(x[0]["ticker"].replace("/", "-")), stage, workers=4, label="주가")
     fcs = _pmap(lambda x: us_sec.analyst_forecast(x[0]["ticker"].replace("/", ".")), stage, workers=2, label="컨센서스")
+    covs = _pmap(lambda x: us_sec.analyst_coverage(x[0]["ticker"].replace("/", ".")), stage, workers=2, label="커버리지")
     cands = {"A": [], "B": []}
     n_pass = n_prov = n_liq = 0
-    for (r, f), hist, fc in zip(stage, hists, fcs):
+    for (r, f), hist, fc, cov in zip(stage, hists, fcs, covs):
         px = prices.stats(hist) if not isinstance(hist, Exception) else None
         # 나스닥 목록 가격은 하루 늦을 때가 있다 → Yahoo 최신 종가로 바꾸고 시총도 같은 비율로 보정
         if px and r.get("price") and px.get("close") and 0.5 < px["close"] / r["price"] < 2:
@@ -323,10 +324,11 @@ def run_us(limit=None, app=None, today=None):
             continue
         if fc and not isinstance(fc, Exception):
             f["fwd_eps"] = fc
-        n_est = (f.get("fwd_eps") or {}).get("n_est")
-        uncovered = n_est is not None and n_est <= 2
+        n_cov = cov["n"] if (cov and not isinstance(cov, Exception)) else None
+        uncovered = n_cov is not None and n_cov <= 2
         extra = {"price_date": px["date"] if px else None, "uncovered": uncovered,
-                 "hidden_note": (f"커버 애널리스트 {n_est}명 — 아직 시장의 관심 밖" if uncovered else None),
+                 "hidden_note": ((f"투자의견을 낸 애널리스트 {n_cov}명 — 아직 시장의 관심 밖" if n_cov else
+                                  "투자의견을 낸 애널리스트 없음 — 아직 시장의 관심 밖") if uncovered else None),
                  "cyclical": sectors.us_cyclical(r.get("sic"))}
         ev = evaluate(f, r, px, extra)
         st = ev["health"]["status"]

@@ -436,6 +436,20 @@ def analyst_forecast(sym):
             "up": int(_f(r0.get("up")) or 0), "down": int(_f(r0.get("down")) or 0)}
 
 
+def analyst_coverage(sym):
+    """의견을 낸 애널리스트 수(매수+보유+매도)와 평균 목표가. 데이터가 없으면 n=0, 요청 실패면 None."""
+    try:
+        j = net.get_json(f"https://api.nasdaq.com/api/analyst/{sym}/targetprice", kind="nasdaq_fc",
+                         allow_404=True, timeout=30)
+    except net.FetchError:
+        return None
+    if j is None:
+        return None
+    co = ((j or {}).get("data") or {}).get("consensusOverview") or {}
+    n = sum(int(_f(co.get(k)) or 0) for k in ("buy", "hold", "sell"))
+    return {"n": n, "target": _f(co.get("priceTarget"))}
+
+
 def fetch_nasdaq_list():
     j = net.get_json(NASDAQ, params={"tableonly": "true", "download": "true"}, kind="nasdaq_list",
                      timeout=90)

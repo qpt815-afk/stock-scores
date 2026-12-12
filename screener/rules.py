@@ -366,8 +366,7 @@ def reasons(track, f, m, h, extra):
             out.append(f"컨센서스 {m['fwd_label']} 영업이익 {pct(m['fwd_op_g'])} 예상")
         if m.get("fwd_eps_g") is not None:
             out.append(f"애널리스트 {m['fwd_eps_label']} EPS {pct(m['fwd_eps_g'])} 예상"
-                       + (f" (선행 PER {m['fwd_pe']:.1f}배)" if m.get("fwd_pe") else "")
-                       + (f" · {m['n_analysts']}명" if m.get("n_analysts") else ""))
+                       + (f" (선행 PER {m['fwd_pe']:.1f}배)" if m.get("fwd_pe") else ""))
         out.append(f"시총/영업이익 {_x(m['mcap_to_op'])}" + (f" · PEG {m['peg']:.2f}" if m["peg"] else ""))
         if m["op_margin_ttm"] is not None and m["op_margin_fy_prev"] is not None:
             out.append(f"영업이익률 {m['op_margin_fy_prev'] * 100:.1f}% → {m['op_margin_ttm'] * 100:.1f}%")

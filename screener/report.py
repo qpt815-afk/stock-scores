@@ -106,7 +106,8 @@ def details(cands):
             f"<tr><td class=l>{esc(g['name'])}</td><td class=l>{'<span class=ok>통과</span>' if g['ok'] is True else ('<span class=no>미달</span>' if g['ok'] is False else '<span class=pv>미확인</span>')}</td><td class=l>{esc(g['desc'])}</td></tr>"
             for g in c["gates"])
         out.append(
-            f"<details><summary>{esc(c['name'])} <span class=sub>{esc(c['ticker'])} · {esc(c.get('sector') or '')} · 점수 {c['score']:.0f}</span></summary>"
+            f"<details><summary>{esc(c['name'])} <span class=sub>{esc(c['ticker'])} · {esc(c.get('sector') or '')} · 점수 {c['score']:.0f}"
+            f"{' · 관심 밖(분석 적음)' if c.get('uncovered') else ''}{' · 경기순환 업종' if c.get('cyclical') else ''}</span></summary>"
             f"<div class=grid><div><b>선정 이유</b><ul>{''.join(f'<li>{esc(r)}</li>' for r in c['reasons'])}</ul></div>"
             f"<div><b>주의할 점</b><ul>{''.join(f'<li>{esc(r)}</li>' for r in c['risks']) or '<li>특이사항 없음</li>'}</ul></div></div>"
             f"<b>재무 관문</b><table class=gates>{gates}</table>"

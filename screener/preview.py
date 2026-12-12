@@ -33,6 +33,7 @@ h1{font-size:21px;margin:0;line-height:1.35}.date{font-family:var(--mono);font-s
 .line{margin:7px 0 0 30px;font-size:13px;color:var(--muted)}.line .u{color:var(--up)}.line .d{color:var(--down)}
 .tags{margin:7px 0 0 30px;display:flex;gap:6px;flex-wrap:wrap}.tag{font-size:11px;padding:2px 7px;border-radius:6px;border:1px solid var(--line);color:var(--muted)}
 .tag.ok{color:var(--ok);border-color:rgba(62,207,142,.35)}.tag.pv{color:var(--hot);border-color:rgba(227,173,68,.35)}
+.tag.hid{color:var(--gold);border-color:rgba(210,166,78,.45)}
 .more{display:none;margin:10px 0 2px 30px;font-size:12.5px;line-height:1.55}.card.open .more{display:block}
 .more h4{margin:8px 0 3px;font-size:11px;color:var(--faint);font-family:var(--mono);letter-spacing:.08em}
 .more ul{margin:0;padding-left:16px}.gt{display:flex;gap:6px}.gt span:first-child{width:86px;color:var(--faint)}
@@ -43,7 +44,7 @@ h1{font-size:21px;margin:0;line-height:1.35}.date{font-family:var(--mono);font-s
 <div class="seg"><button data-m="kr" class="on">🇰🇷 한국</button><button data-m="us">🇺🇸 미국</button></div>
 <div class="chips"><button class="chip on" data-t="A">성장 중인데 덜 알려짐</button><button class="chip" data-t="B">우량한데 많이 빠짐</button></div>
 <div class="desc" id="desc"></div><div id="list"></div>
-<div class="foot">재무 관문 7개(부채비율·지급능력·영업흑자·현금흐름·이자부담·희석·F-점수)를 통과한 종목 중 정해진 규칙의 조건을 충족한 목록입니다. 투자 권유가 아니며, 주식 투자는 원금 손실이 날 수 있습니다. 재무 수치는 공시·제공처 기준이라 지연될 수 있습니다.</div>
+<div class="foot">재무 관문 7개(부채비율·지급능력·영업흑자·현금흐름·이자부담·희석·F-점수)를 통과한 종목 중 정해진 규칙의 조건을 충족한 목록입니다. '관심 밖'은 증권사 분석이 없거나(한국) 애널리스트가 2명 이하인(미국) 종목입니다. 투자 권유가 아니며, 주식 투자는 원금 손실이 날 수 있습니다. 재무 수치는 공시·제공처 기준이라 지연될 수 있습니다.</div>
 </div>
 <script>
 const D = __DATA__;
@@ -64,7 +65,7 @@ function card(c,i){
   const gates=c.gates.map(g=>`<div class="gt"><span>${esc(g.name)}</span><span>${g.ok===true?"✓":g.ok===false?"✗":"?"} ${esc(g.desc)}</span></div>`).join("");
   return `<div class="card" onclick="this.classList.toggle('open')"><div class="row"><span class="rank">${i+1}</span>
   <span class="nm"><b>${esc(c.name)}</b><span class="tk">${esc(c.code||c.ticker)}</span></span><span class="sc">${Math.round(c.score)}</span></div>
-  <div class="line">${line}</div><div class="tags">${hl}<span class="tag">시총 ${money(c.mcap,cur)}</span>${c.sector?`<span class="tag">${esc(c.sector).slice(0,22)}</span>`:""}</div>
+  <div class="line">${line}</div><div class="tags">${hl}${c.uncovered?'<span class="tag hid">관심 밖</span>':''}<span class="tag">시총 ${money(c.mcap,cur)}</span>${c.sector?`<span class="tag">${esc(c.sector).slice(0,22)}</span>`:""}</div>
   <div class="more"><h4>조건 충족 근거</h4><ul>${c.reasons.map(r=>`<li>${esc(r)}</li>`).join("")}</ul>
   <h4>확인할 점</h4><ul>${(c.risks.length?c.risks:["특이사항 없음"]).map(r=>`<li>${esc(r)}</li>`).join("")}</ul>
   <h4>재무 관문</h4>${gates}</div></div>`;
