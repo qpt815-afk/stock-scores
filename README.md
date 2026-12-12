@@ -72,3 +72,8 @@ python engine.py
 - 엔진·데이터 변경: `main`에 반영되면 다음 실행부터 적용. 앱 재배포 불필요.
 - 웹 화면(`index.html`): `main` 반영 시 GitHub Pages로 바로 적용.
 - 앱 화면(`capacitor-app/www/index.html`): 앱 번들이라 다음 iOS·Android 릴리스에 포함돼야 적용.
+
+## 스레드 홍보 글 (`.github/workflows/threads-post.yml` → `tools/threads_post.py`)
+
+- 승인된 글만 `promo/threads_queue.json`에 넣으면 예약 시각(KST)에 공식 Threads API로 올린다. 매시 :23 실행.
+- `THREADS_ACCESS_TOKEN` 비밀값이 없으면 dry-run으로만 돈다. 형식·처음 준비·토큰 갱신은 `promo/README.md`.

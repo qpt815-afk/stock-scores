@@ -1,0 +1,88 @@
+name: Threads promo posts (승인된 스레드 글 예약 게시)
+
+# 무엇: promo/threads_queue.json 에 들어간(= 형석님이 승인한) 글을 예약 시각(KST)에 공식 Threads API 로 올린다.
+#       결과(posted/failed/expired/blocked)는 같은 파일에 커밋한다. 자세한 형식과 준비는 promo/README.md.
+# 비밀: THREADS_ACCESS_TOKEN (Meta 앱 > Threads 사용 사례에서 발급한 장기 토큰).
+#       없으면 dry-run 으로만 돌고 실패하지 않는다(설정 전 단계).
+#       GH_SECRETS_PAT (선택) — 토큰 갱신 때 새 문자열이 나오면 이 저장소의 THREADS_ACCESS_TOKEN 을 바꾸는 데만 쓴다.
+# 언제:
+#   ① 매시 :23 (GitHub 예약은 늦을 수 있음 — 예약 시각보다 몇십 분 늦게 올라갈 수 있다)
+#   ② 매월 1일·15일 09:37 KST: 토큰 갱신(60일 만료 방지)
+#   ③ 수동(workflow_dispatch): post / dry-run / check(토큰 확인만) / refresh
+on:
+  schedule:
+    - cron: "23 * * * *"
+    - cron: "37 0 1,15 * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "post(예약 지난 글 올리기) / dry-run(출력만) / check(토큰 확인, 게시 없음) / refresh(토큰 갱신)"
+        default: "dry-run"
+
+permissions:
+  contents: write   # promo/threads_queue.json 결과 커밋
+
+concurrency:
+  group: threads-post
+  cancel-in-progress: false
+
+jobs:
+  threads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 실행 방식 결정
+        id: args
+        env:
+          EV: ${{ github.event_name }}
+          SCHED: ${{ github.event.schedule }}
+          IN_MODE: ${{ github.event.inputs.mode }}
+        run: |
+          MODE=post
+          if [ "$EV" = "schedule" ] && [ "$SCHED" = "37 0 1,15 * *" ]; then MODE=refresh; fi
+          if [ "$EV" = "workflow_dispatch" ]; then
+            case "$IN_MODE" in post|dry-run|check|refresh) MODE="$IN_MODE" ;; *) MODE=dry-run ;; esac
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "event=$EV · mode=$MODE"
+
+      - run: pip install -q requests pynacl
+
+      - name: 스레드 게시 / 확인 / 갱신
+        env:
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          GH_SECRETS_PAT: ${{ secrets.GH_SECRETS_PAT }}
+          MODE: ${{ steps.args.outputs.mode }}
+        run: |
+          case "$MODE" in
+            post)    python tools/threads_post.py ;;
+            dry-run) python tools/threads_post.py --dry-run ;;
+            check)   python tools/threads_post.py --check ;;
+            refresh) python tools/threads_post.py --refresh ;;
+          esac
+
+      - name: 결과(threads_queue.json) 커밋
+        if: always() && (steps.args.outputs.mode == 'post')
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add promo/threads_queue.json
+          if git diff --staged --quiet; then
+            echo "변경 없음"
+          else
+            git commit -m "threads-post: results $(date -u +%Y-%m-%dT%H:%MZ)"
+            ok=0
+            for i in 1 2 3; do
+              if git pull --rebase --autostash origin main && git push; then ok=1; break; fi
+              echo "원격이 앞서 있어 재시도 ${i}…"; sleep 5
+            done
+            [ "$ok" = "1" ] || { echo "푸시 3회 실패"; exit 1; }
+          fi
