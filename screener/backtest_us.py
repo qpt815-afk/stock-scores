@@ -251,6 +251,11 @@ def aggregate(rows, meta):
                 overall[g].setdefault(k, {})["date_avg_mean"] = statistics.mean(means)
                 overall[g][k]["date_avg_excess"] = statistics.mean(ex) if ex else None
                 overall[g][k]["dates"] = len(means)
+                # 기준일별 초과수익의 일관성: SPY 를 이긴 기준일 수, t값(평균 ÷ 표준오차). 24개월은 기간이 겹쳐 t가 과대평가됨
+                overall[g][k]["dates_beat"] = sum(1 for e in ex if e > 0)
+                overall[g][k]["dates_with_excess"] = len(ex)
+                if len(ex) >= 3 and statistics.stdev(ex) > 0:
+                    overall[g][k]["t_excess"] = statistics.mean(ex) / (statistics.stdev(ex) / len(ex) ** 0.5)
     for b in BENCH:
         overall[b] = {k: {"date_avg_mean": statistics.mean([bench[b][d.isoformat()][k] for d in DATES if bench[b][d.isoformat()][k] is not None])}
                       for k in ("r12", "r24")}
@@ -280,12 +285,19 @@ def to_markdown(res):
              f"- 생성 {meta['generated_at']} · 기준일 {len(meta['dates'])}회({meta['dates'][0]} ~ {meta['dates'][-1]}, 6개월 간격)",
              f"- 유니버스 CIK {meta['universe_ciks']:,} → 금융업 제외 {meta['financial_excluded']:,}, 현재 티커 없음 {meta['no_ticker']:,}(생존 편향 원인) → 평가 {meta['companies_evaluated']:,}개 회사, {meta['rows']:,}행",
              "", "## 기준일 평균 수익률(각 기준일 평균을 다시 평균)", "",
-             "| 집단 | 12개월 | 12개월 초과(vs SPY) | 24개월 | 24개월 초과(vs SPY) |", "|---|---:|---:|---:|---:|"]
+             "| 집단 | 12개월 | 12개월 초과(vs SPY) | SPY 이긴 기준일 | t값 | 24개월 | 24개월 초과(vs SPY) | SPY 이긴 기준일 |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|"]
+
+    def beat(x):
+        return f"{x['dates_beat']}/{x['dates_with_excess']}" if x.get("dates_with_excess") else "-"
+
     for g in GROUPS + ("SPY", "IWM"):
         x = o.get(g) or {}
         r12, r24 = x.get("r12") or {}, x.get("r24") or {}
-        lines.append(f"| {names[g]} | {_p(r12.get('date_avg_mean'))} | {_p(r12.get('date_avg_excess'))} | "
-                     f"{_p(r24.get('date_avg_mean'))} | {_p(r24.get('date_avg_excess'))} |")
+        t = r12.get("t_excess")
+        lines.append(f"| {names[g]} | {_p(r12.get('date_avg_mean'))} | {_p(r12.get('date_avg_excess'))} | {beat(r12)} | "
+                     f"{'-' if t is None else f'{t:.1f}'} | {_p(r24.get('date_avg_mean'))} | {_p(r24.get('date_avg_excess'))} | {beat(r24)} |")
+    lines += ["", "t값: 기준일별 초과수익 평균 ÷ 표준오차. 대략 2 이상이면 우연으로 보기 어렵고, 1 안팎이면 우연과 구분이 안 된다."]
     lines += ["", "## 종목 단위(모든 기준일 합산)", "",
               "| 집단 | 표본(12M) | 중앙값 12M | SPY 이긴 비율 | 2배 이상 | -30% 이하 | 표본(24M) | 중앙값 24M | 2배 이상(24M) |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
