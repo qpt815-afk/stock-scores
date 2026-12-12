@@ -274,6 +274,11 @@ def _p(v):
     return "-" if v is None else f"{v * 100:+.1f}%"
 
 
+def _share(v):
+    """비율(종목 중 몇 %)은 부호 없이."""
+    return "-" if v is None else f"{v * 100:.1f}%"
+
+
 def to_markdown(res):
     o, meta = res["overall"], res["meta"]
     names = {"ALL": "전체 유니버스(시총 $300M+, 상위 50 제외)", "HEALTH": "재무 관문 통과",
@@ -303,8 +308,8 @@ def to_markdown(res):
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for g in GROUPS:
         r12, r24 = (o.get(g) or {}).get("r12") or {}, (o.get(g) or {}).get("r24") or {}
-        lines.append(f"| {names[g]} | {r12.get('n', 0):,} | {_p(r12.get('median'))} | {_p(r12.get('beat_spy'))} | "
-                     f"{_p(r12.get('p_double'))} | {_p(r12.get('p_down30'))} | {r24.get('n', 0):,} | {_p(r24.get('median'))} | {_p(r24.get('p_double'))} |")
+        lines.append(f"| {names[g]} | {r12.get('n', 0):,} | {_p(r12.get('median'))} | {_share(r12.get('beat_spy'))} | "
+                     f"{_share(r12.get('p_double'))} | {_share(r12.get('p_down30'))} | {r24.get('n', 0):,} | {_p(r24.get('median'))} | {_share(r24.get('p_double'))} |")
     lines += ["", "## 기준일별(12개월)", "", "| 기준일 | SPY | 전체 | 재무통과 | A 상위 | B 상위 | A 수 | B 수 |", "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for rec in res["per_date"]:
         def mm(g):
