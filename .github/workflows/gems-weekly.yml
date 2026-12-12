@@ -24,10 +24,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 라이브러리 설치
-        run: pip install -r requirements.txt
+      - name: 라이브러리 설치(발굴기는 requests 와 표준 라이브러리만 씀)
+        run: pip install "requests==2.34.2" pytest
       - name: 단위 테스트
-        run: pip install pytest && python -m pytest screener/tests -q
+        run: python -m pytest screener/tests -q
       - name: 발굴 실행
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}   # 있으면 한국 현금흐름·이자비용까지 확인

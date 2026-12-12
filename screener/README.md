@@ -57,7 +57,7 @@
 ## 실행
 
 ```bash
-pip install -r requirements.txt          # requests, pandas 등 기존 엔진과 같은 의존성
+pip install requests                     # 발굴기는 requests 와 표준 라이브러리만 씀
 python -m screener.run                   # 한국+미국 (첫 실행 약 15~25분, 이후 캐시로 빨라짐)
 python -m screener.run --market kr       # 한국만
 python -m screener.backtest_us           # 미국 시점 백테스트(첫 실행은 수집에 오래 걸림)
