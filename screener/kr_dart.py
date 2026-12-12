@@ -9,59 +9,10 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from . import net
+from .dart_accounts import BS_ONLY, IDS, NAMES, _debt, _interest, _num, _pick  # noqa: F401 (테스트·외부 호환)
 
 BASE = "https://opendart.fss.or.kr/api"
 _corp = {}
-
-# account_id 우선, 없으면 계정명 키워드
-IDS = {
-    "ocf": ["ifrs-full_CashFlowsFromUsedInOperatingActivities"],
-    "capex": ["ifrs-full_PurchaseOfPropertyPlantAndEquipment"],
-    "assets": ["ifrs-full_Assets"],
-    "ca": ["ifrs-full_CurrentAssets"],
-    "cl": ["ifrs-full_CurrentLiabilities"],
-    "liabilities": ["ifrs-full_Liabilities"],
-    "equity": ["ifrs-full_Equity"],
-    "cash": ["ifrs-full_CashAndCashEquivalents"],
-    "sti": ["ifrs-full_ShorttermDepositsNotClassifiedAsCashEquivalents"],   # 단기금융상품(정기예금 등)
-    "gp": ["ifrs-full_GrossProfit"],
-    "revenue": ["ifrs-full_Revenue"],
-    "op": ["dart_OperatingIncomeLoss", "ifrs-full_ProfitLossFromOperatingActivities"],
-    "interest": ["ifrs-full_InterestExpense"],
-    "interest_paid": ["ifrs-full_InterestPaidClassifiedAsOperatingActivities",
-                      "ifrs-full_InterestPaidClassifiedAsFinancingActivities"],
-    "finance_costs": ["ifrs-full_FinanceCosts"],
-}
-NAMES = {
-    "ocf": ["영업활동현금흐름", "영업활동으로인한현금흐름", "영업활동 현금흐름"],
-    "capex": ["유형자산의취득", "유형자산의 취득"],
-    "sti": ["단기금융상품", "단기금융자산", "단기투자자산"],
-    "revenue": ["매출액", "수익(매출액)", "영업수익"],
-    "op": ["영업이익", "영업이익(손실)"],
-    "interest": ["이자비용"],
-    "interest_paid": ["이자의지급", "이자지급", "이자지급(영업)", "이자의 지급"],
-    "finance_costs": ["금융원가", "금융비용"],
-    "gp": ["매출총이익"],
-}
-BS_ONLY = {"sti"}   # 이름이 현금흐름표 항목과 겹치지 않게 재무상태표에서만 찾는다
-
-
-def _interest(items, col):
-    """이자비용. 손익계산서의 '이자비용'이 따로 없는 회사가 많아, 그다음은 현금흐름표의 '이자 지급액'을 쓴다.
-    금융원가는 환손실·평가손실까지 섞여 이자보상배율을 크게 낮추므로(피에스케이: 금융원가 161억 vs 이자 지급 4억)
-    둘 다 없을 때만 쓰고, 그때는 보수적인 값이라는 표시를 남긴다."""
-    v = _pick(items, "interest", col)
-    if v is not None:
-        return abs(v), "이자비용"
-    v = _pick(items, "interest_paid", col)
-    if v is not None:
-        return abs(v), "이자 지급액"
-    v = _pick(items, "finance_costs", col)
-    if v is not None:
-        return abs(v), "금융원가(보수적)"
-    return None, None
-DEBT_KEYWORDS = ("차입금", "사채")
-DEBT_EXCLUDE = ("할인발행", "상환할증", "충당", "전환권", "신주인수권", "파생")
 
 
 def corp_map(key):
@@ -84,15 +35,6 @@ def corp_map(key):
     return m
 
 
-def _num(s):
-    if s in (None, "", "-"):
-        return None
-    try:
-        return float(str(s).replace(",", "").strip())
-    except ValueError:
-        return None
-
-
 OK_STATUS = ("000", "013")    # 정상, 조회된 데이터 없음 — 나머지(한도 초과·키 오류·점검 등)는 오류로 올린다
 
 
@@ -108,38 +50,6 @@ def _statements(key, corp, year, reprt):
         if st == "000" and j.get("list"):
             return j["list"]
     return None
-
-
-def _pick(items, field, col):
-    if field in BS_ONLY:
-        items = [it for it in items if it.get("sj_div") == "BS"]
-    for aid in IDS.get(field, []):
-        for it in items:
-            if it.get("account_id") == aid:
-                v = _num(it.get(col))
-                if v is not None:
-                    return v
-    for nm in NAMES.get(field, []):
-        for it in items:
-            if (it.get("account_nm") or "").replace(" ", "") == nm.replace(" ", ""):
-                v = _num(it.get(col))
-                if v is not None:
-                    return v
-    return None
-
-
-def _debt(items, col):
-    tot, seen = 0.0, False
-    for it in items:
-        if it.get("sj_div") != "BS":
-            continue
-        nm = (it.get("account_nm") or "").replace(" ", "")
-        if any(k in nm for k in DEBT_KEYWORDS) and not any(x in nm for x in DEBT_EXCLUDE):
-            v = _num(it.get(col))
-            if v is not None:
-                tot += v
-                seen = True
-    return tot if seen else 0.0
 
 
 def enrich(key, code, fy_end=None, latest_q_end=None):

@@ -308,3 +308,128 @@ def test_fetch_errors_hide_api_keys():
     from screener import net
     e = net.FetchError("재시도 소진: x (Max retries exceeded with url: /api/a.json?crtfc_key=abcdef0123456789&corp_code=1)")
     assert "abcdef0123456789" not in str(e) and "crtfc_key=***" in str(e)
+
+
+# ── 한국 백테스트: DART 일괄다운로드 파일 → 색인 → 시점 재무 ──────────────────
+_KR_HEAD = "재무제표종류\t종목코드\t회사명\t시장구분\t업종\t업종명\t결산월\t결산기준일\t보고서종류\t통화\t항목코드\t항목명\t"
+
+
+def _kr_zip(folder, name, kind_rows, value_head, asof, report):
+    """일괄다운로드 형식(탭 구분, cp949)의 가짜 zip. kind_rows: [(재무제표종류, 항목코드, 항목명, [금액...])]"""
+    import zipfile
+    lines = [_KR_HEAD + "\t".join(value_head) + "\t"]
+    for kind, aid, nm, vals in kind_rows:
+        lines.append("\t".join([kind, "[123450]", "가나전자", "코스닥시장상장법인", "264", "통신장비", "12", asof,
+                                report, "KRW", aid, nm] + [f"{v:,}" if isinstance(v, (int, float)) else v for v in vals]) + "\t")
+    with zipfile.ZipFile(folder / name, "w") as z:
+        z.writestr(name.replace(".zip", "_연결.txt"), ("\r\n".join(lines) + "\r\n").encode("cp949"))
+
+
+def _kr_bulk_files(folder):
+    bs_c, pl_c, cf_c = ("재무상태표, 유동/비유동법-연결재무제표", "손익계산서, 기능별 분류 - 연결재무제표",
+                        "현금흐름표, 간접법 - 연결재무제표")
+    bs_o = "재무상태표, 유동/비유동법-별도재무제표"
+    _kr_zip(folder, "2023_4Q_BS_20240101000000.zip", [
+        (bs_c, "ifrs-full_Assets", "자산총계", [1000e8, 900e8, ""]),
+        (bs_c, "ifrs-full_CurrentAssets", "유동자산", [600e8, 500e8, ""]),
+        (bs_c, "ifrs-full_Inventories", "재고자산", [100e8, 90e8, ""]),
+        (bs_c, "ifrs-full_CashAndCashEquivalents", "현금및현금성자산", [150e8, 120e8, ""]),
+        (bs_c, "entity00123_udf_BS_1", "단기금융상품", [50e8, 40e8, ""]),
+        (bs_c, "ifrs-full_CurrentLiabilities", "유동부채", [300e8, 280e8, ""]),
+        (bs_c, "ifrs-full_ShorttermBorrowings", "단기차입금", [100e8, 80e8, ""]),
+        (bs_c, "dart_LongTermBorrowingsGross", "장기차입금", [200e8, 220e8, ""]),
+        (bs_c, "entity00123_udf_BS_2", "사채할인발행차금", [-5e8, -6e8, ""]),
+        (bs_c, "ifrs-full_Liabilities", "부채총계", [400e8, 380e8, ""]),
+        (bs_c, "ifrs-full_EquityAttributableToOwnersOfParent", "지배기업의 소유주에게 귀속되는 자본", [550e8, 480e8, ""]),
+        (bs_c, "ifrs-full_Equity", "자본총계", [600e8, 520e8, ""]),
+        (bs_c, "ifrs-full_OtherReserves", "기타적립금", [1e8, 1e8, ""]),
+        (bs_o, "ifrs-full_Assets", "자산총계", [700e8, 650e8, ""]),
+    ], ["당기", "전기", "전전기"], "2023-12-31", "사업보고서")
+    _kr_zip(folder, "2023_4Q_PL_20240101000000.zip", [
+        (pl_c, "ifrs-full_Revenue", "매출액", [500e8, 400e8, ""]),
+        (pl_c, "dart_OperatingIncomeLoss", "영업이익", [100e8, 80e8, ""]),
+        (pl_c, "ifrs-full_ProfitLoss", "당기순이익", [70e8, 55e8, ""]),
+        (pl_c, "ifrs-full_ProfitLossAttributableToOwnersOfParent", "지배기업의 소유주에게 귀속되는 당기순이익", [60e8, 50e8, ""]),
+        (pl_c, "ifrs-full_BasicEarningsLossPerShare", "기본주당이익", [600, 500, ""]),
+    ], ["당기", "전기", "전전기"], "2023-12-31", "사업보고서")
+    _kr_zip(folder, "2023_4Q_CF_20240101000000.zip", [
+        (cf_c, "ifrs-full_CashFlowsFromUsedInOperatingActivities", "영업활동현금흐름", [90e8, 70e8, ""]),
+        (cf_c, "ifrs-full_PurchaseOfPropertyPlantAndEquipment", "유형자산의 취득", [-30e8, -25e8, ""]),
+        (cf_c, "ifrs-full_InterestPaidClassifiedAsOperatingActivities", "이자의 지급", [-2e8, -2e8, ""]),
+    ], ["당기", "전기", "전전기"], "2023-12-31", "사업보고서")
+    _kr_zip(folder, "2024_2Q_BS_20240901000000.zip", [
+        (bs_c, "ifrs-full_Assets", "자산총계", [1100e8, 1000e8, ""]),
+        (bs_c, "ifrs-full_CurrentAssets", "유동자산", [650e8, 600e8, ""]),
+        (bs_c, "ifrs-full_CurrentLiabilities", "유동부채", [320e8, 300e8, ""]),
+        (bs_c, "ifrs-full_CashAndCashEquivalents", "현금및현금성자산", [400e8, 150e8, ""]),
+        (bs_c, "ifrs-full_ShorttermBorrowings", "단기차입금", [90e8, 100e8, ""]),
+        (bs_c, "ifrs-full_Liabilities", "부채총계", [420e8, 400e8, ""]),
+        (bs_c, "ifrs-full_Equity", "자본총계", [680e8, 600e8, ""]),
+    ], ["당기 반기말", "전기말", "전전기말"], "2024-06-30", "반기보고서")
+    _kr_zip(folder, "2024_2Q_PL_20240901000000.zip", [
+        (pl_c, "ifrs-full_Revenue", "매출액", [180e8, 330e8, 110e8, 200e8, 500e8, 400e8]),
+        (pl_c, "dart_OperatingIncomeLoss", "영업이익", [40e8, 75e8, 20e8, 40e8, 100e8, 80e8]),
+        (pl_c, "ifrs-full_ProfitLossAttributableToOwnersOfParent", "지배기업의 소유주에게 귀속되는 당기순이익",
+         [30e8, 55e8, 15e8, 28e8, 60e8, 50e8]),
+        (pl_c, "ifrs-full_BasicEarningsLossPerShare", "기본주당이익", [300, 550, 150, 280, 600, 500]),
+    ], ["당기 반기 3개월", "당기 반기 누적", "전기 반기 3개월", "전기 반기 누적", "전기", "전전기"], "2024-06-30", "반기보고서")
+    _kr_zip(folder, "2024_2Q_CF_20240901000000.zip", [
+        (cf_c, "ifrs-full_CashFlowsFromUsedInOperatingActivities", "영업활동현금흐름", [50e8, 30e8, 90e8, 70e8]),
+    ], ["당기 반기", "전기 반기", "전기", "전전기"], "2024-06-30", "반기보고서")
+
+
+def test_dart_bulk_value_columns():
+    from screener.kr_dart_bulk import value_col
+    assert [value_col(h, False) for h in ("당기", "전기", "전전기")] == ["cur", "prev", None]
+    assert [value_col(h, True) for h in ("당기반기3개월", "당기반기누적", "전기반기3개월", "전기반기누적", "전기", "전전기")] == \
+        ["cur3", "cur", "prev3", "prev", None, None]
+    assert [value_col(h, True) for h in ("당기반기말", "전기말", "당기반기", "전기반기")] == ["cur", None, "cur", "prev"]
+
+
+def test_dart_bulk_index_reads_consolidated_statements(tmp_path):
+    from screener import kr_dart_bulk
+    _kr_bulk_files(tmp_path)
+    idx = kr_dart_bulk.build_index(tmp_path, tmp_path / "idx.json.gz", log=lambda *a: None)
+    c = kr_dart_bulk.load_index(tmp_path / "idx.json.gz")["companies"]["123450"]
+    assert idx["companies"]["123450"]["fye"] == "12" and c["name"] == "가나전자"
+    r = c["R"]["2023"]
+    assert r["fs"] == "CFS"                                      # 연결이 있으면 별도(자산 700억)는 쓰지 않는다
+    assert r["cur"]["assets"] == 1000e8 and r["prev"]["assets"] == 900e8
+    assert r["cur"]["sti"] == 50e8                               # 회사 고유 코드라도 계정명으로 찾는다
+    assert r["cur"]["debt"] == 300e8                             # 단기+장기 차입금, 사채할인발행차금은 제외
+    assert r["cur"]["eps"] == 600 and r["cur"]["ni_owner"] == 60e8 and r["cur"]["capex"] == 30e8
+    assert r["cur"]["interest"] == 2e8 and r["cur"]["interest_src"] == "이자 지급액"
+    h = c["H"]["2024"]
+    assert h["cur"]["revenue"] == 330e8 and h["prev"]["revenue"] == 200e8      # 반기 누적
+    assert h["cur3"]["revenue"] == 180e8 and h["prev3"]["revenue"] == 110e8    # 2분기 3개월
+    assert h["cur"]["assets"] == 1100e8 and "assets" not in h.get("prev", {})  # 반기보고서의 '전기말'은 쓰지 않음
+    assert h["cur"]["ocf"] == 50e8 and h["prev"]["ocf"] == 30e8
+
+
+def test_backtest_kr_builds_point_in_time_financials(tmp_path):
+    import datetime as dt
+    from screener import backtest_kr, kr_dart_bulk
+    from screener.run import evaluate
+    _kr_bulk_files(tmp_path)
+    kr_dart_bulk.build_index(tmp_path, tmp_path / "idx.json.gz", log=lambda *a: None)
+    cd = kr_dart_bulk.load_index(tmp_path / "idx.json.gz")["companies"]["123450"]
+    f = backtest_kr.build_f(cd, dt.date(2024, 10, 31), lambda t: 10000.0)
+    assert [r["end"] for r in f["fy"]] == ["2022-12", "2023-12"]          # 직전 사업보고서의 전기·당기
+    assert f["ttm"]["revenue"] == 500e8 - 200e8 + 330e8                   # 연간 − 전년 상반기 + 올해 상반기
+    assert f["ttm"]["ni"] == 60e8 - 28e8 + 55e8                           # 지배주주순이익 기준
+    assert f["recent"]["label"] == "올해 누적 6개월" and f["recent"]["revenue_prev"] == 200e8
+    assert f["q_yoy"]["revenue"] == (180e8, 110e8)
+    assert f["bs"]["cash"] == 400e8 and f["bs"]["debt"] == 90e8          # 재무상태는 반기말
+    assert abs(f["bs"]["debt_ratio_pct"] - 420 / 680 * 100) < 1e-9
+    assert f["shares_now"] == 60e8 / 600 and f["shares_prev"] == 50e8 / 500
+    assert f["_mcap_shares"] == 55e8 / 550                                 # 최신(반기 누적) EPS 로 시총 주식수
+    assert abs(f["fy"][-1]["roe"] - 60e8 / ((550e8 + 480e8) / 2)) < 1e-12  # 지배주주 자본 평균
+    assert abs(f["fy"][-1]["quick_ratio"] - (600e8 - 100e8) / 300e8 * 100) < 1e-9
+    assert f["fy"][-1]["per"] == 10000.0 / 600
+    april = backtest_kr.build_f(cd, dt.date(2024, 4, 30), lambda t: 10000.0)
+    assert april["recent"]["label"] == "최근 연간" and april["ttm"]["revenue"] == 500e8
+    assert april["q_yoy"] == {"revenue": None, "op": None} and april["bs"]["cash"] == 150e8 + 50e8
+    assert backtest_kr.build_f(cd, dt.date(2023, 4, 28), lambda t: 1.0) is None   # 그때는 2022 사업보고서가 없음
+    ev = evaluate(f, {"mcap": 10000.0 * f["_mcap_shares"], "price": 10000.0}, None, {})
+    gates = {n: ok for n, ok, _ in ev["health"]["gates"]}
+    assert gates["부채비율"] is True and gates["이자 부담"] is True and gates["주식수 희석"] is True
