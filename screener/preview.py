@@ -27,14 +27,14 @@ h1{font-size:21px;margin:0;line-height:1.35}.date{font-family:var(--mono);font-s
 .chip.on{border-color:rgba(210,166,78,.55);color:var(--gold)}
 .desc{margin:6px 20px 8px;font-size:12.5px;color:var(--muted);line-height:1.5}
 .card{margin:8px 14px;background:var(--card);border:1px solid var(--line-soft);border-radius:14px;padding:13px 14px;cursor:pointer}
-.row{display:flex;align-items:center;gap:10px}.rank{font-family:var(--mono);font-size:12px;color:var(--faint);width:20px}
+.row{display:flex;align-items:center;gap:10px}
 .nm{flex:1;min-width:0}.nm b{font-size:15.5px}.tk{font-family:var(--mono);font-size:11px;color:var(--faint);margin-left:6px}
-.sc{font-family:var(--mono);font-size:17px;font-weight:700;color:var(--gold)}
-.line{margin:7px 0 0 30px;font-size:13px;color:var(--muted)}.line .u{color:var(--up)}.line .d{color:var(--down)}
-.tags{margin:7px 0 0 30px;display:flex;gap:6px;flex-wrap:wrap}.tag{font-size:11px;padding:2px 7px;border-radius:6px;border:1px solid var(--line);color:var(--muted)}
+.cnt{margin:0 20px 4px;font-family:var(--mono);font-size:11px;color:var(--faint)}
+.line{margin:7px 0 0;font-size:13px;color:var(--muted)}.line .u{color:var(--up)}.line .d{color:var(--down)}
+.tags{margin:7px 0 0;display:flex;gap:6px;flex-wrap:wrap}.tag{font-size:11px;padding:2px 7px;border-radius:6px;border:1px solid var(--line);color:var(--muted)}
 .tag.ok{color:var(--ok);border-color:rgba(62,207,142,.35)}.tag.pv{color:var(--hot);border-color:rgba(227,173,68,.35)}
 .tag.hid{color:var(--gold);border-color:rgba(210,166,78,.45)}
-.more{display:none;margin:10px 0 2px 30px;font-size:12.5px;line-height:1.55}.card.open .more{display:block}
+.more{display:none;margin:10px 0 2px;font-size:12.5px;line-height:1.55}.card.open .more{display:block}
 .more h4{margin:8px 0 3px;font-size:11px;color:var(--faint);font-family:var(--mono);letter-spacing:.08em}
 .more ul{margin:0;padding-left:16px}.gt{display:flex;gap:6px}.gt span:first-child{width:86px;color:var(--faint)}
 .empty{margin:30px 20px;color:var(--faint);font-size:13px;text-align:center}
@@ -43,8 +43,8 @@ h1{font-size:21px;margin:0;line-height:1.35}.date{font-family:var(--mono);font-s
 <div class="hd"><div class="kicker">발굴 · 실험</div><h1>시총 상위 50 밖에서<br>재무가 튼튼한 회사</h1><div class="date" id="date"></div></div>
 <div class="seg"><button data-m="kr" class="on">🇰🇷 한국</button><button data-m="us">🇺🇸 미국</button></div>
 <div class="chips"><button class="chip on" data-t="A">성장 중인데 덜 알려짐</button><button class="chip" data-t="B">우량한데 많이 빠짐</button></div>
-<div class="desc" id="desc"></div><div id="list"></div>
-<div class="foot">재무 관문 7개(부채비율·지급능력·영업흑자·현금흐름·이자부담·희석·F-점수)를 통과한 종목 중 정해진 규칙의 조건을 충족한 목록입니다. '관심 밖'은 증권사 분석이 없거나(한국) 애널리스트가 2명 이하인(미국) 종목입니다. 투자 권유가 아니며, 주식 투자는 원금 손실이 날 수 있습니다. 재무 수치는 공시·제공처 기준이라 지연될 수 있습니다.</div>
+<div class="desc" id="desc"></div><div class="cnt" id="cnt"></div><div id="list"></div>
+<div class="foot">재무 관문 7개(부채비율·지급능력·영업흑자·현금흐름·이자부담·희석·F-점수)를 통과한 종목 중 정해진 규칙의 조건을 충족한 목록입니다. 순위가 아니라 이름순입니다. '관심 밖'은 증권사 분석이 없거나(한국) 애널리스트가 2명 이하인(미국) 종목입니다. 투자 권유가 아니며, 주식 투자는 원금 손실이 날 수 있습니다. 재무 수치는 공시·제공처 기준이라 지연될 수 있습니다.</div>
 </div>
 <script>
 const D = __DATA__;
@@ -55,7 +55,7 @@ const pct=v=>v==null?"-":(v>=3?"+300%↑":(v>=0?"+":"")+(v*100).toFixed(0)+"%");
 const cls=v=>v==null?"":(v>=0?"u":"d");
 const money=(v,c)=>v==null?"-":(c==="KRW"?(v>=1e12?(v/1e12).toFixed(1)+"조":Math.round(v/1e8).toLocaleString()+"억"):(v>=1e9?"$"+(v/1e9).toFixed(1)+"B":"$"+Math.round(v/1e6)+"M"));
 function esc(s){return String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
-function card(c,i){
+function card(c){
   const m=c.metrics, cur=c.currency;
   let line;
   if(T==="A"){const rg=m.rev_g??m.rev_g_fy;line=`매출 <span class="${cls(rg)}">${pct(rg)}</span> · 영업이익 <span class="${cls(m.op_g)}">${m.op_turnaround?"흑자전환":pct(m.op_g)}</span> · 시총/영업이익 ${m.mcap_to_op?m.mcap_to_op.toFixed(1):"-"}배`;}
@@ -63,8 +63,8 @@ function card(c,i){
   const okN=c.gates.filter(g=>g.ok===true).length, n=c.gates.length;
   const hl=c.health_status==="pass"?`<span class="tag ok">재무 ${okN}/${n} 확인</span>`:`<span class="tag pv">재무 ${okN}/${n} 확인 · 일부 미확인</span>`;
   const gates=c.gates.map(g=>`<div class="gt"><span>${esc(g.name)}</span><span>${g.ok===true?"✓":g.ok===false?"✗":"?"} ${esc(g.desc)}</span></div>`).join("");
-  return `<div class="card" onclick="this.classList.toggle('open')"><div class="row"><span class="rank">${i+1}</span>
-  <span class="nm"><b>${esc(c.name)}</b><span class="tk">${esc(c.code||c.ticker)}</span></span><span class="sc">${Math.round(c.score)}</span></div>
+  return `<div class="card" onclick="this.classList.toggle('open')"><div class="row">
+  <span class="nm"><b>${esc(c.name)}</b><span class="tk">${esc(c.code||c.ticker)}</span></span></div>
   <div class="line">${line}</div><div class="tags">${hl}${c.uncovered?'<span class="tag hid">관심 밖</span>':''}<span class="tag">시총 ${money(c.mcap,cur)}</span>${c.sector?`<span class="tag">${esc(c.sector).slice(0,22)}</span>`:""}</div>
   <div class="more"><h4>조건 충족 근거</h4><ul>${c.reasons.map(r=>`<li>${esc(r)}</li>`).join("")}</ul>
   <h4>확인할 점</h4><ul>${(c.risks.length?c.risks:["특이사항 없음"]).map(r=>`<li>${esc(r)}</li>`).join("")}</ul>
@@ -75,7 +75,8 @@ function render(){
   document.querySelectorAll(".chip").forEach(b=>b.classList.toggle("on",b.dataset.t===T));
   document.getElementById("desc").textContent=DESC[T];
   const lst=((D[M]||{})[T])||[];
-  document.getElementById("list").innerHTML=lst.length?lst.map(card).join(""):'<div class="empty">지금은 조건을 모두 충족한 종목이 없습니다.</div>';
+  document.getElementById("cnt").textContent=lst.length?`조건 충족 ${lst.length}개 · 이름순(순위 아님)`:"";
+  document.getElementById("list").innerHTML=lst.length?lst.map(c=>card(c)).join(""):'<div class="empty">지금은 조건을 모두 충족한 종목이 없습니다.</div>';
 }
 const kst = D.generated_at ? new Date(D.generated_at).toLocaleDateString("ko-KR", {timeZone: "Asia/Seoul", year: "numeric", month: "long", day: "numeric"}) : "";
 document.getElementById("date").textContent = "기준 " + kst + " · 주 1회 갱신";

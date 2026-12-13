@@ -83,17 +83,17 @@ def status_pill(s):
 def table(cands, track):
     if not cands:
         return '<div class="card sub">조건을 모두 만족한 종목이 없습니다.</div>'
-    head = ("<tr><th class=l>#</th><th class=l>종목</th><th>점수</th><th>재무</th><th>시총</th>"
+    head = ("<tr><th class=l>종목</th><th>재무</th><th>시총</th>"
             "<th>매출↑</th><th>영업이익↑</th><th>시총/영업이익</th><th>PEG</th><th>ROE</th>"
             "<th>부채비율</th><th>3년고점比</th><th>1년 수익률</th></tr>")
     rows = []
-    for i, c in enumerate(cands, 1):
+    for c in cands:
         m, cur = c["metrics"], c.get("currency")
         rg = m.get("rev_g") if m.get("rev_g") is not None else m.get("rev_g_fy")
         og = "흑자전환" if m.get("op_turnaround") else pct(m.get("op_g"))
         rows.append(
-            f"<tr><td class=l>{i}</td><td class=l><b>{esc(c['name'])}</b> <span class=sub>{esc(c['ticker'])}</span></td>"
-            f"<td><b>{c['score']:.0f}</b></td><td>{status_pill(c['health_status'])}</td><td>{money(c.get('mcap'), cur)}</td>"
+            f"<tr><td class=l><b>{esc(c['name'])}</b> <span class=sub>{esc(c['ticker'])}</span></td>"
+            f"<td>{status_pill(c['health_status'])}</td><td>{money(c.get('mcap'), cur)}</td>"
             f"<td>{pct(rg)}</td><td>{og}</td><td>{num(m.get('mcap_to_op'))}배</td><td>{num(m.get('peg'), '{:.2f}')}</td>"
             f"<td>{pct(m.get('roe_last'), False)}</td><td>{num(m.get('debt_ratio_pct'), '{:.0f}')}%</td>"
             f"<td>{'-' if m.get('drawdown_3y') is None else f'-{m['drawdown_3y'] * 100:.0f}%'}</td><td>{pct(m.get('ret_1y'))}</td></tr>")
@@ -107,7 +107,7 @@ def details(cands):
             f"<tr><td class=l>{esc(g['name'])}</td><td class=l>{'<span class=ok>통과</span>' if g['ok'] is True else ('<span class=no>미달</span>' if g['ok'] is False else '<span class=pv>미확인</span>')}</td><td class=l>{esc(g['desc'])}</td></tr>"
             for g in c["gates"])
         out.append(
-            f"<details><summary>{esc(c['name'])} <span class=sub>{esc(c['ticker'])} · {esc(c.get('sector') or '')} · 점수 {c['score']:.0f}"
+            f"<details><summary>{esc(c['name'])} <span class=sub>{esc(c['ticker'])} · {esc(c.get('sector') or '')}"
             f"{' · 관심 밖(분석 적음)' if c.get('uncovered') else ''}{' · 경기순환 업종' if c.get('cyclical') else ''}</span></summary>"
             f"<div class=grid><div><b>선정 이유</b><ul>{''.join(f'<li>{esc(r)}</li>' for r in c['reasons'])}</ul></div>"
             f"<div><b>주의할 점</b><ul>{''.join(f'<li>{esc(r)}</li>' for r in c['risks']) or '<li>특이사항 없음</li>'}</ul></div></div>"
@@ -143,7 +143,7 @@ def criteria_box(cr):
 <p style="margin:10px 0 0"><b>그 밖의 규칙</b></p>
 <ul><li>금융업(은행·증권·보험·카드·창투 등)은 부채비율·영업이익 잣대가 맞지 않아 제외{', 한국의 외국기업(코드 9로 시작)도 제외' if cr.get('KR_EXCLUDE_FOREIGN') else ''}</li>
 <li>{'경기순환 업종(광업·석유가스·정유·철강/비철·해운)은 A에서 제외 — 업황 정점에서 이익이 가장 크고 PER이 가장 낮아 보이는 함정 방지. B에는 남기되 주의 문구를 붙임' if cr.get('A_EXCLUDE_CYCLICAL') else '경기순환 업종도 포함'}</li>
-<li>각 목록은 점수순 상위 {cr.get('TOP_N_PER_TRACK', 15)}개{f", 한 업종은 최대 {cr['MAX_PER_SECTOR']}개" if cr.get('MAX_PER_SECTOR') else ''} (전체 순위는 evaluated CSV)</li></ul></div>"""
+<li>각 목록은 조건을 모두 충족한 종목 전체를 이름순으로 보여 준다(순위 아님). 점수순 상위 목록은 백테스트에서 근거가 없어 쓰지 않는다.</li></ul></div>"""
 
 
 def write(result, path):
@@ -162,8 +162,7 @@ def write(result, path):
         parts.append(f"<h2>{MK_NAME[mk]}</h2>")
         for t in ("A", "B"):
             title, desc = TRACK[t]
-            n_all = (result.get(mk + "_all_counts") or {}).get(t)
-            parts.append(f"<h3>{title}</h3><div class=sub>{desc}" + (f" · 조건 충족 {n_all}종목 중 상위 {len(res[t])}" if n_all is not None else "") + "</div>")
+            parts.append(f"<h3>{title}</h3><div class=sub>{desc} · 조건 충족 {len(res[t])}종목(이름순)</div>")
             parts.append(table(res[t], t))
             parts.append(details(res[t]))
     parts.append("</div></body></html>")

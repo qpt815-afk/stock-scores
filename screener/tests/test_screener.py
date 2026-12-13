@@ -438,6 +438,9 @@ def test_backtest_kr_builds_point_in_time_financials(tmp_path):
     ev = evaluate(f, {"mcap": 10000.0 * f["_mcap_shares"], "price": 10000.0}, None, {})
     gates = {n: ok for n, ok, _ in ev["health"]["gates"]}
     assert gates["부채비율"] is True and gates["이자 부담"] is True and gates["주식수 희석"] is True
+    from screener.run import candidate
+    c = candidate({"market": "kr", "ticker": "123450.KQ", "code": "123450", "name": "테스트"}, f, ev, "A", {})
+    assert "score" not in c and c["name"] == "테스트"                       # 앱용 후보에는 점수를 싣지 않는다
 
 
 def test_full_history_cache_key_is_stable_within_a_day():
@@ -498,3 +501,28 @@ def test_eps_falls_back_to_common_and_continuing_lines():
                  it("ifrs-full_BasicEarningsLossPerShareFromContinuingOperations", "계속영업기본주당이익", "2,147")],
                 "cur") == 1419
     assert _eps([{"sj_div": "BS", "account_id": "x", "account_nm": "기본주당이익", "cur": "5"}], "cur") is None
+
+
+def test_gems_lists_all_candidates_by_name_without_ranking(tmp_path):
+    from screener import preview, report, run
+
+    def cand(name, ticker, status="pass"):
+        return {"market": "kr", "ticker": ticker, "code": ticker[:6], "name": name, "sector": "반도체", "track": "A",
+                "health_status": status, "cyclical": False, "uncovered": False, "price": 1000, "mcap": 2e11,
+                "currency": "KRW", "metrics": {"rev_g": 0.3, "op_g": 0.4, "mcap_to_op": 9.0, "peg": 0.5, "roe_last": 0.12,
+                                               "debt_ratio_pct": 40.0, "drawdown_3y": 0.1, "ret_1y": 0.2, "roe_avg3": 0.1},
+                "gates": [{"name": "부채비율", "ok": True, "desc": "40%"}], "reasons": ["매출 +30%"], "risks": [],
+                "fin_period": "2025-12", "recent_period": "2026-09", "price_date": "2026-12-11"}
+    cands = {"A": [cand(f"회사{i:02d}", f"{i:06d}.KQ") for i in range(20, 0, -1)] + [cand("가나다", "000999.KS", "provisional")],
+             "B": []}
+    out = run._list(cands)
+    assert len(out["A"]) == 21                                              # 15개로 자르지 않는다
+    assert [c["name"] for c in out["A"]][:3] == ["가나다", "회사01", "회사02"]  # 이름순(재무 확인 상태와도 무관)
+    res = {"version": "gems-0.2", "generated_at": "2026-12-13T00:00:00+00:00", "criteria": {}, "funnel": {},
+           "kr": out, "us": None}
+    report.write(res, tmp_path / "r.html")
+    preview.write(res, tmp_path / "p.html")
+    html = (tmp_path / "r.html").read_text(encoding="utf-8")
+    assert "점수" not in html and "조건 충족 21종목(이름순)" in html
+    p = (tmp_path / "p.html").read_text(encoding="utf-8")
+    assert "c.score" not in p and "이름순(순위 아님)" in p

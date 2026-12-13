@@ -96,7 +96,7 @@ def candidate(row, f, ev, track, extra):
     return {
         "market": row["market"], "ticker": row["ticker"], "code": row.get("code"), "name": row["name"],
         "exchange": row.get("exchange") or row.get("exchange_sec"), "sector": row.get("sector") or row.get("industry") or "",
-        "track": track, "score": ev[track]["score"], "health_status": h["status"],
+        "track": track, "health_status": h["status"],
         "cyclical": bool(extra.get("cyclical")), "uncovered": bool(extra.get("uncovered")),
         "price": row.get("price"), "mcap": row.get("mcap"), "currency": f.get("currency"),
         "metrics": mm,
@@ -352,21 +352,10 @@ def run_us(limit=None, app=None, today=None):
 
 
 # ── 출력 ───────────────────────────────────────────────────────────────────
-def _rank(cands):
-    out = {}
-    for t in ("A", "B"):
-        lst = sorted(cands[t], key=lambda c: (c["health_status"] != "pass", -c["score"]))
-        picked, per = [], {}
-        for c in lst:
-            sec = c.get("sector") or "?"
-            if C.MAX_PER_SECTOR and sec != "?" and per.get(sec, 0) >= C.MAX_PER_SECTOR:
-                continue
-            per[sec] = per.get(sec, 0) + 1
-            picked.append(c)
-            if len(picked) >= C.TOP_N_PER_TRACK:
-                break
-        out[t] = picked
-    return out
+def _list(cands):
+    """시장 × 갈래별로 조건을 통과한 후보 전체를 이름순으로(순위 없음).
+    점수순 상위 목록은 한국 백테스트에서 조건 충족 전체보다 못해 쓰지 않는다. 점수는 evaluated CSV 에만 남는다."""
+    return {t: sorted(cands[t], key=lambda c: ((c.get("name") or "").casefold(), c.get("ticker") or "")) for t in ("A", "B")}
 
 
 def write_csv(path, rows):
@@ -400,9 +389,10 @@ def main(argv=None):
     app = app_universe()
     log(f"앱 유니버스(제외) 티커 표기 {len(app)}개")
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    result = {"version": "gems-0.1", "generated_at": now, "generated_at_by_market": {},
+    result = {"version": "gems-0.2", "generated_at": now, "generated_at_by_market": {},
               "criteria": criteria(), "funnel": {}, "kr": None, "us": None,
               "notes": ["규칙 기반 선별 결과이며 투자 권유가 아닙니다. 원금 손실이 날 수 있습니다.",
+                        "목록은 순위가 아닙니다. 조건을 모두 충족한 종목 전체를 이름순으로 보여 줍니다.",
                         "재무 수치는 공시·데이터 제공처 기준이며 지연·오류가 있을 수 있습니다."]}
     markets = ("kr", "us") if a.market == "all" else (a.market,)
     gems_path = out_dir / "gems.json"
@@ -429,7 +419,7 @@ def main(argv=None):
         funnel["seconds"] = round(time.time() - t0)
         result["funnel"][mk] = funnel
         result["generated_at_by_market"][mk] = now
-        result[mk] = _rank(cands)
+        result[mk] = _list(cands)
         result[mk + "_all_counts"] = {t: len(cands[t]) for t in cands}
         write_csv(out_dir / f"evaluated_{mk}.csv", evaluated)
         log(f"[{mk}] 깔때기 {json.dumps(funnel, ensure_ascii=False)}")
