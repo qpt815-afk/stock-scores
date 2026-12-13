@@ -260,10 +260,8 @@ class Lint(unittest.TestCase):
             rc, out, err = run_main("--root", d, idx)
             self.assertEqual(rc, 1, out + err)
             self.assertIn("index.html:1: [오류] '성과'", out)
-        # 실제 허용 목록: A001 은 index.html 백테스트 문단
-        real = L.load_allow()
-        self.assertEqual([e["id"] for e in real], ["A001"])
-        self.assertEqual(real[0]["file"], "index.html")
+        # 실제 허용 목록은 형식 검사만 본다(항목은 PR 마다 늘거나 줄 수 있어 고정하지 않는다)
+        L.load_allow()
 
     def test_symmetry_warning(self):
         d = tmpdir(self)

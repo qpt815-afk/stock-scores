@@ -12,7 +12,9 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,10 +97,24 @@ def git(repo: Path, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=devlib.git_env(), check=True)
 
 
+def _writable_retry(func, path, _exc) -> None:
+    """rmtree 가 지우지 못한 경로만 쓰기 가능으로 바꿔 한 번 더 지운다(링크·정션 너머는 건드리지 않는다)."""
+    with contextlib.suppress(OSError):
+        os.chmod(path, stat.S_IRWXU)
+        func(path)
+
+
+def rmtree_force(d) -> None:
+    """임시 폴더를 지운다. git 객체처럼 읽기 전용인 파일도 지운다(Windows 의 rmtree 는 그냥은 못 지운다)."""
+    key = "onexc" if sys.version_info >= (3, 12) else "onerror"
+    with contextlib.suppress(OSError):
+        shutil.rmtree(d, **{key: _writable_retry})
+
+
 class Preview(unittest.TestCase):
     def tmp(self, prefix="msprevt-") -> Path:
         d = tempfile.mkdtemp(prefix=prefix)
-        self.addCleanup(shutil.rmtree, d, True)
+        self.addCleanup(rmtree_force, d)
         return Path(d)
 
     def test_preview_minimal_tree(self):
@@ -223,11 +239,14 @@ class Preview(unittest.TestCase):
         self.assertFalse((outs / "p" / "__fixtures" / "notice.json").exists())
         dd = self.tmp()
         write(dd / "notice.json", '{"v": 1, "items": []}\n')
+        write(dd / "candles.json", '{"v": "data-dir candles"}\n')      # candles.json 은 --data-dir 을 보지 않는다
         rc, so, se = run_main("--root", src, "--out", outs / "q", "--data-dir", dd)
         self.assertEqual(rc, 0, so + se)
         man = manifest_of(outs / "q")
         self.assertEqual(man["missing"], [])
         self.assertEqual((outs / "q" / "__fixtures" / "notice.json").read_bytes(), (dd / "notice.json").read_bytes())
+        self.assertEqual((outs / "q" / "__fixtures" / "candles.json").read_bytes(), (src / "candles.json").read_bytes())
+        self.assertEqual(man["data"]["candles.json"]["from"], "candles.json")
 
     def test_guard_contains_no_denied_domain(self):
         src, outs = make_source(self.tmp()), self.tmp()

@@ -295,7 +295,7 @@ def _data_source(root: Path, rel: str, fixture, scores, candles, data_dir):
             fx = devlib.FIXTURES_DIR / (case.base or case.name) / "candles.json"
             if fx.is_file():
                 return fx.read_bytes(), devlib.rel_or_abs(fx, root)
-    if data_dir is not None and (Path(data_dir) / rel).is_file():
+    if rel != "candles.json" and data_dir is not None and (Path(data_dir) / rel).is_file():
         p = Path(data_dir) / rel
         return p.read_bytes(), devlib.rel_or_abs(p, root)
     if (root / rel).is_file():
@@ -457,7 +457,7 @@ def main(argv=None) -> int:
     src.add_argument("--fixture", help=f"fixture 이름(기본 {DEFAULT_FIXTURE})")
     src.add_argument("--scores", help="scores.json 으로 쓸 파일")
     ap.add_argument("--candles", help="candles.json 으로 쓸 파일")
-    ap.add_argument("--data-dir", help="그 밖의 데이터 파일을 찾을 폴더(데이터 주소 경로 기준)")
+    ap.add_argument("--data-dir", help="그 밖의 데이터 파일(scores.json·candles.json 제외)을 찾을 폴더(데이터 주소 경로 기준)")
     ap.add_argument("--out", help="출력 폴더(저장소 밖 ASCII 경로, 기본 <임시>/msprev/<이름>)")
     ap.add_argument("--root", help="저장소 루트(기본: 이 파일 기준, 시험용)")
     ap.add_argument("--keep-sw", action="store_true", help="서비스 워커를 무력화하지 않는다")
