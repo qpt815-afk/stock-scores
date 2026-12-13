@@ -1,0 +1,612 @@
+{
+ "brief": {
+  "kr": "2026-12-09"
+ },
+ "last": {
+  "000150.KS": {
+   "date": "2026-11-04",
+   "gate": "below",
+   "total": 58
+  },
+  "000270.KS": {
+   "date": "2026-11-26",
+   "gate": "risk",
+   "total": 68
+  },
+  "000660.KS": {
+   "date": "2026-12-07",
+   "gate": "below",
+   "total": 53
+  },
+  "000810.KS": {
+   "date": "2026-12-04",
+   "gate": "risk",
+   "total": 66
+  },
+  "003490.KS": {
+   "date": "2026-11-10",
+   "gate": "exclude",
+   "total": 0
+  },
+  "003550.KS": {
+   "date": "2026-11-26",
+   "gate": "below",
+   "total": 62
+  },
+  "003670.KS": {
+   "date": "2026-12-04",
+   "gate": "risk",
+   "total": 71
+  },
+  "005380.KS": {
+   "date": "2026-12-08",
+   "gate": "below",
+   "total": 49
+  },
+  "005490.KS": {
+   "date": "2026-12-08",
+   "gate": "risk",
+   "total": 88
+  },
+  "005930.KS": {
+   "date": "2026-12-08",
+   "gate": "below",
+   "total": 60
+  },
+  "006400.KS": {
+   "date": "2026-12-04",
+   "gate": "below",
+   "total": 50
+  },
+  "006405.KS": {
+   "date": "2026-10-16",
+   "gate": "below",
+   "total": 40
+  },
+  "009150.KS": {
+   "date": "2026-12-01",
+   "gate": "risk",
+   "total": 82
+  },
+  "009155.KS": {
+   "date": "2026-10-15",
+   "gate": "below",
+   "total": 56
+  },
+  "009540.KS": {
+   "date": "2026-12-08",
+   "gate": "risk",
+   "total": 81
+  },
+  "010120.KS": {
+   "date": "2026-11-30",
+   "gate": "risk",
+   "total": 78
+  },
+  "010130.KS": {
+   "date": "2026-12-04",
+   "gate": "risk",
+   "total": 65
+  },
+  "010140.KS": {
+   "date": "2026-12-09",
+   "gate": "below",
+   "total": 57
+  },
+  "010950.KS": {
+   "date": "2026-12-01",
+   "gate": "risk",
+   "total": 82
+  },
+  "011200.KS": {
+   "date": "2026-12-04",
+   "gate": "ok",
+   "total": 82
+  },
+  "012330.KS": {
+   "date": "2026-12-04",
+   "gate": "risk",
+   "total": 75
+  },
+  "012450.KS": {
+   "date": "2026-12-04",
+   "gate": "risk",
+   "total": 63
+  },
+  "015760.KS": {
+   "date": "2026-12-09",
+   "gate": "below",
+   "total": 68
+  },
+  "017670.KS": {
+   "date": "2026-12-08",
+   "gate": "risk",
+   "total": 77
+  },
+  "018260.KS": {
+   "date": "2026-12-04",
+   "gate": "risk",
+   "total": 72
+  },
+  "024110.KS": {
+   "date": "2026-12-03",
+   "gate": "ok",
+   "total": 80
+  },
+  "028050.KS": {
+   "date": "2026-12-04",
+   "gate": "ok",
+   "total": 79
+  },
+  "028260.KS": {
+   "date": "2026-12-01",
+   "gate": "risk",
+   "total": 77
+  },
+  "030200.KS": {
+   "date": "2026-11-09",
+   "gate": "risk",
+   "total": 53
+  },
+  "032830.KS": {
+   "date": "2026-12-04",
+   "gate": "risk",
+   "total": 72
+  },
+  "033780.KS": {
+   "date": "2026-12-09",
+   "gate": "exclude",
+   "total": 0
+  },
+  "034020.KS": {
+   "date": "2026-11-30",
+   "gate": "risk",
+   "total": 78
+  },
+  "034730.KS": {
+   "date": "2026-12-03",
+   "gate": "risk",
+   "total": 79
+  },
+  "035420.KS": {
+   "date": "2026-12-04",
+   "gate": "below",
+   "total": 38
+  },
+  "035720.KS": {
+   "date": "2026-12-04",
+   "gate": "below",
+   "total": 53
+  },
+  "042660.KS": {
+   "date": "2026-12-03",
+   "gate": "risk",
+   "total": 81
+  },
+  "042700.KS": {
+   "date": "2026-12-08",
+   "gate": "below",
+   "total": 56
+  },
+  "051910.KS": {
+   "date": "2026-12-03",
+   "gate": "risk",
+   "total": 65
+  },
+  "055550.KS": {
+   "date": "2026-12-09",
+   "gate": "risk",
+   "total": 65
+  },
+  "066570.KS": {
+   "date": "2026-12-08",
+   "gate": "below",
+   "total": 53
+  },
+  "068270.KS": {
+   "date": "2026-12-04",
+   "gate": "ok",
+   "total": 86
+  },
+  "086280.KS": {
+   "date": "2026-12-04",
+   "gate": "risk",
+   "total": 66
+  },
+  "086790.KS": {
+   "date": "2026-11-25",
+   "gate": "setup",
+   "total": 78
+  },
+  "096770.KS": {
+   "date": "2026-12-09",
+   "gate": "risk",
+   "total": 81
+  },
+  "105560.KS": {
+   "date": "2026-12-08",
+   "gate": "below",
+   "total": 64
+  },
+  "138040.KS": {
+   "date": "2026-11-17",
+   "gate": "exclude",
+   "total": 0
+  },
+  "180640.KS": {
+   "date": "2026-12-08",
+   "gate": "below",
+   "total": 61
+  },
+  "196170.KQ": {
+   "date": "2026-12-04",
+   "gate": "below",
+   "total": 56
+  },
+  "207940.KS": {
+   "date": "2026-12-09",
+   "gate": "risk",
+   "total": 73
+  },
+  "267260.KS": {
+   "date": "2026-12-01",
+   "gate": "risk",
+   "total": 79
+  },
+  "272210.KS": {
+   "date": "2026-12-04",
+   "gate": "risk",
+   "total": 74
+  },
+  "278470.KS": {
+   "date": "2026-11-25",
+   "gate": "risk",
+   "total": 71
+  },
+  "298040.KS": {
+   "date": "2026-12-03",
+   "gate": "risk",
+   "total": 77
+  },
+  "316140.KS": {
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 69
+  },
+  "329180.KS": {
+   "date": "2026-12-04",
+   "gate": "ok",
+   "total": 79
+  },
+  "373220.KS": {
+   "date": "2026-12-09",
+   "gate": "risk",
+   "total": 74
+  },
+  "402340.KS": {
+   "date": "2026-12-08",
+   "gate": "below",
+   "total": 54
+  },
+  "AAPL": {
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 59
+  },
+  "ABBV": {
+   "date": "2026-12-04",
+   "gate": "below",
+   "total": 69
+  },
+  "AMAT": {
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 52
+  },
+  "AMD": {
+   "date": "2026-12-05",
+   "gate": "risk",
+   "total": 61
+  },
+  "AMGN": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 66
+  },
+  "AMZN": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 61
+  },
+  "ANET": {
+   "date": "2026-11-11",
+   "gate": "exclude",
+   "total": 0
+  },
+  "AVGO": {
+   "date": "2026-12-05",
+   "gate": "ok",
+   "total": 66
+  },
+  "AXP": {
+   "date": "2026-11-17",
+   "gate": "watch",
+   "total": 56
+  },
+  "BAC": {
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 46
+  },
+  "BRK-B": {
+   "date": "2026-12-04",
+   "gate": "below",
+   "total": 69
+  },
+  "CAT": {
+   "date": "2026-11-28",
+   "gate": "ok",
+   "total": 75
+  },
+  "COST": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 68
+  },
+  "CRWD": {
+   "date": "2026-12-07",
+   "gate": "exclude",
+   "total": 0
+  },
+  "CSCO": {
+   "date": "2026-12-04",
+   "gate": "exclude",
+   "total": 0
+  },
+  "CVX": {
+   "date": "2026-12-05",
+   "gate": "setup",
+   "total": 78
+  },
+  "DELL": {
+   "date": "2026-11-14",
+   "gate": "risk",
+   "total": 68
+  },
+  "GE": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 64
+  },
+  "GEV": {
+   "date": "2026-10-31",
+   "gate": "ok",
+   "total": 70
+  },
+  "GILD": {
+   "date": "2026-11-25",
+   "gate": "watch",
+   "total": 66
+  },
+  "GOOG": {
+   "date": "2026-11-28",
+   "gate": "ok",
+   "total": 71
+  },
+  "GS": {
+   "date": "2026-12-01",
+   "gate": "ok",
+   "total": 77
+  },
+  "HD": {
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 67
+  },
+  "IBM": {
+   "date": "2026-12-03",
+   "gate": "below",
+   "total": 62
+  },
+  "INTC": {
+   "date": "2026-12-01",
+   "gate": "risk",
+   "total": 73
+  },
+  "JNJ": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 49
+  },
+  "JPM": {
+   "date": "2026-11-28",
+   "gate": "below",
+   "total": 64
+  },
+  "KLAC": {
+   "date": "2026-10-15",
+   "gate": "below",
+   "total": 52
+  },
+  "KO": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 60
+  },
+  "LLY": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 69
+  },
+  "LRCX": {
+   "date": "2026-12-05",
+   "gate": "ok",
+   "total": 69
+  },
+  "MA": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 68
+  },
+  "META": {
+   "date": "2026-12-04",
+   "gate": "setup",
+   "total": 66
+  },
+  "MRK": {
+   "date": "2026-11-26",
+   "gate": "below",
+   "total": 64
+  },
+  "MS": {
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 44
+  },
+  "MSFT": {
+   "date": "2026-12-04",
+   "gate": "exclude",
+   "total": 0
+  },
+  "MU": {
+   "date": "2026-12-01",
+   "gate": "risk",
+   "total": 72
+  },
+  "NFLX": {
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 58
+  },
+  "NVDA": {
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 51
+  },
+  "ORCL": {
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 61
+  },
+  "PANW": {
+   "date": "2026-11-20",
+   "gate": "exclude",
+   "total": 0
+  },
+  "PG": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 64
+  },
+  "PLTR": {
+   "date": "2026-12-04",
+   "gate": "exclude",
+   "total": 0
+  },
+  "PM": {
+   "date": "2026-12-03",
+   "gate": "setup",
+   "total": 67
+  },
+  "RTX": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 65
+  },
+  "SPCX": {
+   "date": "2026-12-05",
+   "gate": "below",
+   "total": 48
+  },
+  "TMO": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 66
+  },
+  "TSLA": {
+   "date": "2026-11-24",
+   "gate": "below",
+   "total": 51
+  },
+  "TXN": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 57
+  },
+  "UNH": {
+   "date": "2026-11-28",
+   "gate": "ok",
+   "total": 67
+  },
+  "V": {
+   "date": "2026-12-05",
+   "gate": "watch",
+   "total": 64
+  },
+  "WFC": {
+   "date": "2026-11-26",
+   "gate": "below",
+   "total": 64
+  },
+  "WMT": {
+   "date": "2026-12-04",
+   "gate": "below",
+   "total": 66
+  },
+  "XOM": {
+   "date": "2026-12-04",
+   "gate": "setup",
+   "total": 82
+  }
+ },
+ "pending": {
+  "kr": {
+   "000270.KS": {
+    "dir": -1,
+    "n": 1,
+    "td": "2026-12-09"
+   },
+   "000810.KS": {
+    "dir": -1,
+    "n": 1,
+    "td": "2026-12-09"
+   },
+   "003670.KS": {
+    "dir": -1,
+    "n": 1,
+    "td": "2026-12-09"
+   },
+   "005380.KS": {
+    "dir": 1,
+    "n": 1,
+    "td": "2026-12-09"
+   },
+   "009150.KS": {
+    "dir": -1,
+    "n": 1,
+    "td": "2026-12-09"
+   },
+   "032830.KS": {
+    "dir": -1,
+    "n": 1,
+    "td": "2026-12-09"
+   },
+   "272210.KS": {
+    "dir": 1,
+    "n": 1,
+    "td": "2026-12-09"
+   },
+   "329180.KS": {
+    "dir": -1,
+    "n": 1,
+    "td": "2026-12-09"
+   }
+  },
+  "us": {}
+ },
+ "score_version": {
+  "kr": "v3.1",
+  "us": "v3.1"
+ },
+ "updated_at": "2026-12-09T19:23:32+09:00"
+}

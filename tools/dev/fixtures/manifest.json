@@ -1,0 +1,322 @@
+{
+  "v": 1,
+  "repo": "qpt815-afk/stock-scores",
+  "base_sha": "0185ab0f262bea0049e524c23ec0017658b0c52b",
+  "limits": {"title": 80, "score_body": 120, "brief_body": 160, "state_max_bytes": 40960, "fcm_payload_bytes": 4096},
+  "history_window": {
+    "path": "scores.json",
+    "until": "799676ec8df80a159678fa575914bdce70d76e47",
+    "count": 216,
+    "newest": "e5ba9483954ffe3d50b907b7b5983b94eb30dbae",
+    "oldest": "513c763c3160c67e4969635d5a0ef4f6f5827039",
+    "with_session": 214
+  },
+  "fixtures": [
+    {
+      "name": "inc0-1208am",
+      "source_sha": "679208eb8189dd1232832a69e1e31bbe1ae2d24d",
+      "committed_at": "2026-12-07T20:51:21Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "06ce050605bdad04a770e79118b2dfbce9448953", "bytes": 216911},
+        "push_state.json": {"from": "tools/push_state.json", "blob": "787bea0653ba40bf8d6fe41eb00a5ee8586dd8d7", "bytes": 10025}
+      },
+      "facts": {
+        "as_of16": "2026-12-08 05:51", "as_of_suffix": false, "keys": 27,
+        "trade_date": {"kr": "2026-12-07", "us": "2026-12-04"},
+        "confirmed": {"kr": "2026-12-07", "us": "2026-12-04"},
+        "intraday": {"kr": false, "us": true},
+        "stale_guard": ["kr", "us"], "us_filled": 0,
+        "closed": {"kr": false, "us": false}, "holiday": {"kr": null, "us": null},
+        "rows": {"kr": 50, "us": 49},
+        "data_quality": {"kr": "WARN", "us": "WARN"}, "health": {"status": "CRITICAL", "streak": 5},
+        "state": {"format": "pending", "pending": {"kr": 15, "us": 0}, "brief_kr": "2026-12-07", "last": 111}
+      },
+      "nows": ["2026-12-08T08:30", "2026-12-08T19:41", "2026-12-08T21:10"],
+      "tags": ["inc0", "us-frozen", "engine-behind-0"],
+      "used_by": ["R0-02", "R0-03", "R0-04", "R0-05", "R0-07", "R1-01", "R1-03"],
+      "note": "INC-0 첫 아침. 미국 시세 12/04 에 멈춤. 엔진 파일상 미국 behind 0(confirmed 12-04, intraday) — 발송 시점 달력 재계산으로만 stale"
+    },
+    {
+      "name": "inc0-1209am",
+      "source_sha": "683f68dafd2b6d344cdf647e1b004bd96bc6ebd1",
+      "committed_at": "2026-12-08T22:00:38Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "8c42a7c7e695432a1dd26f5bc079f15e045cf994", "bytes": 218041},
+        "push_state.json": {"from": "tools/push_state.json", "blob": "838f61e3fdb0cbc77d1ccd5b50b3efefb8c3dfd6", "bytes": 9808}
+      },
+      "facts": {
+        "as_of16": "2026-12-09 07:00", "as_of_suffix": false, "keys": 27,
+        "trade_date": {"kr": "2026-12-08", "us": "2026-12-04"},
+        "confirmed": {"kr": "2026-12-08", "us": "2026-12-08"},
+        "intraday": {"kr": false, "us": false},
+        "stale_guard": ["us"], "us_filled": 0,
+        "closed": {"kr": false, "us": false}, "holiday": {"kr": null, "us": null},
+        "rows": {"kr": 50, "us": 49},
+        "data_quality": {"kr": "WARN", "us": "WARN"}, "health": {"status": "CRITICAL", "streak": 10},
+        "state": {"format": "pending", "pending": {"kr": 12, "us": 0}, "brief_kr": "2026-12-08", "last": 111}
+      },
+      "nows": ["2026-12-09T08:30", "2026-12-09T19:41", "2026-12-09T21:10"],
+      "tags": ["inc0", "us-frozen", "engine-behind-2"],
+      "used_by": ["R0-02", "R0-04", "R0-05", "R0-07"],
+      "note": "INC-0 둘째 아침. 엔진 파일상 미국 behind 2"
+    },
+    {
+      "name": "inc0-1210am",
+      "source_sha": "7b31659f4511e534a0c081a601db403debe3d1e9",
+      "committed_at": "2026-12-09T20:51:04Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "1b0d27a006ed30e55799c98b46ce6d2ee6197fdf", "bytes": 217784},
+        "push_state.json": {"from": "tools/push_state.json", "blob": "a350ce0bcd28182996da46c12777cb092a49a93b", "bytes": 9519}
+      },
+      "facts": {
+        "as_of16": "2026-12-10 05:51", "as_of_suffix": false, "keys": 27,
+        "trade_date": {"kr": "2026-12-09", "us": "2026-12-04"},
+        "confirmed": {"kr": "2026-12-09", "us": "2026-12-08"},
+        "intraday": {"kr": false, "us": true},
+        "stale_guard": ["kr", "us"], "us_filled": 0,
+        "closed": {"kr": false, "us": false}, "holiday": {"kr": null, "us": null},
+        "rows": {"kr": 50, "us": 49},
+        "data_quality": {"kr": "WARN", "us": "WARN"}, "health": {"status": "CRITICAL", "streak": 13},
+        "state": {"format": "pending", "pending": {"kr": 8, "us": 0}, "brief_kr": "2026-12-09", "last": 111}
+      },
+      "nows": ["2026-12-10T08:30", "2026-12-10T19:41", "2026-12-10T21:10"],
+      "tags": ["inc0", "us-frozen", "engine-behind-2"],
+      "used_by": ["R0-02", "R0-04", "R0-05", "R0-07", "R0-08", "R1-03"],
+      "note": "INC-0 셋째 아침"
+    },
+    {
+      "name": "normal-1204am",
+      "source_sha": "65985b1d8e1ab2d074f458266028c7efa487df59",
+      "committed_at": "2026-12-03T20:48:30Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "9da7e03ef70c3843bd7981dc7675ac3c9b90de22", "bytes": 219920},
+        "push_state.json": {"from": "tools/push_state.json", "blob": "6c66e9ded2584db8d5825354377782046b6b9597", "bytes": 8769}
+      },
+      "facts": {
+        "as_of16": "2026-12-04 05:48", "as_of_suffix": false, "keys": 27,
+        "trade_date": {"kr": "2026-12-03", "us": "2026-12-02"},
+        "confirmed": {"kr": "2026-12-03", "us": "2026-12-02"},
+        "intraday": {"kr": false, "us": true},
+        "stale_guard": ["kr"], "us_filled": 50,
+        "closed": {"kr": false, "us": false}, "holiday": {"kr": null, "us": null},
+        "rows": {"kr": 50, "us": 49},
+        "data_quality": {"kr": "WARN", "us": "OK"}, "health": {"status": "OK", "streak": 0},
+        "state": {"format": "no-pending", "pending": null, "brief_kr": "2026-12-03", "last": 111}
+      },
+      "nows": ["2026-12-04T08:30", "2026-12-04T19:41", "2026-12-04T21:10"],
+      "tags": ["normal", "winter-us-lag", "old-state"],
+      "used_by": ["R0-02", "R0-03", "R0-04", "R0-08", "R1-03"],
+      "note": "사고 전 정상 평일. 겨울 실행 시각 탓 미국 1세션 지연(정상 lag, stale 아님). pending 없는 옛 state"
+    },
+    {
+      "name": "normal-1211pm",
+      "source_sha": "0185ab0f262bea0049e524c23ec0017658b0c52b",
+      "committed_at": "2026-12-11T10:47:34Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "9059d4ae27c53c7761c0c45696b759da7d37ec21", "bytes": 213760},
+        "push_state.json": {"from": "tools/push_state.json", "blob": "90adf7e30b0ff73935b9f92d39d27a89ffdf38ba", "bytes": 12511}
+      },
+      "facts": {
+        "as_of16": "2026-12-11 19:47", "as_of_suffix": false, "keys": 26,
+        "trade_date": {"kr": "2026-12-11", "us": "2026-12-10"},
+        "confirmed": {"kr": "2026-12-11", "us": "2026-12-10"},
+        "intraday": {"kr": false, "us": false},
+        "stale_guard": null, "us_filled": 50,
+        "closed": {"kr": false, "us": false}, "holiday": {"kr": null, "us": null},
+        "rows": {"kr": 50, "us": 49},
+        "data_quality": {"kr": "OK", "us": "OK"}, "health": {"status": "OK", "streak": 0},
+        "state": {"format": "pending", "pending": {"kr": 28, "us": 22}, "brief_kr": "2026-12-11", "last": 111}
+      },
+      "nows": ["2026-12-11T19:50", "2026-12-11T21:10", "2026-12-12T08:30", "2026-12-14T08:30"],
+      "tags": ["normal", "recovered"],
+      "used_by": ["R0-02", "R0-07", "R0-08", "R1-01", "R1-06"],
+      "note": "INC-0 복구 뒤 정상(기준 sha). 미리보기 기본 fixture"
+    },
+    {
+      "name": "confirm-1211pm",
+      "source_sha": "5bbbc2a1e687a08f53dd99f0251adc7d5f3bf4b9",
+      "committed_at": "2026-12-11T10:22:14Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "6822bd45e9efe6be28e0b6e65849e56bf81112cc", "bytes": 213761},
+        "push_state.json": {"from": "tools/push_state.json", "blob": "b650d82c921321cc3d4c00b579f9e49fa941d273", "bytes": 11174}
+      },
+      "facts": {
+        "as_of16": "2026-12-11 19:22", "as_of_suffix": false, "keys": 26,
+        "trade_date": {"kr": "2026-12-11", "us": "2026-12-10"},
+        "confirmed": {"kr": "2026-12-11", "us": "2026-12-10"},
+        "intraday": {"kr": false, "us": false},
+        "stale_guard": null, "us_filled": 50,
+        "closed": {"kr": false, "us": false}, "holiday": {"kr": null, "us": null},
+        "rows": {"kr": 50, "us": 49},
+        "data_quality": {"kr": "OK", "us": "OK"}, "health": {"status": "OK", "streak": 0},
+        "state": {"format": "pending", "pending": {"kr": 10, "us": 22}, "brief_kr": "2026-12-11", "last": 111}
+      },
+      "nows": [],
+      "tags": ["normal", "confirm-send"],
+      "used_by": ["R0-02", "R0-03", "R0-07", "R0-08"],
+      "note": "실제 확정 발송 6건(이틀 확인) 직전 상태. 기본 행렬에는 넣지 않는다(nows 빈 목록, WS1 시험이 now 를 직접 준다)"
+    },
+    {
+      "name": "holiday-us-1127am",
+      "source_sha": "838ae291ba065b129ce090d060fd4ae605fcfe0b",
+      "committed_at": "2026-11-26T20:56:13Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "c23b26f3c99c8ed9ca280d852edc8446af74595f", "bytes": 214653},
+        "push_state.json": {"from": "tools/push_state.json", "blob": "970dd3050c9d525217a236e8753e23ed58c35168", "bytes": 8879}
+      },
+      "facts": {
+        "as_of16": "2026-11-27 05:56", "as_of_suffix": true, "keys": 27,
+        "trade_date": {"kr": "2026-11-26", "us": "2026-11-25"},
+        "confirmed": {"kr": "2026-11-26", "us": "2026-11-25"},
+        "intraday": {"kr": false, "us": false},
+        "stale_guard": ["kr"], "us_filled": 50,
+        "closed": {"kr": false, "us": true}, "holiday": {"kr": null, "us": "추수감사절"},
+        "rows": {"kr": 50, "us": 49},
+        "data_quality": {"kr": "WARN", "us": "OK"}, "health": {"status": "OK", "streak": 0},
+        "state": {"format": "no-pending", "pending": null, "brief_kr": "2026-11-26", "last": 111}
+      },
+      "nows": ["2026-11-27T08:30", "2026-11-27T19:41", "2026-11-27T21:10"],
+      "tags": ["holiday", "as_of-suffix", "old-state"],
+      "used_by": ["R0-02", "R0-04"],
+      "note": "미국 휴장(추수감사절). as_of 휴장 접미"
+    },
+    {
+      "name": "monday-1130am",
+      "source_sha": "6a1ecfaa5d3fe9783fea29a4e36acae64d90159f",
+      "committed_at": "2026-11-29T20:51:03Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "cbdebbd38fa363b2730d937e03cd1468fa3951bc", "bytes": 218618},
+        "push_state.json": {"from": "tools/push_state.json", "blob": "303191d879f5b940a4e3f25b947f56dbb3d41825", "bytes": 8873}
+      },
+      "facts": {
+        "as_of16": "2026-11-30 05:51", "as_of_suffix": true, "keys": 26,
+        "trade_date": {"kr": "2026-11-27", "us": "2026-11-27"},
+        "confirmed": {"kr": "2026-11-27", "us": "2026-11-27"},
+        "intraday": {"kr": false, "us": false},
+        "stale_guard": null, "us_filled": 50,
+        "closed": {"kr": false, "us": true}, "holiday": {"kr": null, "us": "주말"},
+        "rows": {"kr": 50, "us": 49},
+        "data_quality": {"kr": "OK", "us": "OK"}, "health": {"status": "OK", "streak": 0},
+        "state": {"format": "no-pending", "pending": null, "brief_kr": "2026-11-27", "last": 111}
+      },
+      "nows": ["2026-11-30T08:30", "2026-11-30T19:41", "2026-11-30T21:10"],
+      "tags": ["monday", "weekend-gap", "old-state"],
+      "used_by": ["R0-02", "R0-04"],
+      "note": "월요일 아침. 뉴욕은 일요일(주말 휴장 표기)이지만 직전 거래일 결과를 보여줄 때"
+    },
+    {
+      "name": "weekend-1128pm",
+      "source_sha": "3dfdc3ceb5088607efea835bc1188cddd411d3b8",
+      "committed_at": "2026-11-28T10:22:47Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "9c20299c1c6f949b93622298726cacc040a3a506", "bytes": 218753},
+        "push_state.json": {"from": "tools/push_state.json", "blob": "303191d879f5b940a4e3f25b947f56dbb3d41825", "bytes": 8873}
+      },
+      "facts": {
+        "as_of16": "2026-11-28 19:22", "as_of_suffix": true, "keys": 26,
+        "trade_date": {"kr": "2026-11-27", "us": "2026-11-27"},
+        "confirmed": {"kr": "2026-11-27", "us": "2026-11-27"},
+        "intraday": {"kr": false, "us": false},
+        "stale_guard": null, "us_filled": 50,
+        "closed": {"kr": true, "us": true}, "holiday": {"kr": "주말", "us": "주말"},
+        "rows": {"kr": 50, "us": 49},
+        "data_quality": {"kr": "OK", "us": "OK"}, "health": {"status": "OK", "streak": 0},
+        "state": {"format": "no-pending", "pending": null, "brief_kr": "2026-11-27", "last": 111}
+      },
+      "nows": ["2026-11-28T19:41", "2026-11-28T21:10", "2026-11-29T08:30"],
+      "tags": ["weekend", "both-closed", "as_of-suffix", "old-state"],
+      "used_by": ["R0-02", "R0-04"],
+      "note": "토요일 저녁, 양 시장 휴장 접미"
+    },
+    {
+      "name": "legacy-1014am",
+      "source_sha": "1a893d9b4be6c94202901b6404baef572eb000a6",
+      "committed_at": "2026-10-13T20:51:43Z",
+      "files": {
+        "scores.json": {"from": "scores.json", "blob": "b6a68d53f3e921b2baddd10c9cd8983248852703", "bytes": 193230}
+      },
+      "facts": {
+        "as_of16": "2026-10-14 05:51", "as_of_suffix": false, "keys": 17,
+        "trade_date": null, "confirmed": null, "intraday": null,
+        "stale_guard": null, "us_filled": 42,
+        "closed": {"kr": false, "us": false}, "holiday": {"kr": null, "us": null},
+        "rows": {"kr": 50, "us": 50},
+        "data_quality": null, "health": null,
+        "state": null
+      },
+      "nows": ["2026-10-14T08:30", "2026-10-14T19:41", "2026-10-14T21:10"],
+      "tags": ["legacy-format", "no-state"],
+      "used_by": ["R0-02", "R0-04", "R0-08", "R1-03"],
+      "note": "옛 엔진 형식(17키, trade_date·session·health 없음). push_state 는 이 시점에 없었다"
+    }
+  ],
+  "derived": [
+    {
+      "name": "us-confirm-1212", "base": "normal-1211pm",
+      "ops": [
+        {"op": "set", "path": "trade_date.us", "value": "2026-12-11"},
+        {"op": "set", "path": "session.us.confirmed", "value": "2026-12-11"},
+        {"op": "set", "path": "as_of", "value": "2026-12-12 05:51"}
+      ],
+      "state_ops": [],
+      "nows": ["2026-12-12T08:30", "2026-12-14T08:30"],
+      "used_by": ["R0-07", "R0-08"],
+      "note": "정상 미국 확정 — 미국 변동 알림 22건이 나가는 경로(길이·payload 검사)"
+    },
+    {
+      "name": "inc0-1209am+force-us", "base": "inc0-1209am",
+      "ops": [],
+      "state_ops": [{"op": "force_pending", "market": "us", "count": 3, "delta": 15, "since": "2026-12-03"}],
+      "nows": ["2026-12-09T08:30"],
+      "used_by": ["R0-02"],
+      "note": "판별 사례 — 현재 코드는 미국 3건 발송, R0-02 뒤 0건"
+    },
+    {
+      "name": "empty-arrays", "base": "normal-1211pm",
+      "ops": [{"op": "set", "path": "kr", "value": []}, {"op": "set", "path": "us", "value": []}],
+      "state_ops": [],
+      "nows": ["2026-12-11T19:50", "2026-12-14T08:30"],
+      "used_by": ["R0-02", "R0-07", "R1-01"],
+      "note": "종목 배열이 빈 데이터"
+    },
+    {
+      "name": "empty-nomarket", "base": "normal-1211pm",
+      "ops": [
+        {"op": "set", "path": "kr", "value": []}, {"op": "set", "path": "us", "value": []},
+        {"op": "del", "path": "market"}, {"op": "del", "path": "market_trend"}
+      ],
+      "state_ops": [],
+      "nows": ["2026-12-14T08:30"],
+      "used_by": ["R0-02"],
+      "note": "종목·지수·추세가 모두 없는 데이터"
+    }
+  ],
+  "sim": [
+    {
+      "name": "sim-force-us", "base": "inc0-1209am",
+      "ops": [],
+      "state_ops": [{"op": "force_pending", "market": "us", "count": 3, "delta": 15, "since": "2026-12-03"}],
+      "nows": ["2026-12-09T08:30"],
+      "used_by": ["R0-07", "R0-08"],
+      "note": "모의 발송 — 사본 안 state 저장 경로"
+    },
+    {
+      "name": "sim-legacy-nostate", "base": "legacy-1014am",
+      "ops": [], "state_ops": [],
+      "nows": ["2026-10-14T08:30"],
+      "used_by": ["R0-08"],
+      "note": "state 파일 없음에서 첫 저장"
+    },
+    {
+      "name": "sim-oldstate-1204", "base": "normal-1204am",
+      "ops": [], "state_ops": [],
+      "nows": ["2026-12-04T08:30"],
+      "used_by": ["R0-08"],
+      "note": "pending 없는 옛 state 이행"
+    }
+  ],
+  "wait": [
+    {"name": "wait-0600", "base": "inc0-1208am", "nows": ["2026-12-08T06:00"], "note": "대기 구간 안(dry 라 실제로 기다리지 않음)"},
+    {"name": "wait-0900", "base": "inc0-1208am", "nows": ["2026-12-08T09:00"], "note": "대기 구간 밖"}
+  ]
+}
