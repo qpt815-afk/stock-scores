@@ -37,8 +37,9 @@ MCAP_TOL = 1.5               # 두 시총 추정이 이 배수 넘게 어긋나�
 
 
 def _meta_lines(meta):
-    conflict = (f"- 시총: 자본금 기준(오늘 시총 × 주가 비율 × 자본금 비율)과 주당순이익 기준을 대조해 1.5배 넘게 어긋난 "
-                f"{meta.get('mcap_conflict_rows', 0):,}행({meta.get('mcap_conflict_companies', 0):,}개 회사)은 평가에서 뺐다. 출처 {meta.get('mcap_src', {})}")
+    conflict = (f"- 시총: 주당순이익 기준을 자본금 기준(오늘 시총 × 주가 비율 × 자본금 비율)과 대조해 1.5배 넘게 어긋난 "
+                f"{meta.get('mcap_conflict_rows', 0):,}행({meta.get('mcap_conflict_companies', 0):,}개 회사)은 이 표에서 뺐다"
+                f"(그 행을 넣은 민감도 확인: backtest_kr_incl_conflict.md). 출처 {meta.get('mcap_src', {})}")
     return [conflict, f"- 네이버 보통주 {meta['universe']:,} → 금융업 제외 {meta['financial_excluded']:,}, DART 일괄 재무 없음 "
             f"{meta['no_dart']:,}, 결산월 12월 아님·외화 {meta['non_dec']:,} → 평가 {meta['companies_evaluated']:,}개 회사, {meta['rows']:,}행",
             f"- 재무: DART 재무정보 일괄다운로드 {meta.get('bulk_files', 0)}개 파일(색인 {meta.get('bulk_built_at', '-')})"]
@@ -181,27 +182,33 @@ def latest_capital(cd):
 
 
 def mcap_estimates(f, raw_close, fixed_close, anchor):
-    """(주당순이익 기준, 자본금 기준) 시총 추정.
-    - 주당순이익 기준 = 당시 실제 종가 × (지배주주순이익 ÷ 기본 EPS). 신종자본증권 이자를 뺀 EPS·Yahoo 분할 기록 오류에 약하다.
-    - 자본금 기준 = 오늘 시총 × (그때 ÷ 오늘 보정 주가) × (그때 ÷ 최근 자본금). 액면분할은 자본금을 바꾸지 않아
-      분할 기록이 필요 없다. 큰 무상증자(주가 보정과 자본금 증가가 겹침)·이익소각에 약하다."""
+    """(주당순이익 기준, [자본금 기준 후보...]) 시총 추정.
+    - 주당순이익 기준 = 당시 실제 종가 × (지배주주순이익 ÷ 기본 EPS). 그때까지 공시된 값만 쓴다.
+    - 자본금 기준 = 오늘 시총 × 주가 비율 × (그때 ÷ 최근 자본금). D 이후 주가 보정(분할·무상증자·병합)이
+      자본금도 바꿨는지 알 수 없어 두 후보를 낸다: 액면분할·병합(자본금 그대로)이면 보정 주가 비율,
+      무상증자·감자(자본금도 같이 변함)이면 실제 주가 비율. 보정이 없으면 두 후보가 같다."""
     m_eps = raw_close * f["_mcap_shares"] if (raw_close and f.get("_mcap_shares")) else None
-    m_cap = None
+    caps = []
     if anchor and fixed_close and f.get("_capital") and anchor["capital"]:
-        m_cap = anchor["mcap"] * (fixed_close / anchor["fixed_last"]) * (f["_capital"] / anchor["capital"])
-    return m_eps, m_cap
+        base = anchor["mcap"] / anchor["fixed_last"] * (f["_capital"] / anchor["capital"])
+        caps = [base * fixed_close]                       # 액면분할·병합
+        if raw_close and abs(math.log(raw_close / fixed_close)) > math.log(1.05):
+            caps.append(base * raw_close)                 # 무상증자·감자
+    return m_eps, caps
 
 
-def pick_mcap(m_eps, m_cap, tol=MCAP_TOL):
-    """둘 다 있고 1.5배 안에서 맞으면 주당순이익 기준을 쓴다 — 그때까지 공시된 값만 쓰고(자본금 기준은 오늘 시총과
-    그 뒤의 자본금 변화를 쓴다), 과거 PER(그해 말 주가 ÷ EPS)과 같은 주식수라 'PER 역사 대비'가 어긋나지 않는다.
-    어긋나면 None(그 회사·기준일은 평가하지 않음). 하나만 있으면 그 값."""
-    if m_eps and m_cap:
-        return (m_eps, "EPS(자본금 확인)") if 1 / tol <= m_eps / m_cap <= tol else (None, "불일치")
+def pick_mcap(m_eps, caps, tol=MCAP_TOL):
+    """(시총, 출처). 주당순이익 기준이 자본금 기준 후보 하나와 1.5배 안에서 맞으면 주당순이익 기준을 쓴다 —
+    그때까지 공시된 값만 쓰고, 과거 PER(그해 말 주가 ÷ EPS)과 같은 주식수라 'PER 역사 대비'가 어긋나지 않는다.
+    어긋나면 (주당순이익 기준, '불일치'): 집계 본표에서는 빼고 민감도 확인에만 쓴다.
+    주당순이익 기준이 없으면 자본금 기준(후보가 둘이면 모호해서 쓰지 않음)."""
+    if m_eps and caps:
+        ok = any(1 / tol <= m_eps / c <= tol for c in caps)
+        return (m_eps, "EPS(자본금 확인)") if ok else (m_eps, "불일치")
     if m_eps:
         return m_eps, "EPS"
-    if m_cap:
-        return m_cap, "자본금"
+    if len(caps) == 1:
+        return caps[0], "자본금"
     return None, "없음"
 
 
@@ -237,12 +244,9 @@ def company_rows(item):
         raw_close = price_at(d)
         if not raw_close:
             continue
-        m_eps, m_cap = mcap_estimates(f, raw_close, px["close"], anchor)
-        mcap, msrc = pick_mcap(m_eps, m_cap)
+        m_eps, caps = mcap_estimates(f, raw_close, px["close"], anchor)
+        mcap, msrc = pick_mcap(m_eps, caps)
         if not mcap:
-            if msrc == "불일치" and max(m_eps, m_cap) >= C.KR_MIN_MCAP_EOK * 1e8:
-                out.append({"_skip": "mcap_conflict", "code": r["code"], "date": d.isoformat(),
-                            "m_eps": m_eps, "m_cap": m_cap})
             continue
         if mcap < C.KR_MIN_MCAP_EOK * 1e8 or px["dollar_vol_20"] < C.KR_MIN_TRADING_VALUE_EOK * 1e8:
             continue
@@ -251,7 +255,8 @@ def company_rows(item):
         out.append(eval_row(ev, f, {
             "code": r["code"], "ticker": r["ticker"], "name": r["name"], "date": d.isoformat(), "mcap": mcap,
             "exchange": r.get("exchange"), "industry_code": ic, "sector": sector, "cyc": cyc,
-            "fs": f["_fs"], "ttm_src": f["_src"], "mcap_src": msrc, "mcap_eps": m_eps, "mcap_cap": m_cap,
+            "fs": f["_fs"], "ttm_src": f["_src"], "mcap_src": msrc, "mcap_eps": m_eps,
+            "mcap_cap": min(caps, key=lambda c: abs(math.log(m_eps / c))) if (caps and m_eps) else (caps[0] if caps else None),
             "r12": fwd_return(hist, d, 365), "r24": fwd_return(hist, d, 730)}))
     return out
 
@@ -293,25 +298,50 @@ def run(max_companies=None):
         work.append((r, ic, sector, cd))
     log(f"  네이버 보통주 {len(uni):,} · 금융업 제외 {fin} · DART 일괄 재무 없음 {no_dart} · 12월 결산 아님·외화 {non_dec} · 대상 {len(work):,}")
     res = _pmap(company_rows, work, workers=4, label="회사")
-    allrows = [x for r in res if not isinstance(r, Exception) for x in r]
-    rows = [x for x in allrows if "_skip" not in x]
-    conflicts = [x for x in allrows if x.get("_skip") == "mcap_conflict"]
+    rows = [x for r in res if not isinstance(r, Exception) for x in r]
     errs = [r for r in res if isinstance(r, Exception)]
-    src = {}
-    for x in rows:
-        src[x["mcap_src"]] = src.get(x["mcap_src"], 0) + 1
-    log(f"  평가 행 {len(rows):,} (시총 출처 {src}) · 두 시총 추정 불일치로 제외 {len(conflicts):,} · 오류 {len(errs)}")
+    log(f"  평가 행 {len(rows):,} · 오류 {len(errs)}")
     for e in errs[:5]:
         log(f"    오류 예: {str(e)[:120]}")
     OUT.mkdir(parents=True, exist_ok=True)
     write_csv(OUT / f"{PREFIX}_rows.csv", rows)
     meta = {"seconds_fetch": round(time.time() - t0), "universe": len(uni), "financial_excluded": fin,
             "no_dart": no_dart, "non_dec": non_dec, "companies_evaluated": len(work), "errors": len(errs),
-            "bulk_files": len(idx.get("files", [])), "bulk_built_at": idx.get("built_at"),
-            "mcap_src": src, "mcap_conflict_rows": len(conflicts),
-            "mcap_conflict_companies": len({x["code"] for x in conflicts})}
+            "bulk_files": len(idx.get("files", [])), "bulk_built_at": idx.get("built_at")}
     (OUT / f"{PREFIX}_meta.json").write_text(json.dumps(meta), encoding="utf-8")
-    return aggregate(rows, meta, SPEC)
+    return aggregate_kr(rows, meta)
+
+
+def aggregate_kr(rows, meta):
+    """본표: 두 시총 추정이 어긋난 행을 뺀다. 민감도: 그 행도 주당순이익 기준 시총으로 넣어 따로 집계."""
+    src = {}
+    for x in rows:
+        src[x.get("mcap_src") or "-"] = src.get(x.get("mcap_src") or "-", 0) + 1
+    bad = [x for x in rows if x.get("mcap_src") == "불일치"]
+    by_date = {}
+    for x in bad:
+        by_date[x["date"]] = by_date.get(x["date"], 0) + 1
+    ratios = []
+    for x in bad:
+        try:
+            ratios.append(float(x["mcap_eps"]) / float(x["mcap_cap"]))
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+    hi = sum(v > 1 for v in ratios)
+    meta = {**meta, "mcap_src": src, "mcap_conflict_rows": len(bad),
+            "mcap_conflict_companies": len({x["code"] for x in bad}),
+            "mcap_conflict_by_date": dict(sorted(by_date.items())),
+            "mcap_conflict_eps_higher": hi, "mcap_conflict_eps_lower": len(ratios) - hi}
+    log(f"  시총 출처 {src} · 불일치 {len(bad):,}행({meta['mcap_conflict_companies']}개 회사; "
+        f"주당순이익 기준이 더 큼 {hi} / 더 작음 {len(ratios) - hi}) · 기준일별 {meta['mcap_conflict_by_date']}")
+    main = [x for x in rows if x.get("mcap_src") != "불일치"]
+    res = aggregate(main, meta, SPEC)
+    sens = aggregate(rows, meta, {**SPEC, "prefix": PREFIX + "_incl_conflict",
+                                  "title": "한국 백테스트 — 민감도 확인: 두 시총 추정이 어긋난 행 포함(주당순이익 기준 시총)",
+                                  "meta_lines": lambda m: [f"- 두 시총 추정이 1.5배 넘게 어긋난 {m.get('mcap_conflict_rows', 0):,}행도 "
+                                                           "주당순이익 기준 시총으로 넣었다(본표는 backtest_kr.md)."] + _meta_lines(m)[1:]})
+    res["sensitivity"] = {g: (sens["overall"].get(g) or {}).get("r12") for g in ("ALL", "HEALTH", "A", "A_TOP", "B", "B_TOP")}
+    return res
 
 
 # ── 색인 검증 ──────────────────────────────────────────────────────────────
@@ -410,7 +440,7 @@ def main(argv=None):
     if a.check:
         check()
     elif a.reaggregate:
-        aggregate(load_rows(PREFIX), load_meta(PREFIX), SPEC)
+        aggregate_kr(load_rows(PREFIX), load_meta(PREFIX))
     else:
         run(a.max)
 

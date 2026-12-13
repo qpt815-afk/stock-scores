@@ -164,6 +164,15 @@ def aggregate(rows, meta, spec):
                 overall[g][k]["dates_with_excess"] = len(ex)
                 if len(ex) >= 3 and statistics.stdev(ex) > 0:
                     overall[g][k]["t_excess"] = statistics.mean(ex) / (statistics.stdev(ex) / len(ex) ** 0.5)
+                # 같은 기준일 전체 유니버스 평균 대비 — 같은 종목군·같은 생존 편향이라 가장 공정한 비교
+                eu = [rec[f"{g}_{k}"]["mean"] - rec[f"ALL_{k}"]["mean"] for rec in per_date
+                      if rec.get(f"{g}_{k}") and rec.get(f"ALL_{k}")]
+                if eu and g != "ALL":
+                    overall[g][k]["date_avg_excess_univ"] = statistics.mean(eu)
+                    overall[g][k]["dates_beat_univ"] = sum(1 for e in eu if e > 0)
+                    overall[g][k]["dates_with_univ"] = len(eu)
+                    if len(eu) >= 3 and statistics.stdev(eu) > 0:
+                        overall[g][k]["t_univ"] = statistics.mean(eu) / (statistics.stdev(eu) / len(eu) ** 0.5)
     for b in bkeys:
         overall[b] = {k: {"date_avg_mean": statistics.mean([bench[b][d.isoformat()][k] for d in DATES
                                                             if bench[b][d.isoformat()][k] is not None])}
@@ -200,19 +209,25 @@ def to_markdown(res, spec):
              f"- 생성 {meta['generated_at']} · 기준일 {len(meta['dates'])}회({meta['dates'][0]} ~ {meta['dates'][-1]}, 6개월 간격)",
              *spec["meta_lines"](meta),
              "", "## 기준일 평균 수익률(각 기준일 평균을 다시 평균)", "",
-             f"| 집단 | 12개월 | 12개월 초과(vs {bs}) | {bs} 이긴 기준일 | t값 | 24개월 | 24개월 초과(vs {bs}) | {bs} 이긴 기준일 |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|"]
+             f"| 집단 | 12개월 | vs {bs} | {bs} 이긴 기준일 | t | vs 유니버스 | 유니버스 이긴 기준일 | t | 24개월 | vs {bs} | vs 유니버스 |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
 
-    def beat(x):
-        return f"{x['dates_beat']}/{x['dates_with_excess']}" if x.get("dates_with_excess") else "-"
+    def beat(x, key="dates_beat", n="dates_with_excess"):
+        return f"{x[key]}/{x[n]}" if x.get(n) else "-"
+
+    def tv(t):
+        return "-" if t is None else f"{t:.1f}"
 
     for g in GROUPS + tuple(bkeys):
         x = o.get(g) or {}
         r12, r24 = x.get("r12") or {}, x.get("r24") or {}
-        t = r12.get("t_excess")
         lines.append(f"| {names[g]} | {_p(r12.get('date_avg_mean'))} | {_p(r12.get('date_avg_excess'))} | {beat(r12)} | "
-                     f"{'-' if t is None else f'{t:.1f}'} | {_p(r24.get('date_avg_mean'))} | {_p(r24.get('date_avg_excess'))} | {beat(r24)} |")
-    lines += ["", "t값: 기준일별 초과수익 평균 ÷ 표준오차. 대략 2 이상이면 우연으로 보기 어렵고, 1 안팎이면 우연과 구분이 안 된다."]
+                     f"{tv(r12.get('t_excess'))} | {_p(r12.get('date_avg_excess_univ'))} | "
+                     f"{beat(r12, 'dates_beat_univ', 'dates_with_univ')} | {tv(r12.get('t_univ'))} | "
+                     f"{_p(r24.get('date_avg_mean'))} | {_p(r24.get('date_avg_excess'))} | {_p(r24.get('date_avg_excess_univ'))} |")
+    lines += ["", "t: 기준일별 초과수익 평균 ÷ 표준오차. 대략 2 이상이면 우연으로 보기 어렵고, 1 안팎이면 우연과 구분이 안 된다. "
+              "'vs 유니버스'는 같은 기준일 전체 유니버스 평균과의 차이(같은 종목군·같은 생존 편향이라 가장 공정한 비교). "
+              "24개월은 기간이 겹쳐 기준일끼리 독립이 아니다."]
     lines += ["", "## 종목 단위(모든 기준일 합산)", "",
               f"| 집단 | 표본(12M) | 중앙값 12M | {bs} 이긴 비율 | 2배 이상 | -30% 이하 | 표본(24M) | 중앙값 24M | 2배 이상(24M) |",
               "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]

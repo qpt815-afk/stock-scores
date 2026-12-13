@@ -461,18 +461,24 @@ def test_raw_close_keeps_unrecorded_split_for_market_cap():
 
 def test_backtest_kr_market_cap_estimates_cross_check():
     from screener import backtest_kr as bk
-    f = {"_mcap_shares": 1_000_000, "_capital": 5e8}
-    # 오늘: 시총 2,000억·보정 주가 20,000원·자본금 10억(그 뒤 유상증자로 자본금 2배)
-    anchor = {"mcap": 2000e8, "fixed_last": 20000.0, "capital": 10e8}
-    m_eps, m_cap = bk.mcap_estimates(f, 100000.0, 10000.0, anchor)
-    assert m_eps == 100000.0 * 1_000_000                       # 당시 실제 종가 × 주식수
-    assert m_cap == 2000e8 * (10000.0 / 20000.0) * (5e8 / 10e8)  # 오늘 시총 × 주가 비율 × 자본금 비율
-    assert bk.pick_mcap(m_eps, m_cap) == (None, "불일치")       # 1,000억 vs 500억: 2배 어긋남 → 평가 제외
-    assert bk.pick_mcap(1000e8, 800e8) == (1000e8, "EPS(자본금 확인)")
-    assert bk.pick_mcap(None, 800e8) == (800e8, "자본금")
-    assert bk.pick_mcap(1000e8, None) == (1000e8, "EPS")
-    assert bk.pick_mcap(None, None) == (None, "없음")
-    assert bk.mcap_estimates({"_mcap_shares": None, "_capital": None}, 1.0, 1.0, anchor) == (None, None)
+    f = {"_mcap_shares": 1_000_000, "_capital": 5e8}            # D 당시: 100만 주, 자본금 5억, 종가 10만 원 → 1,000억
+    # D 이후 10:1 액면분할(자본금 그대로) + 유상증자로 주식·자본금 2배 → 오늘 2,000만 주 × 1만 원
+    split = {"mcap": 2000e8, "fixed_last": 10000.0, "capital": 10e8}
+    m_eps, caps = bk.mcap_estimates(f, 100000.0, 10000.0, split)
+    assert m_eps == 1000e8 and caps == [1000e8, 10000e8]          # 후보: 액면분할 가정(맞음), 무상증자 가정
+    assert bk.pick_mcap(m_eps, caps) == (1000e8, "EPS(자본금 확인)")
+    # D 이후 1:1 무상증자(주가 보정 + 자본금 2배) → 오늘 200만 주 × 5만 원. 보정 주가 비율만 쓰면 이중으로 줄어든다
+    bonus = {"mcap": 1000e8, "fixed_last": 50000.0, "capital": 10e8}
+    m_eps, caps = bk.mcap_estimates(f, 100000.0, 50000.0, bonus)
+    assert caps == [500e8, 1000e8] and bk.pick_mcap(m_eps, caps) == (1000e8, "EPS(자본금 확인)")
+    # 보정 없음 → 후보 하나. EPS 기준이 3배(신종자본증권 이자 차감 등)면 불일치로 표시
+    m_eps, caps = bk.mcap_estimates({"_mcap_shares": 3_000_000, "_capital": 5e8}, 100000.0, 100000.0,
+                                    {"mcap": 1000e8, "fixed_last": 100000.0, "capital": 5e8})
+    assert caps == [1000e8] and bk.pick_mcap(m_eps, caps) == (3000e8, "불일치")
+    assert bk.pick_mcap(None, [800e8]) == (800e8, "자본금")
+    assert bk.pick_mcap(None, [800e8, 1600e8]) == (None, "없음")    # 어느 가정이 맞는지 모름
+    assert bk.pick_mcap(1000e8, []) == (1000e8, "EPS")
+    assert bk.mcap_estimates({"_mcap_shares": None, "_capital": None}, 1.0, 1.0, split) == (None, [])
 
 
 def test_eps_falls_back_to_common_and_continuing_lines():
