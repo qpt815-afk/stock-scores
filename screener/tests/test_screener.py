@@ -329,6 +329,7 @@ def _kr_bulk_files(folder):
     bs_c, pl_c, cf_c = ("재무상태표, 유동/비유동법-연결재무제표", "손익계산서, 기능별 분류 - 연결재무제표",
                         "현금흐름표, 간접법 - 연결재무제표")
     bs_o = "재무상태표, 유동/비유동법-별도재무제표"
+    bs_c24, pl_c24 = "재무상태표, 유동/비유동법 - 연결", "손익계산서, 기능별 분류 - 연결"     # 2024년 이후 표기
     _kr_zip(folder, "2023_4Q_BS_20240101000000.zip", [
         (bs_c, "ifrs-full_Assets", "자산총계", [1000e8, 900e8, ""]),
         (bs_c, "ifrs-full_CurrentAssets", "유동자산", [600e8, 500e8, ""]),
@@ -342,11 +343,12 @@ def _kr_bulk_files(folder):
         (bs_c, "ifrs-full_Liabilities", "부채총계", [400e8, 380e8, ""]),
         (bs_c, "ifrs-full_EquityAttributableToOwnersOfParent", "지배기업의 소유주에게 귀속되는 자본", [550e8, 480e8, ""]),
         (bs_c, "ifrs-full_Equity", "자본총계", [600e8, 520e8, ""]),
+        (bs_c, "ifrs-full_IssuedCapital", "자본금", [50e8, 50e8, ""]),
         (bs_c, "ifrs-full_OtherReserves", "기타적립금", [1e8, 1e8, ""]),
         (bs_o, "ifrs-full_Assets", "자산총계", [700e8, 650e8, ""]),
     ], ["당기", "전기", "전전기"], "2023-12-31", "사업보고서")
     _kr_zip(folder, "2023_4Q_PL_20240101000000.zip", [
-        (pl_c, "ifrs-full_Revenue", "매출액", [500e8, 400e8, ""]),
+        (pl_c, "ifrs_Revenue", "매출액", [500e8, 400e8, ""]),             # 옛 파일의 접두어(ifrs_)
         (pl_c, "dart_OperatingIncomeLoss", "영업이익", [100e8, 80e8, ""]),
         (pl_c, "ifrs-full_ProfitLoss", "당기순이익", [70e8, 55e8, ""]),
         (pl_c, "ifrs-full_ProfitLossAttributableToOwnersOfParent", "지배기업의 소유주에게 귀속되는 당기순이익", [60e8, 50e8, ""]),
@@ -358,16 +360,17 @@ def _kr_bulk_files(folder):
         (cf_c, "ifrs-full_InterestPaidClassifiedAsOperatingActivities", "이자의 지급", [-2e8, -2e8, ""]),
     ], ["당기", "전기", "전전기"], "2023-12-31", "사업보고서")
     _kr_zip(folder, "2024_2Q_BS_20240901000000.zip", [
-        (bs_c, "ifrs-full_Assets", "자산총계", [1100e8, 1000e8, ""]),
+        (bs_c24, "ifrs-full_Assets", "자산총계", [1100e8, 1000e8, ""]),
         (bs_c, "ifrs-full_CurrentAssets", "유동자산", [650e8, 600e8, ""]),
         (bs_c, "ifrs-full_CurrentLiabilities", "유동부채", [320e8, 300e8, ""]),
         (bs_c, "ifrs-full_CashAndCashEquivalents", "현금및현금성자산", [400e8, 150e8, ""]),
         (bs_c, "ifrs-full_ShorttermBorrowings", "단기차입금", [90e8, 100e8, ""]),
         (bs_c, "ifrs-full_Liabilities", "부채총계", [420e8, 400e8, ""]),
         (bs_c, "ifrs-full_Equity", "자본총계", [680e8, 600e8, ""]),
+        (bs_c, "entity00123_udf_BS_9", "자본금", [55e8, 50e8, ""]),
     ], ["당기 반기말", "전기말", "전전기말"], "2024-06-30", "반기보고서")
     _kr_zip(folder, "2024_2Q_PL_20240901000000.zip", [
-        (pl_c, "ifrs-full_Revenue", "매출액", [180e8, 330e8, 110e8, 200e8, 500e8, 400e8]),
+        (pl_c24, "ifrs-full_Revenue", "매출액", [180e8, 330e8, 110e8, 200e8, 500e8, 400e8]),
         (pl_c, "dart_OperatingIncomeLoss", "영업이익", [40e8, 75e8, 20e8, 40e8, 100e8, 80e8]),
         (pl_c, "ifrs-full_ProfitLossAttributableToOwnersOfParent", "지배기업의 소유주에게 귀속되는 당기순이익",
          [30e8, 55e8, 15e8, 28e8, 60e8, 50e8]),
@@ -423,6 +426,8 @@ def test_backtest_kr_builds_point_in_time_financials(tmp_path):
     assert abs(f["bs"]["debt_ratio_pct"] - 420 / 680 * 100) < 1e-9
     assert f["shares_now"] == 60e8 / 600 and f["shares_prev"] == 50e8 / 500
     assert f["_mcap_shares"] == 55e8 / 550                                 # 최신(반기 누적) EPS 로 시총 주식수
+    assert f["_capital"] == 55e8                                           # 그때(반기말) 자본금
+    assert backtest_kr.latest_capital(cd) == 55e8                          # 가장 최근 재무상태표
     assert abs(f["fy"][-1]["roe"] - 60e8 / ((550e8 + 480e8) / 2)) < 1e-12  # 지배주주 자본 평균
     assert abs(f["fy"][-1]["quick_ratio"] - (600e8 - 100e8) / 300e8 * 100) < 1e-9
     assert f["fy"][-1]["per"] == 10000.0 / 600
@@ -433,3 +438,57 @@ def test_backtest_kr_builds_point_in_time_financials(tmp_path):
     ev = evaluate(f, {"mcap": 10000.0 * f["_mcap_shares"], "price": 10000.0}, None, {})
     gates = {n: ok for n, ok, _ in ev["health"]["gates"]}
     assert gates["부채비율"] is True and gates["이자 부담"] is True and gates["주식수 희석"] is True
+
+
+def test_full_history_cache_key_is_stable_within_a_day():
+    # 조회 끝 시각이 초 단위로 바뀌면 요청 주소가 매번 달라져 캐시를 못 쓴다
+    from screener import prices
+    a, b = prices._period_end(), prices._period_end()
+    assert a == b and a % 86400 == 0
+
+
+def test_raw_close_keeps_unrecorded_split_for_market_cap():
+    # Yahoo 가 모르는 10:1 분할: 실제 종가(시총용)는 그대로, 수익률용 값만 이어 붙인다
+    import datetime as dt
+    from screener import prices
+    d0 = dt.date(2024, 1, 2)
+    raw = [(d0 + dt.timedelta(days=i), p, p, 100.0) for i, p in enumerate([10000.0, 10100.0, 1010.0, 1020.0])]
+    fixed = prices.fix_kr_jumps(raw)
+    assert raw[0][2] == 10000.0                     # 분할 전 실제 종가
+    assert abs(fixed[0][2] - 1000.0) < 1e-6         # 이어 붙인 값(분할 후 단위)
+    assert abs(fixed[-1][1] / fixed[0][1] - 1.02) < 1e-9
+
+
+def test_backtest_kr_market_cap_estimates_cross_check():
+    from screener import backtest_kr as bk
+    f = {"_mcap_shares": 1_000_000, "_capital": 5e8}
+    # 오늘: 시총 2,000억·보정 주가 20,000원·자본금 10억(그 뒤 유상증자로 자본금 2배)
+    anchor = {"mcap": 2000e8, "fixed_last": 20000.0, "capital": 10e8}
+    m_eps, m_cap = bk.mcap_estimates(f, 100000.0, 10000.0, anchor)
+    assert m_eps == 100000.0 * 1_000_000                       # 당시 실제 종가 × 주식수
+    assert m_cap == 2000e8 * (10000.0 / 20000.0) * (5e8 / 10e8)  # 오늘 시총 × 주가 비율 × 자본금 비율
+    assert bk.pick_mcap(m_eps, m_cap) == (None, "불일치")       # 1,000억 vs 500억: 2배 어긋남 → 평가 제외
+    assert bk.pick_mcap(1000e8, 800e8) == (1000e8, "EPS(자본금 확인)")
+    assert bk.pick_mcap(None, 800e8) == (800e8, "자본금")
+    assert bk.pick_mcap(1000e8, None) == (1000e8, "EPS")
+    assert bk.pick_mcap(None, None) == (None, "없음")
+    assert bk.mcap_estimates({"_mcap_shares": None, "_capital": None}, 1.0, 1.0, anchor) == (None, None)
+
+
+def test_eps_falls_back_to_common_and_continuing_lines():
+    from screener.dart_accounts import _eps
+    it = lambda aid, nm, v: {"sj_div": "CIS", "account_id": aid, "account_nm": nm, "cur": v}
+    # 회사 고유 코드의 '보통주 기본 및 희석주당이익'(우선주 줄은 무시)
+    assert _eps([it("entity1_udf_pref", "우선주 기본 및 희석주당이익", "2,958"),
+                 it("entity1_udf_common", "보통주 기본 및 희석주당이익", "2,908")], "cur") == 2908
+    # 합계 줄이 없으면 계속영업 + 중단영업
+    assert _eps([it("ifrs-full_BasicEarningsLossPerShareFromContinuingOperations", "계속영업기본주당이익(손실)", "1,000"),
+                 it("ifrs-full_BasicEarningsLossPerShareFromDiscontinuedOperations", "중단영업기본주당이익(손실)", "(100)")],
+                "cur") == 900
+    assert _eps([it("ifrs-full_BasicEarningsLossPerShareFromContinuingOperations", "계속영업기본주당이익", "700")], "cur") == 700
+    # 합계 줄이 있으면 그것(머리글 줄 '주당이익'은 값이 없어 건너뜀)
+    assert _eps([it("ifrs-full_EarningsPerShareAbstract", "주당이익", ""),
+                 it("ifrs-full_BasicEarningsLossPerShare", "기본주당이익", "1,419"),
+                 it("ifrs-full_BasicEarningsLossPerShareFromContinuingOperations", "계속영업기본주당이익", "2,147")],
+                "cur") == 1419
+    assert _eps([{"sj_div": "BS", "account_id": "x", "account_nm": "기본주당이익", "cur": "5"}], "cur") is None

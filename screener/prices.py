@@ -59,10 +59,17 @@ def fetch_history(sym, rng=None, interval="1d"):
     return fix_kr_jumps(out) if is_kr(sym) else out
 
 
-def fetch_full(sym, start="2015-01-01"):
-    """백테스트용 장기 이력 + 분할 이벤트. 반환 (rows, splits[(date, ratio)])."""
+def _period_end():
+    """조회 끝 시각 = 내일 0시(UTC). 지금 시각(초)을 넣으면 요청 주소가 매번 달라져 캐시를 못 쓴다."""
+    tomorrow = dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)
+    return int(dt.datetime.combine(tomorrow, dt.time(), tzinfo=dt.timezone.utc).timestamp())
+
+
+def fetch_full(sym, start="2015-01-01", fix=True):
+    """백테스트용 장기 이력 + 분할 이벤트. 반환 (rows, splits[(date, ratio)]).
+    fix=False 면 한국 종목의 가격 점프 보정(fix_kr_jumps)을 하지 않은 값 — 당시 실제 종가(시총 계산)가 필요할 때."""
     p1 = int(dt.datetime.fromisoformat(start).replace(tzinfo=dt.timezone.utc).timestamp())
-    p2 = int(dt.datetime.now(dt.timezone.utc).timestamp())
+    p2 = _period_end()
     try:
         j = net.get_json(CHART.format(sym=sym), params={"period1": p1, "period2": p2, "interval": "1d",
                                                          "includeAdjustedClose": "true", "events": "split"},
@@ -73,7 +80,7 @@ def fetch_full(sym, start="2015-01-01"):
     if not res:
         return [], []
     rows = fetch_history_from_result(res)
-    if is_kr(sym):
+    if fix and is_kr(sym):
         rows = fix_kr_jumps(rows)
     splits = []
     for _, s in ((res.get("events") or {}).get("splits") or {}).items():

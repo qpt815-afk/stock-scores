@@ -7,7 +7,8 @@
 - 최근 4분기 = 직전 연간 − 전년 상반기 + 올해 상반기(10월), 직전 연간(4월). 최근 성장률 = 올해 상반기 누적 vs
   전년 상반기(10월), 직전 연간 vs 그 전 연간(4월) — 라이브(네이버 분기 실적)와 같은 계산.
 - 연간 3년치: 직전 사업보고서의 당기·전기(같은 기준으로 다시 작성된 값), 그 전 사업보고서의 전기.
-- 시총 = D 당시 실제 종가(분할 역보정) × 주식수(지배주주순이익 ÷ 기본 EPS). 시총 1,000억·거래대금 5억 미만 제외,
+- 시총 = D 당시 실제 종가(분할 역보정) × 주식수(지배주주순이익 ÷ 기본 EPS). 자본금 기준 추정과 1.5배 넘게 어긋나면 제외.
+  시총 1,000억·거래대금 5억 미만 제외,
   시총 상위 50 은 앱이 이미 보는 종목이라 집계에서 제외. 금융업·외국기업·우선주·스팩은 라이브와 같이 제외.
 - 수익률 = Yahoo 수정주가(하루 ±30% 넘는 변동은 반영 안 된 무상증자·분할로 보고 이어 붙임) D→+12·24개월.
   비교: KODEX 200(069500), KODEX 코스닥150(229200), 같은 기준일 전체 유니버스 평균.
@@ -20,6 +21,7 @@ import argparse
 import bisect
 import datetime as dt
 import json
+import math
 import random
 import statistics
 import time
@@ -31,10 +33,13 @@ from .run import _pmap, evaluate, log, write_csv
 
 PREFIX = "backtest_kr"
 MIN_EPS_FOR_MCAP = 50        # 주당이익이 작으면(원 단위 반올림) 주식수 추정 오차가 커진다
+MCAP_TOL = 1.5               # 두 시총 추정이 이 배수 넘게 어긋나면 그 회사·기준일은 평가하지 않는다
 
 
 def _meta_lines(meta):
-    return [f"- 네이버 보통주 {meta['universe']:,} → 금융업 제외 {meta['financial_excluded']:,}, DART 일괄 재무 없음 "
+    conflict = (f"- 시총: 자본금 기준(오늘 시총 × 주가 비율 × 자본금 비율)과 주당순이익 기준을 대조해 1.5배 넘게 어긋난 "
+                f"{meta.get('mcap_conflict_rows', 0):,}행({meta.get('mcap_conflict_companies', 0):,}개 회사)은 평가에서 뺐다. 출처 {meta.get('mcap_src', {})}")
+    return [conflict, f"- 네이버 보통주 {meta['universe']:,} → 금융업 제외 {meta['financial_excluded']:,}, DART 일괄 재무 없음 "
             f"{meta['no_dart']:,}, 결산월 12월 아님·외화 {meta['non_dec']:,} → 평가 {meta['companies_evaluated']:,}개 회사, {meta['rows']:,}행",
             f"- 재무: DART 재무정보 일괄다운로드 {meta.get('bulk_files', 0)}개 파일(색인 {meta.get('bulk_built_at', '-')})"]
 
@@ -46,11 +51,11 @@ SPEC = {
     "cyclical": lambda r: sectors.kr_cyclical(str(r.get("industry_code") or "")),
     "meta_lines": _meta_lines,
     "limits": ["지금 상장된 종목만 대상이다(상장폐지 종목은 Yahoo 주가가 없어 빠짐 → 생존 편향). 모든 집단에 같은 방식이라 '집단 간 비교'가 핵심이다.",
-               "시총 = 당시 종가(분할 역보정) × (지배주주순이익 ÷ 기본 EPS)로 추정한 가중평균 주식수. 자기주식이 빠져 실제 시총보다 조금 작게 잡힌다.",
+               "과거 시총은 직접 받을 수 없어 추정했다: 그때 실제 종가 × (직전 보고서의 지배주주순이익 ÷ 기본 EPS). 자기주식이 빠져 네이버 시총보다 조금 작다. 자본금으로 따로 구한 추정(오늘 시총 × 주가 비율 × 자본금 비율)과 1.5배 넘게 어긋나면(EPS 공시 오류·신종자본증권 이자 차감 등) 그 행은 뺐다.",
                "시총 상위 50 제외는 금융업을 뺀 뒤의 순위로 했다(라이브는 금융업 포함 상위 55). 그 경계의 대형주는 A의 시총 상한(5조원)에도 걸린다.",
                "재무는 DART 일괄다운로드 파일 기준이다. 파일이 주기적으로 다시 만들어져 나중에 정정된 값이 섞일 수 있다(약한 미래 정보). 결산월 12월 회사만 평가했다.",
                "4월 기준일에는 4분기 단독 실적이 없어 '최근 분기 전년 대비' 항목을 쓰지 않았다(10월은 2분기 3개월로 계산).",
-               "수익률은 Yahoo 수정주가 기준이다. 배당 반영 여부는 Yahoo 데이터에 따른다.",
+               "수익률은 Yahoo 수정주가(배당 재투자) 기준이다. 비교 지수 ETF 도 같은 기준이다.",
                "증권사 컨센서스·거래비용·세금은 반영하지 않았다. 과거 성과가 미래를 보장하지 않는다."],
 }
 
@@ -159,22 +164,58 @@ def build_f(cd, d, price_at):
     if msh is None:
         ok = [(e, s) for s, e in cands if s]
         msh = max(ok)[1] if ok and max(ok)[0] >= 5 else None
-    if not msh:
-        return None
     return {"currency": "KRW", "fy": fy, "fy_est": None, "q": [], "recent": recent, "ttm": ttm, "q_yoy": q_yoy,
             "bs": bs, "shares_now": sn, "shares_prev": sp, "pbr": None,
-            "_mcap_shares": msh, "_fs": r1.get("fs"), "_src": src}
+            "_mcap_shares": msh, "_capital": b.get("capital"), "_fs": r1.get("fs"), "_src": src}
 
 
 # ── 회사별 행 ──────────────────────────────────────────────────────────────
+def latest_capital(cd):
+    """가장 최근 재무상태표의 자본금. Y년 사업보고서(Y년 12월말)가 Y년 반기보고서(6월말)보다 최근이다."""
+    cands = [((int(y), 2), (rec or {}).get("cur")) for y, rec in (cd.get("R") or {}).items()] + \
+            [((int(y), 1), (rec or {}).get("cur")) for y, rec in (cd.get("H") or {}).items()]
+    for _, cur in sorted(cands, key=lambda x: x[0], reverse=True):
+        if cur and cur.get("capital"):
+            return cur["capital"]
+    return None
+
+
+def mcap_estimates(f, raw_close, fixed_close, anchor):
+    """(주당순이익 기준, 자본금 기준) 시총 추정.
+    - 주당순이익 기준 = 당시 실제 종가 × (지배주주순이익 ÷ 기본 EPS). 신종자본증권 이자를 뺀 EPS·Yahoo 분할 기록 오류에 약하다.
+    - 자본금 기준 = 오늘 시총 × (그때 ÷ 오늘 보정 주가) × (그때 ÷ 최근 자본금). 액면분할은 자본금을 바꾸지 않아
+      분할 기록이 필요 없다. 큰 무상증자(주가 보정과 자본금 증가가 겹침)·이익소각에 약하다."""
+    m_eps = raw_close * f["_mcap_shares"] if (raw_close and f.get("_mcap_shares")) else None
+    m_cap = None
+    if anchor and fixed_close and f.get("_capital") and anchor["capital"]:
+        m_cap = anchor["mcap"] * (fixed_close / anchor["fixed_last"]) * (f["_capital"] / anchor["capital"])
+    return m_eps, m_cap
+
+
+def pick_mcap(m_eps, m_cap, tol=MCAP_TOL):
+    """둘 다 있고 1.5배 안에서 맞으면 주당순이익 기준을 쓴다 — 그때까지 공시된 값만 쓰고(자본금 기준은 오늘 시총과
+    그 뒤의 자본금 변화를 쓴다), 과거 PER(그해 말 주가 ÷ EPS)과 같은 주식수라 'PER 역사 대비'가 어긋나지 않는다.
+    어긋나면 None(그 회사·기준일은 평가하지 않음). 하나만 있으면 그 값."""
+    if m_eps and m_cap:
+        return (m_eps, "EPS(자본금 확인)") if 1 / tol <= m_eps / m_cap <= tol else (None, "불일치")
+    if m_eps:
+        return m_eps, "EPS"
+    if m_cap:
+        return m_cap, "자본금"
+    return None, "없음"
+
+
 def company_rows(item):
     r, ic, sector, cd = item
-    hist_raw, splits = prices.fetch_full(r["ticker"])
+    hist_raw, splits = prices.fetch_full(r["ticker"], fix=False)     # 시총: 점프 보정 전 실제 종가
     if len(hist_raw) < 260:
         return []
-    hist = prices.fix_kr_jumps(hist_raw)
+    hist = prices.fix_kr_jumps(hist_raw)                               # 수익률·가격 지표: 보정한 값
     dates = [h[0] for h in hist_raw]
     cyc = sectors.kr_cyclical(ic)
+    anchor = None
+    if r.get("mcap") and latest_capital(cd) and hist[-1][2]:
+        anchor = {"mcap": r["mcap"], "fixed_last": hist[-1][2], "capital": latest_capital(cd)}
     out = []
     for d in DATES:
         if hist_raw[0][0] > d - dt.timedelta(days=400):      # 상장 1년 미만
@@ -196,7 +237,13 @@ def company_rows(item):
         raw_close = price_at(d)
         if not raw_close:
             continue
-        mcap = raw_close * f["_mcap_shares"]
+        m_eps, m_cap = mcap_estimates(f, raw_close, px["close"], anchor)
+        mcap, msrc = pick_mcap(m_eps, m_cap)
+        if not mcap:
+            if msrc == "불일치" and max(m_eps, m_cap) >= C.KR_MIN_MCAP_EOK * 1e8:
+                out.append({"_skip": "mcap_conflict", "code": r["code"], "date": d.isoformat(),
+                            "m_eps": m_eps, "m_cap": m_cap})
+            continue
         if mcap < C.KR_MIN_MCAP_EOK * 1e8 or px["dollar_vol_20"] < C.KR_MIN_TRADING_VALUE_EOK * 1e8:
             continue
         # 경기순환 업종 제외는 집계 단계에서 한다(제외한 종목의 성과도 비교하려고)
@@ -204,7 +251,7 @@ def company_rows(item):
         out.append(eval_row(ev, f, {
             "code": r["code"], "ticker": r["ticker"], "name": r["name"], "date": d.isoformat(), "mcap": mcap,
             "exchange": r.get("exchange"), "industry_code": ic, "sector": sector, "cyc": cyc,
-            "fs": f["_fs"], "ttm_src": f["_src"],
+            "fs": f["_fs"], "ttm_src": f["_src"], "mcap_src": msrc, "mcap_eps": m_eps, "mcap_cap": m_cap,
             "r12": fwd_return(hist, d, 365), "r24": fwd_return(hist, d, 730)}))
     return out
 
@@ -246,47 +293,82 @@ def run(max_companies=None):
         work.append((r, ic, sector, cd))
     log(f"  네이버 보통주 {len(uni):,} · 금융업 제외 {fin} · DART 일괄 재무 없음 {no_dart} · 12월 결산 아님·외화 {non_dec} · 대상 {len(work):,}")
     res = _pmap(company_rows, work, workers=4, label="회사")
-    rows = [x for r in res if not isinstance(r, Exception) for x in r]
+    allrows = [x for r in res if not isinstance(r, Exception) for x in r]
+    rows = [x for x in allrows if "_skip" not in x]
+    conflicts = [x for x in allrows if x.get("_skip") == "mcap_conflict"]
     errs = [r for r in res if isinstance(r, Exception)]
-    log(f"  평가 행 {len(rows):,} (오류 {len(errs)})")
+    src = {}
+    for x in rows:
+        src[x["mcap_src"]] = src.get(x["mcap_src"], 0) + 1
+    log(f"  평가 행 {len(rows):,} (시총 출처 {src}) · 두 시총 추정 불일치로 제외 {len(conflicts):,} · 오류 {len(errs)}")
     for e in errs[:5]:
         log(f"    오류 예: {str(e)[:120]}")
     OUT.mkdir(parents=True, exist_ok=True)
     write_csv(OUT / f"{PREFIX}_rows.csv", rows)
     meta = {"seconds_fetch": round(time.time() - t0), "universe": len(uni), "financial_excluded": fin,
             "no_dart": no_dart, "non_dec": non_dec, "companies_evaluated": len(work), "errors": len(errs),
-            "bulk_files": len(idx.get("files", [])), "bulk_built_at": idx.get("built_at")}
+            "bulk_files": len(idx.get("files", [])), "bulk_built_at": idx.get("built_at"),
+            "mcap_src": src, "mcap_conflict_rows": len(conflicts),
+            "mcap_conflict_companies": len({x["code"] for x in conflicts})}
     (OUT / f"{PREFIX}_meta.json").write_text(json.dumps(meta), encoding="utf-8")
     return aggregate(rows, meta, SPEC)
 
 
 # ── 색인 검증 ──────────────────────────────────────────────────────────────
+def _split_adjust(ticker, t):
+    """t 이후 주식수 변화 배율(분할 10:1 → 10). Yahoo 가 기록한 분할 × 기록 안 된 가격 점프(무상증자·분할·병합)."""
+    raw, splits = prices.fetch_full(ticker, fix=False)
+    if len(raw) < 60:
+        return None
+    fixed = prices.fix_kr_jumps(raw)
+    i = bisect.bisect_right([h[0] for h in raw], t) - 1
+    if i < 0 or not raw[i][2]:
+        return None
+    return prices.split_factor_after(splits, t) * raw[i][2] / fixed[i][2]
+
+
 def check(sample=400, seed=7):
     """(1) 주식수 추정(2025 연간 지배주주순이익 ÷ EPS)을 네이버 현재 상장주식수(시총÷주가)와 대조.
-    (2) 2024·2025 연간 매출·영업이익을 네이버 연간 실적과 대조(표본). 결과는 로그와 out/backtest_kr_check.json."""
+        2025년 사업보고서(2026년 3월) 이후의 분할·병합은 주가 이력으로 되돌려 비교한다.
+    (2) 2024·2025 연간 매출·영업이익을 네이버 연간 실적과 대조(표본, 네이버 억 단위 반올림 감안).
+    결과는 로그와 out/backtest_kr_check.json."""
     comp = kr_dart_bulk.load_index()["companies"]
     rows = [r for r in kr_naver.fetch_list() if not r.get("excluded_reason")]
-    ratios = []
+    cands = []
     for r in rows:
         cd = comp.get(r["code"])
         if not cd or not r.get("price") or not r.get("mcap"):
             continue
-        rec = ((cd.get("R") or {}).get("2025") or {}).get("cur")
-        s, e = _shares(rec)
+        s, e = _shares(((cd.get("R") or {}).get("2025") or {}).get("cur"))
         if s:
-            ratios.append({"code": r["code"], "name": r["name"], "ratio": s / (r["mcap"] / r["price"]), "eps": e})
-    rs = sorted(x["ratio"] for x in ratios)
+            cands.append((r, s, e))
+    t = dt.date(2026, 3, 31)
+    adjs = _pmap(lambda x: _split_adjust(x[0]["ticker"], t), cands, workers=4, label="주가(분할 확인)")
+    ratios = []
+    for (r, s, e), adj in zip(cands, adjs):
+        nav = r["mcap"] / r["price"]
+        a = None if isinstance(adj, Exception) or not adj else adj
+        ratios.append({"code": r["code"], "name": r["name"], "eps": e, "ratio_raw": s / nav,
+                       "ratio": (s * a / nav) if a else None, "corp_action": bool(a and abs(a - 1) > 0.05)})
 
     def share(lo, hi, xs):
         return sum(lo <= v <= hi for v in xs) / len(xs) if xs else None
-    big = [x["ratio"] for x in ratios if x["eps"] >= MIN_EPS_FOR_MCAP]
-    out = {"shares": {"n": len(rs), "median": statistics.median(rs) if rs else None,
-                      "within_10pct": share(0.9, 1.1, rs), "within_20pct": share(0.8, 1.2, rs),
-                      "n_eps50": len(big), "within_10pct_eps50": share(0.9, 1.1, big),
-                      "worst": sorted(ratios, key=lambda x: abs(x["ratio"] - 1), reverse=True)[:15]}}
-    log(f"[CHECK] 주식수(2025 연간 EPS 기반 ÷ 네이버 현재): n={len(rs):,} 중앙값 {out['shares']['median']:.3f} · "
-        f"±10% 이내 {out['shares']['within_10pct']:.1%} · ±20% 이내 {out['shares']['within_20pct']:.1%} · "
-        f"(|EPS|≥{MIN_EPS_FOR_MCAP}원: ±10% 이내 {out['shares']['within_10pct_eps50'] or 0:.1%})")
+
+    raw = [x["ratio_raw"] for x in ratios]
+    adj = [x["ratio"] for x in ratios if x["ratio"] is not None]
+    big = [x["ratio"] for x in ratios if x["ratio"] is not None and x["eps"] >= MIN_EPS_FOR_MCAP]
+    out = {"shares": {"n": len(raw), "median_raw": statistics.median(raw) if raw else None,
+                      "within_10pct_raw": share(0.9, 1.1, raw), "n_adj": len(adj),
+                      "median": statistics.median(adj) if adj else None,
+                      "within_10pct": share(0.9, 1.1, adj), "within_20pct": share(0.8, 1.2, adj),
+                      "within_10pct_eps50": share(0.9, 1.1, big),
+                      "corp_actions_2026": sum(x["corp_action"] for x in ratios),
+                      "worst": sorted([x for x in ratios if x["ratio"] is not None],
+                                      key=lambda x: abs(math.log(max(x["ratio"], 1e-9))), reverse=True)[:20]}}
+    sh = out["shares"]
+    log(f"[CHECK] 주식수(2025 연간 EPS 기반 ÷ 네이버 현재): n={sh['n']:,} · 그대로 ±10% 이내 {sh['within_10pct_raw']:.1%} → "
+        f"2026년 분할·병합 반영 후 중앙값 {sh['median']:.3f} · ±10% 이내 {sh['within_10pct']:.1%} · ±20% 이내 {sh['within_20pct']:.1%} "
+        f"(|EPS|≥{MIN_EPS_FOR_MCAP}원: ±10% 이내 {sh['within_10pct_eps50'] or 0:.1%}) · 2026년 분할·병합 회사 {sh['corp_actions_2026']}")
 
     rnd = random.Random(seed)
     pick = [r for r in rows if r["code"] in comp]
@@ -297,7 +379,7 @@ def check(sample=400, seed=7):
     for r, fin in zip(pick, fins):
         if isinstance(fin, Exception) or not fin:
             continue
-        ann = {a["end"]: a for a in fin.get("annual", []) if not a.get("est")}
+        ann = {x["end"]: x for x in fin.get("annual", []) if not x.get("est")}
         for yy in ("2024", "2025"):
             rec = ((comp[r["code"]].get("R") or {}).get(yy) or {}).get("cur") or {}
             nv = ann.get(f"{yy}-12") or {}
@@ -305,14 +387,14 @@ def check(sample=400, seed=7):
                 a, b = rec.get(k), nv.get(nk)
                 if a is None or b is None:
                     continue
-                ok = abs(a - b) <= 0.03 * max(abs(a), abs(b), 1e8)
+                ok = abs(a - b) <= max(0.03 * max(abs(a), abs(b)), 0.6e8)     # 네이버는 억 단위 반올림
                 cmp_[k].append(ok)
                 if not ok and len(bad) < 20:
                     bad.append({"code": r["code"], "name": r["name"], "year": yy, "item": k, "dart": a, "naver": b,
                                 "fs": (comp[r["code"]].get("R") or {}).get(yy, {}).get("fs")})
     out["fin"] = {k: {"n": len(v), "match": (sum(v) / len(v)) if v else None} for k, v in cmp_.items()}
     out["fin"]["mismatch_examples"] = bad
-    log(f"[CHECK] 연간 실적 대조(표본 {len(pick)}개, 3% 이내): 매출 {out['fin']['revenue']['match'] or 0:.1%} "
+    log(f"[CHECK] 연간 실적 대조(표본 {len(pick)}개, 3% 또는 0.6억 이내): 매출 {out['fin']['revenue']['match'] or 0:.1%} "
         f"(n={out['fin']['revenue']['n']}) · 영업이익 {out['fin']['op']['match'] or 0:.1%} (n={out['fin']['op']['n']})")
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{PREFIX}_check.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")

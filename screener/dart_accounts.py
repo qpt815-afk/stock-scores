@@ -15,6 +15,7 @@ IDS = {
     "liabilities": ["ifrs-full_Liabilities"],
     "equity": ["ifrs-full_Equity"],
     "equity_owner": ["ifrs-full_EquityAttributableToOwnersOfParent"],
+    "capital": ["ifrs-full_IssuedCapital"],                                  # 자본금(발행주식 × 액면)
     "cash": ["ifrs-full_CashAndCashEquivalents"],
     "sti": ["ifrs-full_ShorttermDepositsNotClassifiedAsCashEquivalents"],   # 단기금융상품(정기예금 등)
     "inventories": ["ifrs-full_Inventories"],
@@ -24,6 +25,8 @@ IDS = {
     "ni_total": ["ifrs-full_ProfitLoss"],
     "ni_owner": ["ifrs-full_ProfitLossAttributableToOwnersOfParent"],
     "eps": ["ifrs-full_BasicEarningsLossPerShare"],
+    "eps_cont": ["ifrs-full_BasicEarningsLossPerShareFromContinuingOperations"],
+    "eps_disc": ["ifrs-full_BasicEarningsLossPerShareFromDiscontinuedOperations"],
     "interest": ["ifrs-full_InterestExpense"],
     "interest_paid": ["ifrs-full_InterestPaidClassifiedAsOperatingActivities",
                       "ifrs-full_InterestPaidClassifiedAsFinancingActivities"],
@@ -34,6 +37,7 @@ NAMES = {
     "capex": ["유형자산의취득", "유형자산의 취득"],
     "sti": ["단기금융상품", "단기금융자산", "단기투자자산"],
     "inventories": ["재고자산"],
+    "capital": ["자본금"],
     "equity_owner": ["지배기업의소유주에게귀속되는자본", "지배기업소유주지분", "지배기업의소유주지분"],
     "revenue": ["매출액", "수익(매출액)", "영업수익"],
     "op": ["영업이익", "영업이익(손실)"],
@@ -41,15 +45,30 @@ NAMES = {
     "ni_owner": ["지배기업의소유주에게귀속되는당기순이익", "지배기업의소유주에게귀속되는당기순이익(손실)",
                  "지배기업소유주지분", "지배기업의소유주지분"],
     "eps": ["기본주당이익", "기본주당이익(손실)", "기본주당순이익", "기본주당순이익(손실)",
-            "보통주기본주당이익", "보통주기본주당이익(손실)", "보통주기본주당순이익", "보통주기본주당순이익(손실)"],
+            "보통주기본주당이익", "보통주기본주당이익(손실)", "보통주기본주당순이익", "보통주기본주당순이익(손실)",
+            # 기본·희석이 같아 한 줄로 쓰는 회사, 회사 고유 코드로 보통주 줄을 따로 쓰는 회사(삼성전기·LG 등)
+            "기본및희석주당이익", "기본및희석주당이익(손실)", "기본및희석주당순이익", "기본및희석주당순이익(손실)",
+            "기본및희석주당손익", "기본및희석주당순손익", "기본주당손익", "기본주당순손익",
+            "보통주기본및희석주당이익", "보통주기본및희석주당이익(손실)", "보통주기본및희석주당순이익",
+            "보통주기본및희석주당손익", "보통주기본/희석주당순이익", "보통주기본/희석주당이익",
+            "기본/희석주당순이익", "기본/희석주당이익",
+            "주당이익", "주당이익(손실)", "주당순이익", "주당순이익(손실)", "주당손익", "주당순손익"],
+    # 합계 줄 없이 계속영업·중단영업으로만 쓰는 회사(HDC현대산업개발 등): 둘을 더한다
+    "eps_cont": ["계속영업기본주당이익(손실)", "계속영업기본주당이익", "계속영업기본주당순이익(손실)",
+                 "계속영업기본주당순이익", "계속영업기본및희석주당이익(손실)", "계속영업기본및희석주당이익",
+                 "계속영업기본주당순손익", "계속영업기본주당손익", "보통주기본및희석주당계속영업이익",
+                 "보통주기본및희석주당계속영업손익"],
+    "eps_disc": ["중단영업기본주당이익(손실)", "중단영업기본주당이익", "중단영업기본주당순이익(손실)",
+                 "중단영업기본및희석주당이익(손실)", "중단영업기본및희석주당이익", "중단영업기본주당순손익",
+                 "중단영업기본주당손익"],
     "interest": ["이자비용"],
     "interest_paid": ["이자의지급", "이자지급", "이자지급(영업)", "이자의 지급"],
     "finance_costs": ["금융원가", "금융비용"],
     "gp": ["매출총이익"],
 }
 # 이름이 다른 재무제표 항목과 겹치는 계정은 찾을 재무제표를 한정한다
-BS_ONLY = {"sti", "inventories", "equity_owner"}     # '지배기업소유주지분'은 자본에도, 순이익 귀속에도 쓰인다
-IS_ONLY = {"ni_total", "ni_owner", "eps"}
+BS_ONLY = {"sti", "inventories", "equity_owner", "capital"}     # '지배기업소유주지분'은 자본에도, 순이익 귀속에도 쓰인다
+IS_ONLY = {"ni_total", "ni_owner", "eps", "eps_cont", "eps_disc"}
 DEBT_KEYWORDS = ("차입금", "사채")
 DEBT_EXCLUDE = ("할인발행", "상환할증", "충당", "전환권", "신주인수권", "파생")
 
@@ -88,6 +107,17 @@ def _pick(items, field, col):
                 if v is not None:
                     return v
     return None
+
+
+def _eps(items, col):
+    """기본 주당이익(보통주). 합계 줄이 없으면 계속영업 + 중단영업(없으면 0)."""
+    v = _pick(items, "eps", col)
+    if v is not None:
+        return v
+    c = _pick(items, "eps_cont", col)
+    if c is None:
+        return None
+    return c + (_pick(items, "eps_disc", col) or 0)
 
 
 def _interest(items, col):

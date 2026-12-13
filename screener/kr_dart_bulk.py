@@ -27,14 +27,14 @@ import re
 import zipfile
 from pathlib import Path
 
-from .dart_accounts import IDS, NAMES, _debt, _interest, _pick, is_debt_name
+from .dart_accounts import IDS, NAMES, _debt, _eps, _interest, _pick, is_debt_name
 
 ROOT = Path(__file__).resolve().parent
 BULK_DIR = ROOT / ".cache" / "dart_bulk"
 INDEX = ROOT / ".cache" / "dart_bulk_index.json.gz"
 FILE_RE = re.compile(r"^(\d{4})_(4Q|2Q)_(BS|PL|CF)_\d+\.zip$")
 FIELDS = ("revenue", "op", "gp", "ni_total", "ni_owner", "eps", "ocf", "capex", "assets", "ca", "cl",
-          "liabilities", "equity", "equity_owner", "cash", "sti", "inventories")
+          "liabilities", "equity", "equity_owner", "cash", "sti", "inventories", "capital")
 WANT_IDS = {aid for ids in IDS.values() for aid in ids}
 WANT_NAMES = {n.replace(" ", "") for ns in NAMES.values() for n in ns}
 HEAD = {"재무제표종류": "kind", "종목코드": "code", "회사명": "name", "시장구분": "market", "업종": "ind",
@@ -120,6 +120,8 @@ def iter_rows(path, ftype, half, stats=None):
                     if len(code) != 6:
                         continue
                     aid, nm = get("id"), get("nm").replace(" ", "")
+                    if aid.startswith("ifrs_"):          # 2017~2018년 무렵 파일은 옛 분류체계 접두어(ifrs_)를 쓴다
+                        aid = "ifrs-full_" + aid[5:]
                     sj = sj_of(get("kind"), ftype)
                     if sj is None:
                         continue
@@ -140,6 +142,7 @@ def _records(items, cols):
     out = {}
     for col in cols:
         rec = {f: _pick(items, f, col) for f in FIELDS}
+        rec["eps"] = _eps(items, col)
         rec["interest"], rec["interest_src"] = _interest(items, col)
         if rec.get("assets") is not None:          # 재무상태표가 있는 열만 차입금을 센다(없으면 0 으로 잘못 잡힘)
             rec["debt"] = _debt(items, col)
