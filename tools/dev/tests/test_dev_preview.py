@@ -291,8 +291,19 @@ class Preview(unittest.TestCase):
             self.assertEqual(man["fixture"], "normal-1211pm")
             self.assertEqual(set(man["self_check"].values()), {0})
             self.assertEqual(man["rewrites"]["ping"], "stub")
-            self.assertEqual(man["rewrites"]["raw_urls"], 2)
+            # 데이터 주소 수는 고정값이 아니다(데이터 파일이 늘면 는다. 예: gems.js 의 gems.json).
+            # 사본에 복사된 루트 .html·.js 원본(스텁으로 바뀌는 ping.js 제외)에서 직접 센 수와 같아야 한다.
+            prefix = b"https://raw.githubusercontent.com/qpt815-afk/stock-scores/main/"
+            want = sum((devlib.REPO_ROOT / p.name).read_bytes().count(prefix) for p in out.iterdir()
+                       if p.is_file() and p.name.endswith(P.REWRITE_SUFFIXES) and p.name != "ping.js"
+                       and (devlib.REPO_ROOT / p.name).is_file())
+            self.assertGreaterEqual(want, 2)                                       # index.html 의 scores.json·candles.json
+            self.assertEqual(man["rewrites"]["raw_urls"], want)
             self.assertEqual(man["missing"], [])
+            self.assertTrue({"scores.json", "candles.json"} <= set(man["data"]), sorted(man["data"]))
+            for rel, info in man["data"].items():                                  # 바꾼 주소마다 __fixtures 에 그 파일
+                blob = (out / P.FIXTURES_SUBDIR / rel).read_bytes()
+                self.assertEqual(devlib.sha256_hex(blob), info["sha256"], rel)
             fx = devlib.fixture_file("normal-1211pm", "scores.json")
             self.assertEqual((out / "__fixtures" / "scores.json").read_bytes(), fx.read_bytes())
             for f in ("index.html", "engage.js", "ping.js", "sw.js", "manifest.json", "privacy.html", "icon-192.png",
