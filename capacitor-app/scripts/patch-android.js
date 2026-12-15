@@ -30,8 +30,9 @@ var ADMOB_APP_ID = "ca-app-pub-3072905039105762~6322501776"; // 매수 스카우
 //   → 7(3.4) 2026-10: 관심종목 + 점수 변동 푸시(FCM 토픽) + 인앱 리뷰 + 설치 리퍼러 측정
 //   → 8(3.5) 2026-11: 알림이 안 뜨던 문제 — 앱이 열려 있을 때도 알림 표시(capacitor.config.json presentationOptions),
 //                     연결 상태·'다시 연결'·채널 꺼짐 안내·테스트 코드, POST_NOTIFICATIONS 명시
-var VERSION_CODE = 8;
-var VERSION_NAME = "3.5"; // ← 다음 출시 이름 — 실제 출시 전에 원하는 버전명으로 확인/수정
+//   → 9(3.5.1) 2026-12-15: '발굴' 탭(숨은 우량주 목록, gems.js). 다음 큰 업데이트(v3.6)는 10 부터
+var VERSION_CODE = 9;
+var VERSION_NAME = "3.5.1"; // ← 다음 출시 이름 — 실제 출시 전에 원하는 버전명으로 확인/수정
 
 // ★ 대상 API 수준 — Google Play 요구사항 (2026-08-31까지 36 필수, 매년 상향됨)
 var TARGET_SDK = 36;

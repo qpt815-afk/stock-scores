@@ -667,3 +667,34 @@ def test_app_gems_tab_copy_and_wiring():
     assert (root / "capacitor-app" / "www" / "gems.js").read_text(encoding="utf-8") == src   # 앱 사본은 정본 그대로
     gen = (root / "capacitor-app" / "scripts" / "make-app-html.js").read_text(encoding="utf-8")
     assert '["privacy.html", "sw.js", "gems.js"]' in gen
+
+
+def test_gems_url_app_uses_remote_list():
+    # 안드로이드 앱은 https://localhost(포트 없음)로 열린다. 이것을 로컬 미리보기로 착각하면
+    # 앱에 없는 gems.json 을 찾다가 '준비 중'만 띄운다(2026-12-15 에뮬레이터에서 발견).
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 가 없어 건너뜀")
+    src = (Path(__file__).resolve().parents[2] / "gems.js").read_text(encoding="utf-8")
+    m = re.search(r"function gemsUrl\(loc, isNative\) \{.*?\n  \}", src, re.S)
+    assert m, "gems.js 에 gemsUrl 함수가 없다"
+    js = m.group(0) + """
+var R = "https://raw.githubusercontent.com/qpt815-afk/stock-scores/main/gems.json";
+var cases = [
+  [{hostname: "localhost", port: "8765"}, false, "gems.json"],      // 로컬 미리보기
+  [{hostname: "127.0.0.1", port: "8765"}, false, "gems.json"],
+  [{hostname: "localhost", port: ""}, true, R],                     // 안드로이드 앱
+  [{hostname: "localhost", port: ""}, false, R],                    // 포트 없는 localhost 도 원격
+  [{hostname: "localhost", port: "8765"}, true, R],                 // 네이티브면 언제나 원격
+  [{hostname: "qpt815-afk.github.io", port: ""}, false, R],         // 웹
+];
+var bad = cases.filter(function (c) { return gemsUrl(c[0], c[1]) !== c[2]; });
+if (bad.length) { console.log(JSON.stringify(bad)); process.exit(1); }
+"""
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
