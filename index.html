@@ -553,6 +553,7 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
 <!-- v3.4: 관심종목·푸시·리뷰(engage.js) + 익명 집계(ping.js). 앱 빌드에서는 make-app-html.js 가 네이티브 번들을 앞에 끼워 넣는다 -->
 <script src="engage.js"></script>
 <script src="ping.js"></script>
+<script src="gems.js"></script>
 <script>const {
   useState,
   useEffect
@@ -757,6 +758,7 @@ function App() {
   const [pick, setPick] = useState([]);
   const [pushBusy, setPushBusy] = useState(false);
   const [jump, setJump] = useState(null);   // 푸시 탭 / 관심카드 탭 → 특정 종목 열기
+  const [gemsNonce, setGemsNonce] = useState(0);   // 발굴 탭 새로고침 횟수(gems.js 가 이 값이 바뀌면 다시 받음)
   useEffect(() => {
     if (!E()) return;
     const off = E().onChange(() => bump(x => x + 1));
@@ -838,15 +840,15 @@ function App() {
     className: "hd-top"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "kicker"
-  }, tab === "brief" ? "Daily Market Brief · v3.1" : "Buy-Timing Score · v3.1"), /*#__PURE__*/React.createElement("div", {
+  }, tab === "gems" ? "Hidden Gems · Beta" : tab === "brief" ? "Daily Market Brief · v3.1" : "Buy-Timing Score · v3.1"), /*#__PURE__*/React.createElement("div", {
     className: "title"
-  }, tab === "brief" ? "오늘의 브리핑" : "매수타이밍 점수"), /*#__PURE__*/React.createElement("div", {
+  }, tab === "gems" ? "숨은 우량주 발굴" : tab === "brief" ? "오늘의 브리핑" : "매수타이밍 점수"), /*#__PURE__*/React.createElement("div", {
     className: "date"
-  }, data?.as_of ? `${data.as_of} 기준` : "—")), /*#__PURE__*/React.createElement("div", {
+  }, tab === "gems" ? "매주 일요일 갱신 · 조사 후보" : data?.as_of ? `${data.as_of} 기준` : "—")), /*#__PURE__*/React.createElement("div", {
     className: "icorow"
   }, /*#__PURE__*/React.createElement("div", {
     className: "icobtn",
-    onClick: load,
+    onClick: tab === "gems" ? () => setGemsNonce(n => n + 1) : load,
     title: "새로고침"
   }, /*#__PURE__*/React.createElement(RefreshCw, {
     size: 16
@@ -869,7 +871,7 @@ function App() {
       setMarket("us");
       setOpen(null);
     }
-  }, "🇺🇸 미국")), loading ? /*#__PURE__*/React.createElement("div", {
+  }, "🇺🇸 미국")), tab === "gems" ? (window.MSGems ? React.createElement(window.MSGems.Tab, { market: market, nonce: gemsNonce }) : null) : loading ? /*#__PURE__*/React.createElement("div", {
     className: "center"
   }, /*#__PURE__*/React.createElement("div", {
     className: "spinner"
@@ -1144,6 +1146,13 @@ function App() {
   }, /*#__PURE__*/React.createElement(BarChart3, {
     size: 20
   }), " 점수 ", /*#__PURE__*/React.createElement("span", {
+    className: "tdash"
+  })), window.MSGems && React.createElement("button", {
+    className: tab === "gems" ? "on" : "",
+    onClick: () => setTab("gems")
+  }, React.createElement(window.MSGems.Icon, {
+    size: 20
+  }), " 발굴 ", React.createElement("span", {
     className: "tdash"
   }))), onb && data && /*#__PURE__*/React.createElement(Onboard, {
     data: data, pick: pick, setPick: setPick, finish: finishOnb, native: pushAvail

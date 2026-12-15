@@ -1,0 +1,59 @@
+name: Weekly hidden gems (실험)
+
+# 숨은 우량주 발굴기 — 주 1회 실행해 gems.json 을 main 에 커밋한다. 앱·웹의 '발굴' 탭(gems.js)이 이 파일을 읽는다.
+# 2026-12-15 오너 결정으로 기본 켜짐(법률 검토는 이용자가 늘어난 뒤에 한다). 잠시 멈추려면
+#   Settings → Secrets and variables → Actions → Variables 에서 GEMS_PAUSED 를 true 로 만든다.
+# 출력 문구 검사(screener/copy_guard.py)에 걸리면 run 이 실패해 gems.json 을 커밋하지 않는다(지난주 목록 유지).
+on:
+  schedule:
+    - cron: "37 22 * * 6"   # 일요일 07:37 KST (미국 금요일 장 마감·한국 주말 이후, 한산한 분)
+  workflow_dispatch:
+
+concurrency:
+  group: gems-weekly
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  gems:
+    if: ${{ vars.GEMS_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 지난 실행의 응답 캐시(SEC 제출목록·DART 회사코드 등 유효기간이 긴 것만 다시 쓰인다)
+        uses: actions/cache@v4
+        with:
+          path: screener/.cache
+          key: gems-cache-${{ github.run_id }}
+          restore-keys: gems-cache-
+      - name: 라이브러리 설치(발굴기는 requests 와 표준 라이브러리만 씀)
+        run: pip install "requests==2.34.2" pytest
+      - name: 단위 테스트
+        run: python -m pytest screener/tests -q
+      - name: 발굴 실행
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}   # 있으면 한국 현금흐름·이자비용까지 확인
+        run: python -m screener.run
+      - name: gems.json 커밋
+        run: |
+          cp screener/out/gems.json gems.json
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add gems.json
+          if git diff --staged --quiet; then
+            echo "변경 없음"
+          else
+            git commit -m "Update gems $(date -u +%Y-%m-%d)"
+            ok=0
+            for i in 1 2 3; do
+              if git pull --rebase --autostash origin main && git push; then ok=1; break; fi
+              sleep 5
+            done
+            [ "$ok" = "1" ] || exit 1
+          fi
