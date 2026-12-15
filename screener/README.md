@@ -36,7 +36,7 @@
 
 ### ② 두 갈래
 
-- **A. 숨은 성장주** — 매출 +15%↑, 영업이익 +15%↑(최근 누적 기준), 시총/영업이익 ≤ 30배, PEG ≤ 1.5, 1년 상승률 ≤ 200%, 시총 한국 5조원·미국 $100억 이하.
+- **A. 숨은 성장주** — 매출 +15%↑, 영업이익 +15%↑(최근 누적 기준), 시총/영업이익 ≤ 30배, PEG ≤ 1.5, 1년 주가 변동 ≤ +200%, 시총 한국 5조원·미국 $100억 이하.
   연구용 점수(목록 순서에는 쓰지 않음): 성장 40 · 가격 30 · 수익성 15 · 재무 10 · 추세 5 (+ 증권사 컨센서스 없음·소형주 가점).
   **경기순환 업종(광업·석유가스·정유·철강/비철·해운)은 A 에서 제외**한다. 원자재·운임 가격이 오르면 이익이 급증하고 PER 이 가장 낮아 보여서, 업황 정점의 회사를 '싼 성장주'로 잘못 고르기 쉽다.
 - **B. 일시적 저평가 우량주** — 3년 연속 영업흑자, 3년 평균 ROE ≥ 8%, 3년 고점 대비 -35%↓, 최근 4분기 영업이익 ≥ 3년 평균의 50%, 시총/영업이익 ≤ 15배.
@@ -88,11 +88,18 @@ python -I -c "import sys; sys.path.insert(0, '.'); from screener import kr_dart_
 - `backtest_us.md/json`, `backtest_kr.md/json` — 백테스트 결과(행 단위 CSV 도 함께 저장, `--reaggregate` 로 다시 집계).
 - `backtest_kr_incl_conflict.md` — 한국 민감도 확인(두 시총 추정이 어긋나 본표에서 뺀 행까지 넣은 결과), `backtest_kr_check.json` — 한국 데이터 검증.
 
+## 문구 검사(성과 표시 금지)
+
+`screener/copy_guard.py` 가 gems.json·report.html·app_preview.html 을 검사한다. 금칙어(수익률·적중·승률·백테스트·성과·추천·급등·1위·최고·AI 등)나
+성과 성격의 필드 이름(`ret_*`·`return`·`excess`·`hit`·`win`·`backtest` 등)이 있으면 `python -m screener.run` 이 exit 3 으로 끝나고,
+주간 워크플로는 gems.json 을 커밋하지 않는다. 같은 검사를 `screener/tests` 가 고정 입력으로 돌린다.
+종목 이름 같은 고유명사(name·ticker·code·exchange·sector 값)는 검사하지 않는다.
+
 ## gems.json 구조(앱이 읽는 부분)
 
 ```jsonc
 {
-  "version": "gems-0.2",
+  "version": "gems-0.3",                        // 0.3: ret_1y/ret_6m → price_chg_1y/price_chg_6m
   "generated_at": "2026-12-13T…Z",              // 마지막 실행 시각(UTC)
   "generated_at_by_market": {"kr": "…", "us": "…"},
   "kr": {"A": [후보…], "B": [후보…]},            // 시장 × 갈래별 조건 통과 후보 전체(이름순, 순위 아님)
@@ -106,6 +113,7 @@ python -I -c "import sys; sys.path.insert(0, '.'); from screener import kr_dart_
   "track": "A", "health_status": "pass | provisional", "cyclical": false,
   "price": 12345, "mcap": 252300000000, "currency": "KRW",
   "metrics": {"rev_g": 0.42, "op_g": 0.8, "mcap_to_op": 9.1, "peg": 0.4, "roe_avg3": 0.15, "drawdown_3y": 0.2,
+              "price_chg_1y": -0.12,           // 1년 주가 변동(종목의 사실 지표 — '수익률'로 표시하지 않는다)
               "debt_ratio_pct": 35.2, "current_ratio": 2.1, "fscore": 7, …},
   "gates": [{"name": "부채비율", "ok": true, "desc": "35% (기준 ≤100%)"}, …],   // ok: true/false/null(미확인)
   "reasons": ["매출 +42% · 영업이익 +80% (올해 누적 9개월 전년 대비)", …],

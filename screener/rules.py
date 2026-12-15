@@ -297,8 +297,8 @@ def track_a(m, extra=None):
         why_not.append(f"시총/영업이익 {_x(m['mcap_to_op'])} > {C.A_MAX_MCAP_TO_OP:.0f}배")
     if m["peg"] is not None and m["peg"] > C.A_MAX_PEG:
         why_not.append(f"PEG {m['peg']:.2f} > {C.A_MAX_PEG}")
-    if m.get("ret_1y") is not None and m["ret_1y"] > C.A_MAX_1Y_RETURN:
-        why_not.append(f"1년 상승률 {pct(m['ret_1y'])} — 이미 많이 오름")
+    if m.get("ret_1y") is not None and m["ret_1y"] > C.A_MAX_1Y_PRICE_CHG:
+        why_not.append(f"1년 주가 변동 {pct(m['ret_1y'])} — 이미 많이 오름")
     if C.A_EXCLUDE_CYCLICAL and extra.get("cyclical"):
         why_not.append("경기순환 업종(원자재·해운 등) — 이익 증가가 업황 덕일 수 있어 성장주에서 제외")
     score = (
@@ -377,7 +377,7 @@ def reasons(track, f, m, h, extra):
         out.append(f"최근 4분기 영업이익이 3년 평균의 {m['op_keep'] * 100:.0f}% 유지")
         out.append(f"시총/영업이익 {_x(m['mcap_to_op'])}" +
                    (f" · PER 자기 평균의 {m['per_vs_hist'] * 100:.0f}%" if m["per_vs_hist"] else "") +
-                   (f" · FCF 수익률 {m['fcf_yield'] * 100:.1f}%" if m["fcf_yield"] is not None and cur == "USD" else ""))
+                   (f" · FCF/시총 {m['fcf_yield'] * 100:.1f}%" if m["fcf_yield"] is not None and cur == "USD" else ""))
     bs = f.get("bs") or {}
     dr = bs.get("debt_ratio_pct")
     liq_s = ""
@@ -410,7 +410,7 @@ def risks(track, f, m, h, extra):
         if m.get("above_ma200") is False:
             out.append("주가가 200일선 아래 — 시장이 아직 반응하지 않았거나 하락 추세")
         if m.get("ret_1y") is not None and m["ret_1y"] > 1.0:
-            out.append(f"최근 1년 {pct(m['ret_1y'])} 상승 — 기대가 이미 일부 반영")
+            out.append(f"최근 1년 주가 변동 {pct(m['ret_1y'])} — 기대가 이미 일부 반영")
         if m["peg"] is None:
             out.append("PEG 계산 불가(성장률 기준 없음)")
     else:

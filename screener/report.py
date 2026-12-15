@@ -85,7 +85,7 @@ def table(cands, track):
         return '<div class="card sub">조건을 모두 만족한 종목이 없습니다.</div>'
     head = ("<tr><th class=l>종목</th><th>재무</th><th>시총</th>"
             "<th>매출↑</th><th>영업이익↑</th><th>시총/영업이익</th><th>PEG</th><th>ROE</th>"
-            "<th>부채비율</th><th>3년고점比</th><th>1년 수익률</th></tr>")
+            "<th>부채비율</th><th>3년 고점 대비</th><th>1년 주가 변동</th></tr>")
     rows = []
     for c in cands:
         m, cur = c["metrics"], c.get("currency")
@@ -96,7 +96,7 @@ def table(cands, track):
             f"<td>{status_pill(c['health_status'])}</td><td>{money(c.get('mcap'), cur)}</td>"
             f"<td>{pct(rg)}</td><td>{og}</td><td>{num(m.get('mcap_to_op'))}배</td><td>{num(m.get('peg'), '{:.2f}')}</td>"
             f"<td>{pct(m.get('roe_last'), False)}</td><td>{num(m.get('debt_ratio_pct'), '{:.0f}')}%</td>"
-            f"<td>{'-' if m.get('drawdown_3y') is None else f'-{m['drawdown_3y'] * 100:.0f}%'}</td><td>{pct(m.get('ret_1y'))}</td></tr>")
+            f"<td>{'-' if m.get('drawdown_3y') is None else f'-{m['drawdown_3y'] * 100:.0f}%'}</td><td>{pct(m.get('price_chg_1y'))}</td></tr>")
     return f'<div class="tbl"><table>{head}{"".join(rows)}</table></div>'
 
 
@@ -143,7 +143,7 @@ def criteria_box(cr):
 <p style="margin:10px 0 0"><b>그 밖의 규칙</b></p>
 <ul><li>금융업(은행·증권·보험·카드·창투 등)은 부채비율·영업이익 잣대가 맞지 않아 제외{', 한국의 외국기업(코드 9로 시작)도 제외' if cr.get('KR_EXCLUDE_FOREIGN') else ''}</li>
 <li>{'경기순환 업종(광업·석유가스·정유·철강/비철·해운)은 A에서 제외 — 업황 정점에서 이익이 가장 크고 PER이 가장 낮아 보이는 함정 방지. B에는 남기되 주의 문구를 붙임' if cr.get('A_EXCLUDE_CYCLICAL') else '경기순환 업종도 포함'}</li>
-<li>각 목록은 조건을 모두 충족한 종목 전체를 이름순으로 보여 준다(순위 아님). 점수순 상위 목록은 백테스트에서 근거가 없어 쓰지 않는다.</li></ul></div>"""
+<li>각 목록은 조건을 모두 충족한 종목 전체를 이름순으로 보여 준다(순위 아님). 점수순 상위 목록은 쓰지 않는다.</li></ul></div>"""
 
 
 def write(result, path):
@@ -153,7 +153,7 @@ def write(result, path):
              "<h1>숨은 우량주 발굴 리포트</h1>",
              f"<div class=sub>생성 {esc(kst(result.get('generated_at')))} · 매수스카우터 확장 실험 {esc(result.get('version'))}</div>",
              "<div class='card notice'>규칙 기반으로 걸러낸 <b>조사 후보</b>이며 투자 권유가 아닙니다. 재무 데이터는 공시·제공처 기준이라 지연·오류가 있을 수 있고, "
-             "주식 투자는 원금 손실이 날 수 있습니다. 매수 전 사업보고서와 최근 공시를 직접 확인하세요.</div>",
+             "주식 투자는 원금 손실이 날 수 있습니다. 투자 판단 전에 사업보고서와 최근 공시를 직접 확인하세요.</div>",
              "<h2>걸러진 과정</h2>", funnel(result), criteria_box(cr) if cr else ""]
     for mk in ("kr", "us"):
         res = result.get(mk)

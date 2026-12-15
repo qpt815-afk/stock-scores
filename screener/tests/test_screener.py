@@ -510,7 +510,7 @@ def test_gems_lists_all_candidates_by_name_without_ranking(tmp_path):
         return {"market": "kr", "ticker": ticker, "code": ticker[:6], "name": name, "sector": "반도체", "track": "A",
                 "health_status": status, "cyclical": False, "uncovered": False, "price": 1000, "mcap": 2e11,
                 "currency": "KRW", "metrics": {"rev_g": 0.3, "op_g": 0.4, "mcap_to_op": 9.0, "peg": 0.5, "roe_last": 0.12,
-                                               "debt_ratio_pct": 40.0, "drawdown_3y": 0.1, "ret_1y": 0.2, "roe_avg3": 0.1},
+                                               "debt_ratio_pct": 40.0, "drawdown_3y": 0.1, "price_chg_1y": 0.2, "roe_avg3": 0.1},
                 "gates": [{"name": "부채비율", "ok": True, "desc": "40%"}], "reasons": ["매출 +30%"], "risks": [],
                 "fin_period": "2025-12", "recent_period": "2026-09", "price_date": "2026-12-11"}
     cands = {"A": [cand(f"회사{i:02d}", f"{i:06d}.KQ") for i in range(20, 0, -1)] + [cand("가나다", "000999.KS", "provisional")],
@@ -518,7 +518,7 @@ def test_gems_lists_all_candidates_by_name_without_ranking(tmp_path):
     out = run._list(cands)
     assert len(out["A"]) == 21                                              # 15개로 자르지 않는다
     assert [c["name"] for c in out["A"]][:3] == ["가나다", "회사01", "회사02"]  # 이름순(재무 확인 상태와도 무관)
-    res = {"version": "gems-0.2", "generated_at": "2026-12-13T00:00:00+00:00", "criteria": {}, "funnel": {},
+    res = {"version": run.GEMS_VERSION, "generated_at": "2026-12-13T00:00:00+00:00", "criteria": {}, "funnel": {},
            "kr": out, "us": None}
     report.write(res, tmp_path / "r.html")
     preview.write(res, tmp_path / "p.html")
@@ -526,3 +526,120 @@ def test_gems_lists_all_candidates_by_name_without_ranking(tmp_path):
     assert "점수" not in html and "조건 충족 21종목(이름순)" in html
     p = (tmp_path / "p.html").read_text(encoding="utf-8")
     assert "c.score" not in p and "이름순(순위 아님)" in p
+
+
+# ── 성과 표시 금지 · 금칙어 (screener/copy_guard.py) ─────────────────────────
+def test_copy_guard_words_and_exceptions():
+    from screener import copy_guard as g
+    words = lambda s: sorted(w for _, w, _ in g.find_words(s))
+    assert words("1년 수익률 +20%") == sorted(["수익률", "수익"])
+    assert words("백테스트 결과 초과수익") == sorted(["백테스트", "초과수익", "수익"])
+    assert words("적중률·승률") == sorted(["적중", "승률"])
+    assert words("종목 추천") == ["추천"] and words("급등주 1위") == sorted(["급등", "1위"])
+    assert words("AI 가 고른 종목") == ["AI"] and words("MAIN·AIR") == []
+    assert words("3년 연속 흑자에 수익성이 좋던 회사") == []          # 수익성 = 회계 용어
+    assert words("실적 전망이 불확실") == []                       # 불확실 ≠ 확실
+    assert words("1년 주가 변동 -12% · 3년 고점 대비 35% 하락") == []
+
+
+def test_copy_guard_rejects_performance_keys():
+    from screener import copy_guard as g
+    bad = {"criteria": {"A_MAX_1Y_RETURN": 2.0}, "kr": {"A": [{"metrics": {"ret_1y": 0.1}, "excess_return": 0.1,
+                                                                    "hit_rate": 0.6, "win_rate": 0.5, "backtest": {}}]}}
+    errs = g.check_result(bad)
+    for k in ("A_MAX_1Y_RETURN", "ret_1y", "excess_return", "hit_rate", "win_rate", "backtest"):
+        assert any(e.endswith(k) for e in errs), k
+    ok = {"criteria": {"A_MAX_1Y_PRICE_CHG": 2.0}, "metrics": {"price_chg_1y": 0.1, "fcf_yield": 0.02, "drawdown_3y": 0.3,
+                                                               "op_turnaround": False, "rev_g": 0.2}}
+    assert g.check_result(ok) == []
+    # 종목 이름 같은 고유명사는 검사하지 않는다(gems.json 에서도, HTML 에서도)
+    assert g.check_result({"kr": {"A": [{"name": "파수AI", "sector": "AI 소프트웨어"}]}}) == []
+    assert g.check_html("<b>파수AI</b>", {"파수AI"}) == [] and g.check_html("<b>AI 선정</b>", {"파수AI"})
+
+
+def _output_source_strings(mod):
+    """출력물을 만드는 모듈의 문자열 상수(독스트링·주석 제외). f-string 의 고정 부분도 포함."""
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(mod))
+    docs = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body and \
+                isinstance(node.body[0], ast.Expr) and isinstance(getattr(node.body[0], "value", None), ast.Constant):
+            docs.add(id(node.body[0].value))
+    return [n.value for n in ast.walk(tree)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs]
+
+
+def test_output_templates_have_no_banned_words():
+    # 앱·리포트에 나가는 문구 틀(선정 이유·주의점·관문 설명·리포트·미리보기·notes)에 금칙어가 없어야 한다.
+    from screener import copy_guard as g, preview, report, rules, run
+    for mod in (rules, report, preview, run):
+        hits = [(s[:60], w) for s in _output_source_strings(mod) for _, w, _ in g.find_words(s)]
+        assert hits == [], (mod.__name__, hits)
+
+
+def _real_candidate(name="테스트전자", ret_1y=1.5):
+    """실제 규칙(rules)과 출력 함수(run.candidate)로 만든 후보 하나."""
+    from screener import run
+    f = good_f()
+    px = {"ret_1y": ret_1y, "ret_6m": 0.3, "above_ma200": True, "drawdown_3y": 0.1, "date": "2026-12-11"}
+    ev = run.evaluate(f, {"mcap": 1500}, px, {})
+    assert ev["A"]["ok"], ev["A"]["why_not"]
+    row = {"market": "us", "ticker": "TST", "name": name, "price": 10.0, "mcap": 1500, "sector": "반도체"}
+    return run.candidate(row, f, ev, "A", {"price_date": "2026-12-11"})
+
+
+def test_gems_candidate_uses_price_change_not_return():
+    from screener import copy_guard as g
+    c = _real_candidate()
+    assert "price_chg_1y" in c["metrics"] and "ret_1y" not in c["metrics"] and "ret_6m" not in c["metrics"]
+    assert any("1년 주가 변동" in r for r in c["risks"])           # +150% → '기대가 이미 일부 반영' 주의 문구
+    assert g.check_result(c) == []
+
+
+def test_written_outputs_pass_copy_guard(tmp_path):
+    from screener import copy_guard as g, preview, report, run
+    res = {"version": run.GEMS_VERSION, "generated_at": "2026-12-13T00:00:00+00:00", "criteria": run.criteria(),
+           "funnel": {"us": {"listed": 10, "track_a": 1}}, "kr": None,
+           "us": {"A": [_real_candidate("파수AI")], "B": []},
+           "notes": ["규칙 기반 선별 결과이며 투자 권유가 아닙니다. 원금 손실이 날 수 있습니다."]}
+    report.write(res, tmp_path / "report.html")
+    preview.write(res, tmp_path / "app_preview.html")
+    assert g.check_outputs(res, [tmp_path / "report.html", tmp_path / "app_preview.html"]) == []
+    html = (tmp_path / "report.html").read_text(encoding="utf-8")
+    assert "1년 주가 변동" in html and "수익률" not in html and "백테스트" not in html
+    assert "원금 손실" in html and "투자 권유가 아닙니다" in html
+    p = (tmp_path / "app_preview.html").read_text(encoding="utf-8")
+    assert "price_chg_1y" in p and "ret_1y" not in p and "원금 손실" in p
+    # 심은 위반은 잡는다
+    bad = copy.deepcopy(res)
+    bad["us"]["A"][0]["reasons"].append("편입 뒤 1년 수익률 +40%")
+    report.write(bad, tmp_path / "report.html")
+    errs = g.check_outputs(bad, [tmp_path / "report.html"])
+    assert any("gems.json" in e for e in errs) and any("report.html" in e for e in errs)
+
+
+def test_run_main_fails_before_publishing_on_violation(tmp_path, monkeypatch):
+    from screener import run
+    good = _real_candidate()
+    monkeypatch.setattr(run, "app_universe", lambda: set())
+    monkeypatch.setattr(run, "write_csv", lambda *a, **k: None)
+    monkeypatch.setattr(run, "run_us", lambda limit=None, app=None: ({"A": [good], "B": []}, {"listed": 1}, []))
+    assert run.main(["--market", "us", "--out", str(tmp_path)]) == 0
+    bad = copy.deepcopy(good)
+    bad["risks"].append("적중률 80%")
+    monkeypatch.setattr(run, "run_us", lambda limit=None, app=None: ({"A": [bad], "B": []}, {"listed": 1}, []))
+    assert run.main(["--market", "us", "--out", str(tmp_path)]) == 3     # 워크플로의 '발굴 실행' 단계가 실패 → 커밋 안 함
+
+
+def test_gems_workflow_commits_only_gems_json():
+    # 주간 워크플로는 gems.json 하나만 저장소에 올린다(백테스트 결과·리포트·감사표는 올리지 않는다).
+    import re
+    from pathlib import Path
+    wf = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "gems-weekly.yml").read_text(encoding="utf-8")
+    adds = re.findall(r"^\s*git add (.+)$", wf, re.M)
+    assert adds == ["gems.json"], adds
+    assert re.findall(r"^\s*cp (.+)$", wf, re.M) == ["screener/out/gems.json gems.json"]
+    assert "git add -A" not in wf and "git add ." not in wf and "git commit -a" not in wf
+    assert "backtest" not in wf

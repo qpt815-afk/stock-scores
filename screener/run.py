@@ -80,13 +80,18 @@ def evaluate(f, quote, px, extra=None):
     return out
 
 
+# gems.json 에 나가는 지표 이름. 종목의 주가 변동은 '수익률(ret)'이 아니라 사실 지표라서 이름도 그렇게 쓴다
+# (성과 표시 금지 원칙, screener/copy_guard.py). 내부 계산(rules·backtest)은 ret_* 이름을 그대로 쓴다.
+OUT_KEY = {"ret_1y": "price_chg_1y", "ret_6m": "price_chg_6m"}
+
+
 def candidate(row, f, ev, track, extra):
     m, h = ev["metrics"], ev["health"]
     keep = ("rev_g", "op_g", "op_turnaround", "recent_label", "rev_g_fy", "op_g_fy", "fwd_op_g", "fwd_label",
             "mcap_to_op", "op_per", "per", "pbr", "peg", "roe_last", "roe_avg3", "op_margin_ttm",
             "op_margin_fy_prev", "op_keep", "drawdown_3y", "ret_1y", "ret_6m", "above_ma200",
             "fcf_yield", "per_vs_hist", "dollar_vol_20", "ttm_op", "ttm_rev", "q_op_g", "q_rev_g")
-    mm = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in m.items() if k in keep}
+    mm = {OUT_KEY.get(k, k): (round(v, 4) if isinstance(v, float) else v) for k, v in m.items() if k in keep}
     bs = f.get("bs") or {}
     mm["debt_ratio_pct"] = None if bs.get("debt_ratio_pct") is None else round(bs["debt_ratio_pct"], 1)
     mm["quick_pct"] = None if bs.get("quick_pct") is None else round(bs["quick_pct"], 1)
@@ -352,6 +357,8 @@ def run_us(limit=None, app=None, today=None):
 
 
 # ── 출력 ───────────────────────────────────────────────────────────────────
+# gems-0.3: metrics.ret_1y/ret_6m → price_chg_1y/price_chg_6m, criteria.A_MAX_1Y_RETURN → A_MAX_1Y_PRICE_CHG
+GEMS_VERSION = "gems-0.3"
 def _list(cands):
     """시장 × 갈래별로 조건을 통과한 후보 전체를 이름순으로(순위 없음).
     점수순 상위 목록은 한국 백테스트에서 조건 충족 전체보다 못해 쓰지 않는다. 점수는 evaluated CSV 에만 남는다."""
@@ -389,7 +396,7 @@ def main(argv=None):
     app = app_universe()
     log(f"앱 유니버스(제외) 티커 표기 {len(app)}개")
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    result = {"version": "gems-0.2", "generated_at": now, "generated_at_by_market": {},
+    result = {"version": GEMS_VERSION, "generated_at": now, "generated_at_by_market": {},
               "criteria": criteria(), "funnel": {}, "kr": None, "us": None,
               "notes": ["규칙 기반 선별 결과이며 투자 권유가 아닙니다. 원금 손실이 날 수 있습니다.",
                         "목록은 순위가 아닙니다. 조건을 모두 충족한 종목 전체를 이름순으로 보여 줍니다.",
@@ -402,6 +409,8 @@ def main(argv=None):
             prev = json.loads(gems_path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             prev = {}
+        if prev.get("version") != GEMS_VERSION:
+            prev = {}   # 필드 이름이 다른 옛 형식은 섞지 않는다(두 시장을 다시 돌려야 한다)
         for mk in ("kr", "us"):
             if mk not in markets and prev.get(mk) is not None:
                 result[mk] = prev[mk]
@@ -424,9 +433,14 @@ def main(argv=None):
         write_csv(out_dir / f"evaluated_{mk}.csv", evaluated)
         log(f"[{mk}] 깔때기 {json.dumps(funnel, ensure_ascii=False)}")
     gems_path.write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
-    from . import preview, report
+    from . import copy_guard, preview, report
     report.write(result, out_dir / "report.html")
     preview.write(result, out_dir / "app_preview.html")
+    # 성과 표시 금지·금칙어 검사. 걸리면 실패로 끝내 주간 워크플로가 gems.json 을 커밋하지 않게 한다.
+    errs = copy_guard.check_outputs(result, [out_dir / "report.html", out_dir / "app_preview.html"])
+    if errs:
+        log(f"문구 검사 실패 {len(errs)}건 — gems.json 을 공개하지 말 것\n  " + "\n  ".join(errs[:30]))
+        return 3
     log(f"완료 → {out_dir}")
     return 0
 
