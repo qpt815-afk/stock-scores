@@ -13,8 +13,15 @@
   if (!window.React) return;
   var h = React.createElement, useState = React.useState, useEffect = React.useEffect;
 
-  var LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);   // 로컬 미리보기는 같은 폴더의 gems.json
-  var GEMS_URL = LOCAL ? "gems.json" : "https://raw.githubusercontent.com/qpt815-afk/stock-scores/main/gems.json";
+  // 같은 폴더의 gems.json 은 로컬 미리보기(http://localhost:8765 처럼 포트가 붙은 개발 서버)에서만 읽는다.
+  // 안드로이드 앱(Capacitor)도 https://localhost(포트 없음)로 열리지만 gems.json 을 담지 않으므로 항상 원격 주소를 쓴다
+  // (2026-12-15 에뮬레이터에서 '준비 중'만 뜨던 문제).
+  function gemsUrl(loc, isNative) {
+    var dev = !isNative && /^(localhost|127\.0\.0\.1)$/.test(loc.hostname) && !!loc.port;
+    return dev ? "gems.json" : "https://raw.githubusercontent.com/qpt815-afk/stock-scores/main/gems.json";
+  }
+  var NATIVE = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform());
+  var GEMS_URL = gemsUrl(location, NATIVE);
   var TTL = 10 * 60 * 1000;          // 탭을 오갈 때는 10분 동안 다시 받지 않는다(새로고침 버튼은 바로 받음)
   var store = { data: null, at: 0, nonce: 0, track: "A", sort: "name" };
 
