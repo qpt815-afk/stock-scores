@@ -361,7 +361,7 @@ def run_us(limit=None, app=None, today=None):
 GEMS_VERSION = "gems-0.3"
 def _list(cands):
     """시장 × 갈래별로 조건을 통과한 후보 전체를 이름순으로(순위 없음).
-    점수순 상위 목록은 한국 백테스트에서 조건 충족 전체보다 못해 쓰지 않는다. 점수는 evaluated CSV 에만 남는다."""
+    점수순 상위 목록은 내부 검증에서 근거를 찾지 못해 쓰지 않는다. 점수는 evaluated CSV 에만 남는다."""
     return {t: sorted(cands[t], key=lambda c: ((c.get("name") or "").casefold(), c.get("ticker") or "")) for t in ("A", "B")}
 
 
