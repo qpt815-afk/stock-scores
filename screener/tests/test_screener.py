@@ -643,3 +643,27 @@ def test_gems_workflow_commits_only_gems_json():
     assert re.findall(r"^\s*cp (.+)$", wf, re.M) == ["screener/out/gems.json gems.json"]
     assert "git add -A" not in wf and "git add ." not in wf and "git commit -a" not in wf
     assert "backtest" not in wf
+
+
+def test_app_gems_tab_copy_and_wiring():
+    # 앱·웹 '발굴' 탭(gems.js)의 사용자 문구도 발굴기 출력과 같은 금칙어 검사를 통과하고,
+    # 웹 정본(index.html)과 앱 사본(capacitor-app/www)이 탭을 같은 방식으로 붙인다.
+    import re
+    from pathlib import Path
+    from screener import copy_guard
+    root = Path(__file__).resolve().parents[2]
+    src = (root / "gems.js").read_text(encoding="utf-8")
+    code = re.sub(r"/\*.*?\*/", "", src, flags=re.S)                 # 원칙 설명 주석은 검사 대상이 아니다
+    code = re.sub(r"(?m)^\s*//.*$|\s//\s.*$", "", code)
+    assert copy_guard.find_words(code) == []
+    for key in ("score", "rank", "ret_1y", "return"):                    # 순위·점수·성과 필드를 읽지 않는다
+        assert not re.search(r"\b(c|m)\." + key + r"\b", code), key
+    assert "window.MSGems = { Tab: Tab, Icon: Icon }" in src
+    for page in (root / "index.html", root / "capacitor-app" / "www" / "index.html"):
+        html = page.read_text(encoding="utf-8")
+        assert '<script src="ping.js"></script>\n<script src="gems.js"></script>' in html.replace("\r\n", "\n"), page
+        assert 'React.createElement(window.MSGems.Tab, { market: market, nonce: gemsNonce })' in html, page
+        assert 'onClick: () => setTab("gems")' in html, page
+    assert (root / "capacitor-app" / "www" / "gems.js").read_text(encoding="utf-8") == src   # 앱 사본은 정본 그대로
+    gen = (root / "capacitor-app" / "scripts" / "make-app-html.js").read_text(encoding="utf-8")
+    assert '["privacy.html", "sw.js", "gems.js"]' in gen
