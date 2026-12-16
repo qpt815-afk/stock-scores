@@ -1,0 +1,59 @@
+name: Gems timing (발굴 타이밍 점수)
+
+# 발굴 목록(gems.json) 종목의 매수 타이밍 점수를 점수 탭과 같은 엔진으로 계산해 gems_timing.json 을 커밋한다.
+# 앱·웹 '발굴' 탭(gems.js)이 카드마다 붙여 보여 준다. 계산 방법은 gems_timing.py 맨 위 설명 참고.
+# 언제: 점수 갱신(Daily v2.2 Scores)과 주간 발굴(Weekly hidden gems)이 끝날 때마다.
+#       점수 갱신 워크플로 안에 넣으면 그만큼 늦게 끝나 푸시 알림(push-alerts)도 늦어지므로, 별도 워크플로로 뒤따라 돈다.
+#       scores.json·candles.json 은 건드리지 않는다.
+# 멈추기: 발굴과 같은 저장소 변수 GEMS_PAUSED=true (Settings → Secrets and variables → Actions → Variables).
+on:
+  workflow_run:
+    workflows: ["Daily v2.2 Scores", "Weekly hidden gems (실험)"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: gems-timing
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  timing:
+    if: ${{ vars.GEMS_PAUSED != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main   # 방금 커밋된 scores.json·gems.json 이 들어간 지금의 main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 라이브러리 설치
+        run: pip install -r requirements.txt pytest
+      - name: 단위 테스트
+        run: python -m pytest tests -q
+      - name: 타이밍 점수 계산
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}   # 점수 탭과 같은 영업이익 출처(없으면 Yahoo·이월)
+        run: python gems_timing.py
+      - name: gems_timing.json 커밋
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add gems_timing.json
+          if git diff --staged --quiet; then
+            echo "변경 없음"
+          else
+            git commit -m "Update gems timing $(date -u +%Y-%m-%d)"
+            # 점수 갱신·알림 워크플로도 main 에 커밋하므로, rebase 로 합친 뒤 푸시(충돌 시 재시도)
+            ok=0
+            for i in 1 2 3; do
+              if git pull --rebase --autostash origin main && git push; then ok=1; break; fi
+              echo "원격이 앞서 있어 재시도 ${i}…"; sleep 5
+            done
+            [ "$ok" = "1" ] || exit 1
+          fi
