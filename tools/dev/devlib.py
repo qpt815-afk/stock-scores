@@ -73,7 +73,7 @@ TOPIC_RE = re.compile(r"[A-Za-z0-9\-_.~%]{1,900}")
 DELTA_RE = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?")
 DATA_KINDS = ("score", "brief", "test")
 MARKETS = ("kr", "us")
-# 안드로이드 알림 채널 — push_alerts.py 와 같아야 한다. 브리핑은 2026-12-16 부터 팝업 채널 brief_alert
+# 안드로이드 알림 채널 — push_alerts.py 와 같아야 한다. 브리핑은 팝업 채널 brief_alert(그 변경이 main 에 들어간 뒤 첫 브리핑부터)
 # (예전 "brief" 는 기본 중요도라 팝업 없이 상태바에만 들어갔다). 옛 앱은 이 채널이 없어 매니페스트 기본(score)으로 뜬다.
 SCORE_CHANNEL = "score"
 BRIEF_CHANNEL = "brief_alert"

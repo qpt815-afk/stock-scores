@@ -17,7 +17,8 @@ name: Push alerts (관심종목 점수 변동 · 아침 브리핑)
 #       없으면 dry-run 으로만 돌고 실패하지 않는다(Firebase 설정 전 단계).
 # 기기 테스트: Actions > 이 워크플로 > Run workflow > mode=test, test_code=<앱 '내 관심종목' 카드의 테스트 코드>
 #       → 그 기기 1대에만 테스트 알림 1건 (dry_run 값과 무관하게 실제로 보낸다).
-#       test_kind=brief 면 아침 브리핑과 같은 채널(brief_alert, 팝업)로 보낸다 — 다음 브리핑 전에 팝업으로 뜨는지 확인(2026-12-16~).
+#       test_kind=brief 면 아침 브리핑과 같은 채널(brief_alert, 팝업)로 보낸다 — 다음 브리핑 전에 팝업으로 뜨는지 확인.
+#       (이 작업은 늘 main 의 스크립트를 쓰므로 test_kind 는 이 변경이 main 에 들어간 뒤에 된다 — Run workflow 에서 main 선택)
 on:
   workflow_run:
     workflows: ["Daily v2.2 Scores"]
@@ -44,6 +45,8 @@ on:
         default: ""
       test_kind:
         description: "test 일 때: score(점수 알림 채널) / brief(아침 브리핑과 같은 채널 — 팝업으로 뜨는지 미리 확인)"
+        type: choice
+        options: [score, brief]
         default: "score"
 
 permissions:
@@ -91,7 +94,12 @@ jobs:
                 MODE=test; CODE=$(printf '%s' "$IN_CODE" | tr -cd 'A-Za-z0-9')
                 [ -n "$CODE" ] || { echo "::error::mode=test 에는 test_code(앱 알림 카드의 테스트 코드)가 필요합니다"; exit 1; }
                 A="--test $CODE"
-                if [ "$(printf '%s' "$IN_TEST_KIND" | tr -cd 'a-z')" = "brief" ]; then A="$A --test-kind brief"; fi ;;
+                KIND=$(printf '%s' "$IN_TEST_KIND" | tr -cd 'A-Za-z0-9_-')
+                case "$KIND" in
+                  ''|score) ;;
+                  brief) A="$A --test-kind brief" ;;
+                  *) echo "::error::test_kind 는 score 또는 brief 입니다 (받은 값: $KIND)"; exit 1 ;;
+                esac ;;
               manual)
                 MODE=manual; A="--market $(printf '%s' "$IN_MARKET" | tr -cd 'a-z')"
                 [ "$IN_BRIEF" = "true" ] && A="$A --brief" ;;
