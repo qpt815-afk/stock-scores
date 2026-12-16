@@ -6,6 +6,11 @@
    - 순위·점수 없이, 조건을 모두 통과한 종목 전체를 이름순으로 보여 준다(정렬은 시총 같은 사실 항목만).
    - 성과(수익률·적중률)는 싣지 않는다. 문구는 screener/copy_guard.py 의 금칙어를 피한다.
    - '투자 권유 아님 · 원금 손실 가능'을 함께 보여 준다.
+   매수 타이밍 점수(2026-12-16): gems_timing.json — 점수 탭과 같은 엔진으로 발굴 종목을 계산한다. 점수 갱신(하루 약 4회)과
+   주간 발굴이 끝날 때마다 돈다(gems_timing.py, .github/workflows/gems-timing.yml). 카드마다 붙여 보여 줄 뿐 목록의 순서는 바꾸지 않고,
+   파일이 없거나 받지 못해도 목록은 그대로 보여 준다.
+   차트(2026-12-16): 카드를 펼치면 점수 탭과 같은 차트(index.html 의 CandleChart → window.MSChart)를 gems_candles.json
+   (같은 워크플로가 점수를 매기며 받은 일봉)으로 그린다. 앱 밖의 다른 사이트로 내보내는 링크는 두지 않는다.
    index.html 은 window.MSGems.Tab(탭 내용)과 window.MSGems.Icon(탭 아이콘)만 쓴다.
    ============================================================ */
 (function () {
@@ -22,19 +27,37 @@
   }
   var NATIVE = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform());
   var GEMS_URL = gemsUrl(location, NATIVE);
+  var TIMING_URL = GEMS_URL.replace(/gems\.json$/, "gems_timing.json");
+  var CANDLES_URL = GEMS_URL.replace(/gems\.json$/, "gems_candles.json");
   var TTL = 10 * 60 * 1000;          // 탭을 오갈 때는 10분 동안 다시 받지 않는다(새로고침 버튼은 바로 받음)
-  var store = { data: null, at: 0, nonce: 0, track: "A", sort: "name" };
+  var store = { data: null, timing: null, candles: null, candlesP: null, at: 0, nonce: 0, track: "A", sort: "name" };
 
-  function fetchGems(force) {
-    if (!force && store.data && Date.now() - store.at < TTL) return Promise.resolve(store.data);
-    return fetch(GEMS_URL + "?t=" + Date.now()).then(function (r) {
+  function getJson(url) {
+    return fetch(url + "?t=" + Date.now()).then(function (r) {
       if (r.status === 404) return null;
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
-    }).then(function (d) {
-      if (d) { store.data = d; store.at = Date.now(); }
+    });
+  }
+  function fetchGems(force) {
+    if (!force && store.data && Date.now() - store.at < TTL) return Promise.resolve(store.data);
+    var timing = getJson(TIMING_URL).catch(function () { return null; });   // 타이밍 점수는 없어도 목록은 보여 준다
+    return Promise.all([getJson(GEMS_URL), timing]).then(function (r) {
+      var d = r[0];
+      if (d) { store.data = d; store.timing = r[1]; store.at = Date.now(); store.candles = null; store.candlesP = null; }
       return d;
     });
+  }
+  function fetchCandles() {          // 차트(일봉)는 카드를 처음 펼칠 때 한 번 받는다. 실패하면 다음에 펼칠 때 다시 받는다
+    if (!store.candlesP) {
+      var gen = store.at;              // 받는 사이 새로고침으로 목록이 바뀌면, 늦게 온 이전 차트는 버린다
+      store.candlesP = getJson(CANDLES_URL).then(function (d) {
+        var cs = (d && d.stocks) || {};
+        if (store.at === gen) store.candles = cs;
+        return cs;
+      }, function () { if (store.at === gen) store.candlesP = null; return {}; });
+    }
+    return store.candlesP;
   }
 
   /* ── 표기 ─────────────────────────────────────────────── */
@@ -61,16 +84,27 @@
     var p = function (n) { return (n < 10 ? "0" : "") + n; };
     return (k.getUTCMonth() + 1) + "/" + k.getUTCDate() + " " + p(k.getUTCHours()) + ":" + p(k.getUTCMinutes());
   }
-  function link(c) {
-    return c.market === "kr"
-      ? { href: "https://finance.naver.com/item/main.naver?code=" + encodeURIComponent(c.code || ""), label: "네이버 증권에서 더 보기" }
-      : { href: "https://finance.yahoo.com/quote/" + encodeURIComponent(c.ticker || ""), label: "Yahoo Finance에서 더 보기" };
+
+  function md(iso) {                 // "2026-12-16" → "12/16"
+    var m = /^\d{4}-(\d{2})-(\d{2})/.exec(iso || "");
+    return m ? (+m[1]) + "/" + (+m[2]) : "";
   }
 
   var TRACK = {
     A: { chip: "숨은 성장주", desc: "매출과 이익이 빠르게 늘고 있는데 아직 비싸지 않은 회사예요." },
     B: { chip: "일시적 저평가", desc: "몇 년 동안 돈을 잘 벌어 온 회사인데 최근 주가가 크게 내려간 경우예요." }
   };
+
+  /* ── 매수 타이밍(점수 탭과 같은 엔진·같은 게이트 이름) ─────── */
+  var GATE_COLOR = { ok: "#3ecf8e", hot: "#e3924e", below: "#6b7280", pending: "#5d626b", setup: "#5b8def",
+    breakout_watch: "#d2a64e", watch: "#6b7280", risk: "#e2694e", exclude: "#5a606b" };   // index.html STATUS 와 같은 색
+  var TYPE_NAME = { A: "추세추종형", B: "바닥회복형", C: "박스권형" };
+  function timingTag(tm) {
+    if (!tm) return null;
+    if (tm.gate === "exclude") return { text: "타이밍 검토제외", gate: "exclude" };
+    if (typeof tm.total !== "number") return { text: "타이밍 데이터대기", gate: "pending" };
+    return { text: "타이밍 " + tm.total + "점 · " + (tm.label || "대기"), gate: tm.gate || "below" };
+  }
 
   function crit(d) {
     var c = (d && d.criteria) || {};
@@ -90,7 +124,10 @@
         "최근 영업이익이 3년 평균의 " + Math.round(v("B_MIN_OP_KEEP", 0.5) * 100) + "% 이상 · 시총이 영업이익의 " + v("B_MAX_MCAP_TO_OP", 15) + "배 이하"],
       ["공통",
         "앱 점수 탭의 종목과 시총 상위 50 제외 · 시총 한국 " + v("KR_MIN_MCAP_EOK", 1000).toLocaleString() + "억원 · 미국 $" + Math.round(v("US_MIN_MCAP_USD", 3e8) / 1e6) + "M 이상 · " +
-        "거래대금 하한 · 금융업 제외"]
+        "거래대금 하한 · 금융업 제외"],
+      ["카드의 타이밍 점수",
+        "점수 탭과 같은 계산이고, 점수 탭이 갱신될 때 함께 갱신돼요. 위 기준은 어떤 회사를 살펴볼지 고르는 것이고, " +
+        "타이밍 점수는 지금 주가 흐름이 어떤지 보여 줘요. 목록 순서에는 쓰지 않아요."]
     ];
   }
 
@@ -126,8 +163,10 @@
     ".gm-gate{display:flex;gap:8px;font-size:12.5px;padding:2px 0}" +
     ".gm-gate .mk{width:14px;flex-shrink:0;text-align:center}.gm-gate .mk.y{color:var(--ok)}.gm-gate .mk.q{color:var(--hot)}.gm-gate .mk.n{color:var(--blocked)}" +
     ".gm-gate .gn{color:var(--text);flex-shrink:0;min-width:86px}.gm-gate .gd{color:var(--muted)}" +
+    ".gm-tm{font-size:13px;color:#c4c9d2}.gm-tm b{font-weight:600}" +
+    ".gm-tmr{margin-top:2px;font-size:12.5px;color:var(--muted)}" +
+    ".gm-tmm{margin-top:2px;font-size:11.5px;color:var(--faint)}" +
     ".gm-meta{margin-top:10px;font-size:11.5px;line-height:1.6;color:var(--faint)}" +
-    ".gm-link{display:inline-block;margin-top:10px;font-size:12.5px;font-weight:600;color:var(--gold);text-decoration:none}" +
     ".gm-empty{margin:28px 20px;font-size:13px;line-height:1.65;color:var(--muted);text-align:center}";
   function ensureCss() {
     if (document.getElementById("gems-css")) return;
@@ -161,7 +200,10 @@
     var tags = [c.health_status === "pass" ? ["ok", "재무 관문 7개 통과"] : ["warn", "재무 일부 확인 중"]];
     if (c.cyclical) tags.push(["warn", "경기순환 업종"]);
     if (c.uncovered) tags.push(["", "증권사 분석 적음"]);
-    var lk = link(c);
+    var tm = p.tm, tt = timingTag(tm), col = tt ? (GATE_COLOR[tt.gate] || GATE_COLOR.below) : null;
+    // 점수 탭의 차트(index.html). gems.js 가 먼저 실렸으므로 그릴 때 찾는다. 배포 직후 캐시된 옛 index.html(내보내기 줄 없음)이면
+    // 그 파일의 전역 함수 CandleChart 를 쓴다 — 둘 다 없으면 차트 없이 나머지만 보여 준다.
+    var Chart = (window.MSChart && window.MSChart.CandleChart) || (typeof window.CandleChart === "function" ? window.CandleChart : null);
     var mark = function (ok) { return ok === true ? ["y", "✓"] : ok === false ? ["n", "✕"] : ["q", "?"]; };
     return h("div", { className: "gm-row", onClick: p.toggle },
       h("div", { className: "gm-top" },
@@ -170,12 +212,21 @@
         h("span", { className: "gm-cap" }, money(c.mcap, cur))),
       c.sector ? h("div", { className: "gm-sec" }, c.sector) : null,
       line,
-      h("div", { className: "gm-tags" }, tags.map(function (t) { return h("span", { key: t[1], className: "gm-tag " + t[0] }, t[1]); })),
+      h("div", { className: "gm-tags" }, tags.map(function (t) { return h("span", { key: t[1], className: "gm-tag " + t[0] }, t[1]); }),
+        tt ? h("span", { className: "gm-tag", style: { color: col, borderColor: col + "59", background: col + "14" } }, tt.text) : null),
       open && h("div", { className: "gm-det", onClick: function (e) { e.stopPropagation(); } },
+        Chart ? (p.chartWait ? h("div", { className: "muted", style: { padding: "12px 2px", fontSize: "12px" } }, "차트 불러오는 중…")
+          : h(Chart, { ohlc: p.ohlc })) : null,
         (c.reasons || []).length ? h("div", { className: "gm-h" }, "고른 이유") : null,
         (c.reasons || []).length ? h("ul", null, c.reasons.map(function (s, i) { return h("li", { key: i }, s); })) : null,
         (c.risks || []).length ? h("div", { className: "gm-h" }, "주의할 점") : null,
         (c.risks || []).length ? h("ul", null, c.risks.map(function (s, i) { return h("li", { key: i }, s); })) : null,
+        tt ? h("div", { className: "gm-h" }, "매수 타이밍") : null,
+        tt ? h("div", { className: "gm-tm" },
+          h("b", { style: { color: col } }, tt.text.replace(/^타이밍 /, "")),
+          TYPE_NAME[tm.type] ? " · " + TYPE_NAME[tm.type] : null,
+          tm.reason ? h("div", { className: "gm-tmr" }, tm.reason) : null,
+          h("div", { className: "gm-tmm" }, "점수 탭과 같은 계산 · " + (p.tdate ? p.tdate + " 종가 기준" : "최근 종가 기준"))) : null,
         (c.gates || []).length ? h("div", { className: "gm-h" }, "재무 관문") : null,
         (c.gates || []).map(function (g) {
           var mk = mark(g.ok);
@@ -184,8 +235,7 @@
         }),
         h("div", { className: "gm-meta" },
           "현재가 " + price(c.price, cur) + " · 시총 " + money(c.mcap, cur),
-          h("br"), "재무 " + (c.fin_period || "-") + " · 최근 실적 " + (c.recent_period || "-") + " · 주가 " + (c.price_date || "-") + " 기준"),
-        h("a", { className: "gm-link", href: lk.href, target: "_blank", rel: "noopener" }, lk.label + " ↗")));
+          h("br"), "재무 " + (c.fin_period || "-") + " · 최근 실적 " + (c.recent_period || "-") + " · 주가 " + (c.price_date || "-") + " 기준")));
   }
 
   /* ── 탭 내용 ──────────────────────────────────────────── */
@@ -199,6 +249,12 @@
     var s3 = useState(store.sort), sort = s3[0], setSort = s3[1];
     var s4 = useState(null), open = s4[0], setOpen = s4[1];
     var s5 = useState(false), more = s5[0], setMore = s5[1];
+    var s6 = useState(store.candles), cand = s6[0], setCand = s6[1];
+    function toggleRow(id) {
+      var opening = open !== id;
+      setOpen(opening ? id : null);
+      if (opening && !store.candles) fetchCandles().then(function (cs) { setCand(cs); });
+    }
 
     function go(force) {
       setRes({ st: "loading" });
@@ -230,6 +286,8 @@
     if (sort === "mcap") lst.sort(function (a, b) { return (b.mcap || 0) - (a.mcap || 0); });
     var gen = (d.generated_at_by_market && d.generated_at_by_market[market]) || d.generated_at;
     var notes = d.notes && d.notes.length ? d.notes : ["규칙 기반 선별 결과이며 투자 권유가 아닙니다. 원금 손실이 날 수 있습니다."];
+    var timing = store.timing, tmap = (timing && timing[market]) || {};
+    var tdate = timing && timing.trade_date ? md(timing.trade_date[market]) : "";
 
     return h("div", { className: "scroll", key: "g" + market },
       h("div", { className: "gm-intro" },
@@ -251,10 +309,12 @@
         : lst.length === 0 ? h("div", { className: "gm-empty" }, "이번 주에는 이 조건을 모두 통과한 종목이 없어요.")
         : h("div", { className: "gm-list" }, lst.map(function (c) {
             var id = c.ticker + "-" + c.track;
-            return h(Row, { key: id, c: c, open: open === id, toggle: function () { setOpen(open === id ? null : id); } });
+            return h(Row, { key: id, c: c, tm: tmap[c.ticker], tdate: tdate, open: open === id,
+              ohlc: cand ? cand[c.ticker] : null, chartWait: !cand, toggle: function () { toggleRow(id); } });
           })),
       h("div", { className: "foot" }, notes.map(function (n, i) { return h("div", { key: i }, n); }),
-        h("div", null, "갱신 " + kst(gen) + " · 매주 일요일 아침 자동 갱신 · 실험 기능")));
+        h("div", null, "갱신 " + kst(gen) + " · 매주 일요일 아침 자동 갱신 · 실험 기능"),
+        timing && timing.generated_at ? h("div", null, "타이밍 점수 갱신 " + kst(timing.generated_at) + " · 점수 탭과 같은 주기") : null));
   }
 
   window.MSGems = { Tab: Tab, Icon: Icon };

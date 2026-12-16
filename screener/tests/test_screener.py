@@ -667,6 +667,53 @@ def test_app_gems_tab_copy_and_wiring():
     assert (root / "capacitor-app" / "www" / "gems.js").read_text(encoding="utf-8") == src   # 앱 사본은 정본 그대로
     gen = (root / "capacitor-app" / "scripts" / "make-app-html.js").read_text(encoding="utf-8")
     assert '["privacy.html", "sw.js", "gems.js"]' in gen
+    # 매수 타이밍 점수(gems_timing.json, 점수 탭과 같은 엔진)는 같은 곳에서 받아 카드에 붙이기만 한다.
+    # 목록의 순서는 바꾸지 않는다: 정렬은 이름순·시총순 두 가지 그대로다.
+    assert 'var TIMING_URL = GEMS_URL.replace(/gems\\.json$/, "gems_timing.json");' in src
+    assert '[["name", "이름순"], ["mcap", "시총순"]].map' in src
+    assert "tmap[c.ticker]" in src
+    # 카드를 펼치면 점수 탭과 같은 차트(index.html 의 CandleChart)를 보여 준다. 다른 사이트로 내보내는 링크는 두지 않는다.
+    urls = re.findall(r"https?://[^\s\"']+", code)
+    assert urls and all(u.startswith("https://raw.githubusercontent.com/qpt815-afk/stock-scores/") for u in urls), urls
+    assert "_blank" not in code
+    assert 'var CANDLES_URL = GEMS_URL.replace(/gems\\.json$/, "gems_candles.json");' in src
+    assert "window.MSChart && window.MSChart.CandleChart" in code
+    for page in (root / "index.html", root / "capacitor-app" / "www" / "index.html"):
+        html = page.read_text(encoding="utf-8")
+        assert "\nfunction CandleChart({ ohlc }) {" in html.replace("\r\n", "\n"), page
+        assert "window.MSChart = { CandleChart };" in html, page
+
+
+def test_gems_timing_tag_text():
+    # 카드의 타이밍 표시: 점수 탭의 게이트 이름을 그대로 쓰고, 검토제외·데이터대기는 점수 없이 보여 준다.
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 가 없어 건너뜀")
+    src = (Path(__file__).resolve().parents[2] / "gems.js").read_text(encoding="utf-8")
+    m = re.search(r"function timingTag\(tm\) \{.*?\n  \}", src, re.S)
+    assert m, "gems.js 에 timingTag 함수가 없다"
+    js = m.group(0) + """
+var cases = [
+  [null, null],
+  [{total: 72, gate: "ok", label: "기준충족"}, ["타이밍 72점 · 기준충족", "ok"]],
+  [{total: 58, gate: "risk", label: "손절폭과대"}, ["타이밍 58점 · 손절폭과대", "risk"]],
+  [{total: 0, gate: "exclude", label: "검토제외"}, ["타이밍 검토제외", "exclude"]],
+  [{total: null, gate: "pending", label: "데이터대기"}, ["타이밍 데이터대기", "pending"]],
+  [{total: 64, gate: null, label: null}, ["타이밍 64점 · 대기", "below"]],
+];
+var bad = cases.filter(function (c) {
+  var r = timingTag(c[0]);
+  return JSON.stringify(r ? [r.text, r.gate] : null) !== JSON.stringify(c[1]);
+});
+if (bad.length) { console.log(JSON.stringify(bad)); process.exit(1); }
+"""
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_gems_url_app_uses_remote_list():
@@ -694,6 +741,40 @@ var cases = [
   [{hostname: "qpt815-afk.github.io", port: ""}, false, R],         // 웹
 ];
 var bad = cases.filter(function (c) { return gemsUrl(c[0], c[1]) !== c[2]; });
+if (bad.length) { console.log(JSON.stringify(bad)); process.exit(1); }
+"""
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_sw_keeps_data_json_out_of_cache():
+    # 점수·캔들·발굴·타이밍·발굴 차트 데이터는 매번 ?t= 를 붙여 받으므로, 서비스워커가 캐시에 넣으면 주소마다 따로 쌓여
+    # 버전 이름이 바뀔 때까지 지워지지 않는다(앱에서는 열 때마다 저장 공간이 늘어남, 2026-12-16 발견).
+    # 데이터는 네트워크로만 받고, 앱 셸(페이지·아이콘·gems.js 등)만 캐시한다.
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    root = Path(__file__).resolve().parents[2]
+    src = (root / "sw.js").read_text(encoding="utf-8")
+    assert (root / "capacitor-app" / "www" / "sw.js").read_text(encoding="utf-8") == src   # 앱 사본은 정본 그대로
+    m = re.search(r"^const DATA = (/.+/);$", src, re.M)
+    assert m, "sw.js 에 데이터 주소 규칙(const DATA)이 없다"
+    assert "if (DATA.test(e.request.url))" in src
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 가 없어 건너뜀")
+    js = "var DATA = " + m.group(1) + """;
+var R = "https://raw.githubusercontent.com/qpt815-afk/stock-scores/main/";
+var cases = [
+  [R + "scores.json?t=1", true], [R + "candles.json?t=1", true], [R + "gems.json?t=1", true],
+  [R + "gems_timing.json?t=1", true], [R + "gems_candles.json?t=1", true], ["http://localhost:8765/gems.json?t=1", true],
+  ["https://qpt815-afk.github.io/stock-scores/manifest.json", false],
+  ["https://qpt815-afk.github.io/stock-scores/gems.js", false],
+  ["https://qpt815-afk.github.io/stock-scores/index.html", false],
+];
+var bad = cases.filter(function (c) { return DATA.test(c[0]) !== c[1]; });
 if (bad.length) { console.log(JSON.stringify(bad)); process.exit(1); }
 """
     r = subprocess.run([node, "-e", js], capture_output=True, text=True)
