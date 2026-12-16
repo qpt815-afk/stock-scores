@@ -73,6 +73,10 @@ TOPIC_RE = re.compile(r"[A-Za-z0-9\-_.~%]{1,900}")
 DELTA_RE = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?")
 DATA_KINDS = ("score", "brief", "test")
 MARKETS = ("kr", "us")
+# 안드로이드 알림 채널 — push_alerts.py 와 같아야 한다. 브리핑은 2026-12-16 부터 팝업 채널 brief_alert
+# (예전 "brief" 는 기본 중요도라 팝업 없이 상태바에만 들어갔다). 옛 앱은 이 채널이 없어 매니페스트 기본(score)으로 뜬다.
+SCORE_CHANNEL = "score"
+BRIEF_CHANNEL = "brief_alert"
 
 
 def setup_stdout() -> None:
@@ -784,7 +788,7 @@ def _check_message(i: int, m, notes, lint_mod, lint_err, mask) -> list:
                 why.append(f"market={d.get('market')!r}")
             if "delta" in d and not (isinstance(d.get("delta"), str) and DELTA_RE.fullmatch(d["delta"])):
                 why.append(f"delta={d.get('delta')!r}")
-            if channel != "score":
+            if channel != SCORE_CHANNEL:
                 why.append(f"channel_id={channel!r}")
             if why:
                 f.append(f"E_TOPIC: 메시지 {i} score — {'; '.join(why)}")
@@ -792,7 +796,7 @@ def _check_message(i: int, m, notes, lint_mod, lint_err, mask) -> list:
             why = []
             if topic != "brief_kr":
                 why.append(f"topic={topic!r}")
-            if channel != "brief":
+            if channel != BRIEF_CHANNEL:
                 why.append(f"channel_id={channel!r}")
             if why:
                 f.append(f"E_TOPIC: 메시지 {i} brief — {'; '.join(why)}")

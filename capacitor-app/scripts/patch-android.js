@@ -389,6 +389,8 @@ if (pro.indexOf("com.android.installreferrer") < 0) {
 /* ---------- 12) 알림 작은 아이콘 + 기본 채널 (AndroidManifest meta-data) ----------
    android-res/drawable-{dpi}/ic_stat_ms.png(흰 실루엣)은 6)에서 res/ 로 함께 복사된다.
    채널 'score' 는 engage.js 가 알림을 켤 때 만든다(관심종목 점수 변동). */
+// ★ 기본 채널은 'score'(높음·진동)로 둘 것: 서버가 아침 브리핑을 팝업 채널 'brief_alert' 로 보내는데(2026-12-16~)
+//   그 채널이 없는 옛 앱(≤3.5.1)에서는 FCM 이 이 기본 채널로 대신 띄운다 — 바꾸면 옛 앱의 브리핑이 다시 팝업 없이 들어간다.
 mf = fs.readFileSync(MANIFEST, "utf8");
 function ensureMeta(name, attr, value) {
   var re = new RegExp('<meta-data\\s+android:name="' + name.replace(/\./g, "\\.") + '"[^>]*/>');

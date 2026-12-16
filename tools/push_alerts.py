@@ -33,6 +33,11 @@ v3.5 (2026-11-18) — "알림이 안 온다" 수정
     기준충족 진입의 절반이 하루 만에 끝나서, 상한을 없앤 뒤로 같은 종목 알림이 아침·저녁 반대로 가곤 했다(12/04 11종목 중 8종목).
     10/01~12/04 점수 이력 재생: 알림 1,277→649건, 다음 거래일 반대 알림 28%→0%, 사흘 안 반대 알림 56%→24%,
     사흘 이상 이어진 기준충족 진입 78건은 모두 알림(평균 0.9거래일 늦게). 점수 계산은 건드리지 않는다.
+  - (2026-12-16) 아침 브리핑을 팝업으로: 앱의 예전 'brief' 채널은 '기본' 중요도라 화면에 뜨지 않고 상태바에만 들어가
+    08:30 브리핑을 놓치기 쉬웠다(12/16 실제로 못 봤다는 제보). 안드로이드는 앱이 이미 만든 채널의 중요도를 올릴 수 없어서
+    새 채널 BRIEF_CHANNEL('brief_alert', 높음·진동)로 보낸다. 그 채널이 없는 옛 앱(≤3.5.1)에서는 FCM 이 매니페스트 기본 채널
+    'score'(높음·진동, patch-android.js)로 대신 띄우므로 앱 업데이트 없이 다음 브리핑부터 팝업으로 뜬다. 다음 앱 버전이
+    'brief_alert' 를 '아침 브리핑' 이름으로 만들고 예전 'brief' 를 지운다(engage.js). 안드로이드 7(채널 없음)을 위해 우선순위도 높음.
 
 사용
   python tools/push_alerts.py --auto                       # 워크플로(점수 갱신 직후 · 예비 cron)
@@ -64,6 +69,8 @@ BASELINE_MAX_AGE = 30     # 기준선이 이보다 오래되면 조용히 재설
 KST = dt.timezone(dt.timedelta(hours=9))
 QUIET_FROM, QUIET_TO = 22, 8   # 조용한 시간(KST): 22:00 ~ 07:59 에는 보내지 않고 미룬다
 BRIEF_AT = (8, 30)             # 아침 브리핑 목표 시각(KST) — 앱 화면 문구 '평일 08:30'
+BRIEF_CHANNEL = "brief_alert"  # 아침 브리핑 안드로이드 채널(높음·진동 → 팝업). engage.js 의 BRIEF_CHANNEL 과 같아야 한다.
+                               #   이 채널이 없는 옛 앱은 매니페스트 기본 채널 'score' 로 대신 띄운다(그래서 'score' 를 기본으로 둔다).
 BRIEF_UNTIL = (15, 30)         # 이 시각(한국장 마감)이 지나면 그날 브리핑은 생략 — '장 시작 전 요약'의 의미가 없다
 WAIT_FROM = (5, 30)            # 이 시각~BRIEF_AT 에 시작한 자동 실행은 BRIEF_AT 까지 기다린다(05:47 점수 갱신 직후 실행)
 TEST_CODE_RE = re.compile(r"[A-Za-z0-9]{6,32}")
@@ -260,7 +267,11 @@ def build_brief_message(scores: dict, now: dt.datetime) -> dict:
         "notification": {"title": f"오늘의 매수 타이밍 점수 브리핑 ({now:%m/%d})", "body": body[:160]},
         "data": {"kind": "brief"},
         "android": {"priority": "high", "ttl": "21600s", "collapse_key": "brief",
-                    "notification": {"channel_id": "brief", "icon": "ic_stat_ms", "color": "#d2a64e", "tag": "brief"}},
+                    # notification_priority·default_sound·default_vibrate_timings 는 채널이 없는 안드로이드 7 에서 팝업이 뜨게 한다
+                    # (8 이상은 채널 설정이 정한다 — BRIEF_CHANNEL 또는 옛 앱의 'score').
+                    "notification": {"channel_id": BRIEF_CHANNEL, "icon": "ic_stat_ms", "color": "#d2a64e", "tag": "brief",
+                                     "notification_priority": "PRIORITY_HIGH", "default_sound": True,
+                                     "default_vibrate_timings": True}},
         "apns": {"payload": {"aps": {"sound": "default"}}},
     }
 

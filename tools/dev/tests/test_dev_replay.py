@@ -55,7 +55,7 @@ def brief_msg(body="시험 브리핑 본문", data=None):
     return {"topic": "brief_kr",
             "notification": {"title": "시험 브리핑", "body": body},
             "data": {"kind": "brief"} if data is None else data,
-            "android": {"priority": "high", "notification": {"channel_id": "brief"}}}
+            "android": {"priority": "high", "notification": {"channel_id": "brief_alert"}}}
 
 
 def score_msg(ticker="AAPL", market="us", delta="5"):

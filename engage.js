@@ -11,6 +11,11 @@
    - 안드로이드: 휴대폰 설정에서 알림 종류(채널)를 꺼 두면 앱 안에 알려 준다. 앱을 다시 열 때 권한·채널을 다시 본다.
    - 알림 채널을 앱 시작 때마다 다시 만든다(멱등 — 사용자가 바꾼 중요도·차단은 그대로 유지된다).
    - 기기 1대 테스트: 토픽 t_<테스트 코드> 구독 → GitHub Actions 'Push alerts' mode=test 로 그 기기에만 1건 보낼 수 있다.
+   2026-12-16 아침 브리핑을 팝업으로:
+   - 예전 채널 'brief' 는 '기본' 중요도라 팝업 없이 상태바에만 들어가 08:30 브리핑을 놓치기 쉬웠다. 안드로이드는 앱이 이미 만든
+     채널의 중요도를 올릴 수 없어서 새 채널 'brief_alert'(높음·진동)를 '아침 브리핑' 이름으로 만들고 예전 'brief' 는 지운다.
+     휴대폰 설정에서 예전 '아침 브리핑'을 꺼 두었던 사람은 브리핑을 원치 않은 것 — 앱 안 브리핑 스위치도 끈다.
+     서버(tools/push_alerts.py BRIEF_CHANNEL)는 이미 'brief_alert' 로 보낸다(옛 앱은 기본 채널 'score' 로 대신 뜬다).
    ============================================================ */
 (function () {
   "use strict";
@@ -20,6 +25,8 @@
              pdiag: "ms_push_diag", pcode: "ms_push_code" };
   var MAX_WATCH = 30;
   var REG_TIMEOUT_MS = 30000;
+  // 안드로이드 알림 채널 id — 서버(tools/push_alerts.py)와 같아야 한다.
+  var SCORE_CHANNEL = "score", BRIEF_CHANNEL = "brief_alert", OLD_BRIEF_CHANNEL = "brief";
 
   function get(k, d) { try { var v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
   function set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
@@ -149,9 +156,25 @@
     ensureChannels: async function () {
       var P = window.MSNative.Push;
       try {
-        await P.createChannel({ id: "score", name: "관심종목 점수 변동", description: "관심종목 점수가 크게 바뀌거나 기준충족에 들어오고 나간 변화가 이틀 이어질 때 (하루 1~2회)", importance: 4, visibility: 1, vibration: true });
-        await P.createChannel({ id: "brief", name: "아침 브리핑", description: "장 시작 전 한·미 시장 점수 요약 (평일 08:30)", importance: 3, visibility: 1 });
+        await P.createChannel({ id: SCORE_CHANNEL, name: "관심종목 점수 변동", description: "관심종목 점수가 크게 바뀌거나 기준충족에 들어오고 나간 변화가 이틀 이어질 때 (하루 1~2회)", importance: 4, visibility: 1, vibration: true });
+        await P.createChannel({ id: BRIEF_CHANNEL, name: "아침 브리핑", description: "장 시작 전 한·미 시장 점수 요약 (평일 08:30)", importance: 4, visibility: 1, vibration: true });
       } catch (e) {}   // iOS·안드로이드 7 이하는 채널이 없다
+      await push._dropOldBriefChannel();
+    },
+    // 예전 '아침 브리핑' 채널('brief', 기본 중요도 — 팝업 없음)을 지운다. 휴대폰 설정에서 그 채널을 꺼 두었으면(중요도 0)
+    // 브리핑을 원치 않은 것이므로 앱 안 브리핑 스위치도 끈다 — 새 팝업 채널로 갑자기 뜨지 않게.
+    _dropOldBriefChannel: async function () {
+      var P = window.MSNative.Push;
+      try {
+        if (!P.listChannels || !P.deleteChannel) return;
+        var r = await P.listChannels();
+        var old = ((r && r.channels) || []).filter(function (c) { return c && c.id === OLD_BRIEF_CHANNEL; })[0];
+        if (!old) return;
+        var blocked = Number(old.importance) === 0;
+        if (blocked && push.briefOn()) await push.setBrief(false);
+        await P.deleteChannel({ id: OLD_BRIEF_CHANNEL });
+        ev("push_brief_ch", { off: blocked ? 1 : 0 });
+      } catch (e) {}   // iOS·안드로이드 7 이하 — 채널 API 없음
     },
     // 안드로이드: 휴대폰 설정에서 채널을 꺼 두면 importance 0 — 알림이 와도 안 뜬다. 앱 안에서 알려 준다.
     checkChannels: async function () {
@@ -160,7 +183,7 @@
         if (!window.MSNative.platform || window.MSNative.platform() !== "android") return;
         var r = await window.MSNative.Push.listChannels();
         var off = ((r && r.channels) || []).filter(function (c) {
-          return c && Number(c.importance) === 0 && (c.id === "score" || (c.id === "brief" && push.briefOn()));
+          return c && Number(c.importance) === 0 && (c.id === SCORE_CHANNEL || (c.id === BRIEF_CHANNEL && push.briefOn()));
         }).map(function (c) { return c.name || c.id; });
         var b = off.length ? off.join(" · ") : null;
         if ((diag.get().blocked || null) !== b) diag.put({ blocked: b });
