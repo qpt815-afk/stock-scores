@@ -672,6 +672,16 @@ def test_app_gems_tab_copy_and_wiring():
     assert 'var TIMING_URL = GEMS_URL.replace(/gems\\.json$/, "gems_timing.json");' in src
     assert '[["name", "이름순"], ["mcap", "시총순"]].map' in src
     assert "tmap[c.ticker]" in src
+    # 카드를 펼치면 점수 탭과 같은 차트(index.html 의 CandleChart)를 보여 준다. 다른 사이트로 내보내는 링크는 두지 않는다.
+    urls = re.findall(r"https?://[^\s\"']+", code)
+    assert urls and all(u.startswith("https://raw.githubusercontent.com/qpt815-afk/stock-scores/") for u in urls), urls
+    assert "_blank" not in code
+    assert 'var CANDLES_URL = GEMS_URL.replace(/gems\\.json$/, "gems_candles.json");' in src
+    assert "window.MSChart && window.MSChart.CandleChart" in code
+    for page in (root / "index.html", root / "capacitor-app" / "www" / "index.html"):
+        html = page.read_text(encoding="utf-8")
+        assert "\nfunction CandleChart({ ohlc }) {" in html.replace("\r\n", "\n"), page
+        assert "window.MSChart = { CandleChart };" in html, page
 
 
 def test_gems_timing_tag_text():
@@ -738,7 +748,7 @@ if (bad.length) { console.log(JSON.stringify(bad)); process.exit(1); }
 
 
 def test_sw_keeps_data_json_out_of_cache():
-    # 점수·캔들·발굴·타이밍 데이터는 매번 ?t= 를 붙여 받으므로, 서비스워커가 캐시에 넣으면 주소마다 따로 쌓여
+    # 점수·캔들·발굴·타이밍·발굴 차트 데이터는 매번 ?t= 를 붙여 받으므로, 서비스워커가 캐시에 넣으면 주소마다 따로 쌓여
     # 버전 이름이 바뀔 때까지 지워지지 않는다(앱에서는 열 때마다 저장 공간이 늘어남, 2026-12-16 발견).
     # 데이터는 네트워크로만 받고, 앱 셸(페이지·아이콘·gems.js 등)만 캐시한다.
     import re
@@ -759,7 +769,7 @@ def test_sw_keeps_data_json_out_of_cache():
 var R = "https://raw.githubusercontent.com/qpt815-afk/stock-scores/main/";
 var cases = [
   [R + "scores.json?t=1", true], [R + "candles.json?t=1", true], [R + "gems.json?t=1", true],
-  [R + "gems_timing.json?t=1", true], ["http://localhost:8765/gems.json?t=1", true],
+  [R + "gems_timing.json?t=1", true], [R + "gems_candles.json?t=1", true], ["http://localhost:8765/gems.json?t=1", true],
   ["https://qpt815-afk.github.io/stock-scores/manifest.json", false],
   ["https://qpt815-afk.github.io/stock-scores/gems.js", false],
   ["https://qpt815-afk.github.io/stock-scores/index.html", false],

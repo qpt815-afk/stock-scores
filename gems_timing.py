@@ -13,6 +13,8 @@ gems_timing.py — '발굴' 종목의 매수 타이밍 점수 (2026-12-16)
 · 이월의 기준은 직전 gems_timing.json 이다. scores.json 은 환율 폴백으로 읽기만 하고, candles.json 과 함께 쓰지 않는다.
 · 시장 하나에서 절반 넘게 실패하거나 새 데이터의 거래일이 직전보다 이르면 그 시장은 직전 값을 유지한다.
 · 게이트 이름·사유 문구는 발굴 탭의 금칙어 검사(screener/copy_guard.py)를 통과하도록 정리한다.
+· 차트: 점수를 매기며 받은 일봉(점수 탭 candles.json 과 같은 [시가,고가,저가,종가] 120일)을 gems_candles.json 에 쓴다.
+  발굴 카드를 펼치면 점수 탭과 같은 차트로 보여 준다. 점수를 직전 값으로 유지한 시장은 차트도 직전 것을 쓴다.
 · 실행: .github/workflows/gems-timing.yml (점수 갱신·주간 발굴이 끝날 때마다). 로컬: python gems_timing.py
 """
 import datetime
@@ -25,6 +27,7 @@ from screener import copy_guard
 
 GEMS = "gems.json"
 OUT = "gems_timing.json"
+CANDLES_OUT = "gems_candles.json"
 VERSION = "gems-timing-1"
 INDEX = {"kr": "^KS11", "us": "^GSPC"}      # engine.main 과 같은 시장지수
 REWORD = {"급락": "큰 폭 하락"}               # 엔진 문구 중 발굴 탭 금칙어 → 바꿀 말
@@ -92,6 +95,17 @@ def pick_market(new, old, listed, mk):
     return new, "ok"
 
 
+def slim(ohlc):
+    """일봉 값 중 정수(원화 가격)는 '.0' 을 떼어 파일을 줄인다. 값은 그대로다."""
+    return [[int(v) if isinstance(v, float) and v.is_integer() else v for v in bar] for bar in ohlc]
+
+
+def pick_candles(new_c, old_c, rows, status):
+    """차트도 점수와 같은 쪽을 쓴다: 직전 점수를 유지(carry)한 시장은 직전 차트, 아니면 이번 차트. 목록에 남은 종목만."""
+    src = old_c if status == "carry" else new_c
+    return {t: src[t] for t in rows if src.get(t)}
+
+
 def _fundamentals(stocks, inp, prev, today):
     """영업이익 YoY 를 engine.main 과 같은 순서로 채운다. 실패한 단계는 건너뛰고 다음 단계(이월)로 넘어간다."""
     kr, us = stocks["kr"], stocks["us"]
@@ -135,10 +149,12 @@ def _foreign_flow(kr, inp):
     return "failed"
 
 
-def run(gems, old, today=None):
-    """발굴 목록 전체의 타이밍 점수를 계산해 gems_timing.json 으로 쓸 dict 를 만든다."""
+def run(gems, old, today=None, old_candles=None, candles_out=None):
+    """발굴 목록 전체의 타이밍 점수를 계산해 gems_timing.json 으로 쓸 dict 를 만든다.
+    candles_out(dict)을 주면 gems_candles.json 으로 쓸 차트 데이터를 채운다(old_candles 는 직전 gems_candles.json)."""
     today = today or engine._today_kst()
     old = old or {}
+    old_c = (old_candles or {}).get("stocks") or {}
     session = {}
     for mk in ("kr", "us"):                      # 확정 세션보다 뒤(장중 미확정) 봉은 엔진이 버린다
         d, intraday = engine.confirmed_session(mk)
@@ -151,21 +167,25 @@ def run(gems, old, today=None):
     _fundamentals(stocks, inp, prev, today)
     flow_status = _foreign_flow(stocks["kr"], inp)
 
-    out, status, counts, versions = {}, {}, {}, set()
+    out, status, counts, versions, chart = {}, {}, {}, set(), {}
     for mk in ("kr", "us"):
-        rows = []
+        rows, new_c = [], {}
         if stocks[mk]:                           # 빈 목록을 build_market 에 넘기면 시총 랭킹을 받으러 간다
             mkt = engine.index_trend(INDEX[mk], mk)
-            rows = engine.build_market(mk, len(stocks[mk]), fx, inp, stocks=stocks[mk], mkt=mkt)
+            rows = engine.build_market(mk, len(stocks[mk]), fx, inp, stocks=stocks[mk], candles=new_c, mkt=mkt)
         versions.update(r.get("score_version") for r in rows if r.get("score_version"))
         new = {r["ticker"]: compact(r) for r in rows}
         out[mk], status[mk] = pick_market(new, old.get(mk), {s["ticker"] for s in stocks[mk]}, mk)
         counts[mk] = {"listed": len(stocks[mk]), "scored": len(new)}
+        chart.update(pick_candles({t: slim(v) for t, v in new_c.items()}, old_c, out[mk], status[mk]))
 
     td = {mk: (lambda d: d.isoformat() if d else None)(_trade_date(out[mk], mk)) for mk in ("kr", "us")}
+    as_of = datetime.datetime.now(engine.KST).strftime("%Y-%m-%d %H:%M")
+    if candles_out is not None:
+        candles_out.update({"version": VERSION, "as_of": as_of, "trade_date": td, "stocks": chart})
     return {
         "version": VERSION,
-        "as_of": datetime.datetime.now(engine.KST).strftime("%Y-%m-%d %H:%M"),
+        "as_of": as_of,
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "score_version": (sorted(versions)[-1] if versions else old.get("score_version")),
         "gems_generated_at": (gems or {}).get("generated_at"),
@@ -187,12 +207,14 @@ def main(argv=None):
     if not gems:
         print(f"::warning::{GEMS} 없음 — 타이밍 점수를 계산하지 않음")
         return 0
-    data = run(gems, engine._load_json(OUT) or {})
-    with open(OUT, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    chart = {}
+    data = run(gems, engine._load_json(OUT) or {}, old_candles=engine._load_json(CANDLES_OUT) or {}, candles_out=chart)
+    for path, obj in ((OUT, data), (CANDLES_OUT, chart)):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
     c = data["counts"]
     print(f"저장: {OUT} (한국 {len(data['kr'])}/{c['kr']['listed']} · 미국 {len(data['us'])}/{c['us']['listed']}"
-          f" · 상태 {data['status']} · 거래일 {data['trade_date']})")
+          f" · 상태 {data['status']} · 거래일 {data['trade_date']}) · {CANDLES_OUT} (차트 {len(chart['stocks'])}종목)")
     return 0
 
 

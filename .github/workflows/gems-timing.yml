@@ -1,6 +1,6 @@
 name: Gems timing (발굴 타이밍 점수)
 
-# 발굴 목록(gems.json) 종목의 매수 타이밍 점수를 점수 탭과 같은 엔진으로 계산해 gems_timing.json 을 커밋한다.
+# 발굴 목록(gems.json) 종목의 매수 타이밍 점수를 점수 탭과 같은 엔진으로 계산해 gems_timing.json 을, 그때 받은 일봉을 gems_candles.json(차트)으로 커밋한다.
 # 앱·웹 '발굴' 탭(gems.js)이 카드마다 붙여 보여 준다. 계산 방법은 gems_timing.py 맨 위 설명 참고.
 # 언제: 점수 갱신(Daily v2.2 Scores)과 주간 발굴(Weekly hidden gems)이 끝날 때마다.
 #       점수 갱신 워크플로 안에 넣으면 그만큼 늦게 끝나 푸시 알림(push-alerts)도 늦어지므로, 별도 워크플로로 뒤따라 돈다.
@@ -40,11 +40,11 @@ jobs:
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}   # 점수 탭과 같은 영업이익 출처(없으면 Yahoo·이월)
         run: python gems_timing.py
-      - name: gems_timing.json 커밋
+      - name: gems_timing.json · gems_candles.json 커밋
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add gems_timing.json
+          git add gems_timing.json gems_candles.json
           if git diff --staged --quiet; then
             echo "변경 없음"
           else

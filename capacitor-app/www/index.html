@@ -735,6 +735,7 @@ function CandleChart({ ohlc }) {
       /*#__PURE__*/React.createElement("span", { style: { color: "#9b8cff" } }, "60일선"),
       /*#__PURE__*/React.createElement("span", null, "최근 " + ohlc.length + "일 · 빨강↑/파랑↓")));
 }
+window.MSChart = { CandleChart };   // 발굴 탭(gems.js)도 카드를 펼치면 같은 차트를 쓴다
 
 function App() {
   const [data, setData] = useState(null);

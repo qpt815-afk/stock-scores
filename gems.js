@@ -9,6 +9,8 @@
    매수 타이밍 점수(2026-12-16): gems_timing.json — 점수 탭과 같은 엔진으로 발굴 종목을 계산한다. 점수 갱신(하루 약 4회)과
    주간 발굴이 끝날 때마다 돈다(gems_timing.py, .github/workflows/gems-timing.yml). 카드마다 붙여 보여 줄 뿐 목록의 순서는 바꾸지 않고,
    파일이 없거나 받지 못해도 목록은 그대로 보여 준다.
+   차트(2026-12-16): 카드를 펼치면 점수 탭과 같은 차트(index.html 의 CandleChart → window.MSChart)를 gems_candles.json
+   (같은 워크플로가 점수를 매기며 받은 일봉)으로 그린다. 앱 밖의 다른 사이트로 내보내는 링크는 두지 않는다.
    index.html 은 window.MSGems.Tab(탭 내용)과 window.MSGems.Icon(탭 아이콘)만 쓴다.
    ============================================================ */
 (function () {
@@ -26,8 +28,9 @@
   var NATIVE = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform());
   var GEMS_URL = gemsUrl(location, NATIVE);
   var TIMING_URL = GEMS_URL.replace(/gems\.json$/, "gems_timing.json");
+  var CANDLES_URL = GEMS_URL.replace(/gems\.json$/, "gems_candles.json");
   var TTL = 10 * 60 * 1000;          // 탭을 오갈 때는 10분 동안 다시 받지 않는다(새로고침 버튼은 바로 받음)
-  var store = { data: null, timing: null, at: 0, nonce: 0, track: "A", sort: "name" };
+  var store = { data: null, timing: null, candles: null, candlesP: null, at: 0, nonce: 0, track: "A", sort: "name" };
 
   function getJson(url) {
     return fetch(url + "?t=" + Date.now()).then(function (r) {
@@ -41,9 +44,20 @@
     var timing = getJson(TIMING_URL).catch(function () { return null; });   // 타이밍 점수는 없어도 목록은 보여 준다
     return Promise.all([getJson(GEMS_URL), timing]).then(function (r) {
       var d = r[0];
-      if (d) { store.data = d; store.timing = r[1]; store.at = Date.now(); }
+      if (d) { store.data = d; store.timing = r[1]; store.at = Date.now(); store.candles = null; store.candlesP = null; }
       return d;
     });
+  }
+  function fetchCandles() {          // 차트(일봉)는 카드를 처음 펼칠 때 한 번 받는다. 실패하면 다음에 펼칠 때 다시 받는다
+    if (!store.candlesP) {
+      var gen = store.at;              // 받는 사이 새로고침으로 목록이 바뀌면, 늦게 온 이전 차트는 버린다
+      store.candlesP = getJson(CANDLES_URL).then(function (d) {
+        var cs = (d && d.stocks) || {};
+        if (store.at === gen) store.candles = cs;
+        return cs;
+      }, function () { if (store.at === gen) store.candlesP = null; return {}; });
+    }
+    return store.candlesP;
   }
 
   /* ── 표기 ─────────────────────────────────────────────── */
@@ -69,11 +83,6 @@
     var k = new Date(t + 9 * 3600 * 1000);
     var p = function (n) { return (n < 10 ? "0" : "") + n; };
     return (k.getUTCMonth() + 1) + "/" + k.getUTCDate() + " " + p(k.getUTCHours()) + ":" + p(k.getUTCMinutes());
-  }
-  function link(c) {
-    return c.market === "kr"
-      ? { href: "https://finance.naver.com/item/main.naver?code=" + encodeURIComponent(c.code || ""), label: "네이버 증권에서 더 보기" }
-      : { href: "https://finance.yahoo.com/quote/" + encodeURIComponent(c.ticker || ""), label: "Yahoo Finance에서 더 보기" };
   }
 
   function md(iso) {                 // "2026-12-16" → "12/16"
@@ -158,7 +167,6 @@
     ".gm-tmr{margin-top:2px;font-size:12.5px;color:var(--muted)}" +
     ".gm-tmm{margin-top:2px;font-size:11.5px;color:var(--faint)}" +
     ".gm-meta{margin-top:10px;font-size:11.5px;line-height:1.6;color:var(--faint)}" +
-    ".gm-link{display:inline-block;margin-top:10px;font-size:12.5px;font-weight:600;color:var(--gold);text-decoration:none}" +
     ".gm-empty{margin:28px 20px;font-size:13px;line-height:1.65;color:var(--muted);text-align:center}";
   function ensureCss() {
     if (document.getElementById("gems-css")) return;
@@ -193,7 +201,9 @@
     if (c.cyclical) tags.push(["warn", "경기순환 업종"]);
     if (c.uncovered) tags.push(["", "증권사 분석 적음"]);
     var tm = p.tm, tt = timingTag(tm), col = tt ? (GATE_COLOR[tt.gate] || GATE_COLOR.below) : null;
-    var lk = link(c);
+    // 점수 탭의 차트(index.html). gems.js 가 먼저 실렸으므로 그릴 때 찾는다. 배포 직후 캐시된 옛 index.html(내보내기 줄 없음)이면
+    // 그 파일의 전역 함수 CandleChart 를 쓴다 — 둘 다 없으면 차트 없이 나머지만 보여 준다.
+    var Chart = (window.MSChart && window.MSChart.CandleChart) || (typeof window.CandleChart === "function" ? window.CandleChart : null);
     var mark = function (ok) { return ok === true ? ["y", "✓"] : ok === false ? ["n", "✕"] : ["q", "?"]; };
     return h("div", { className: "gm-row", onClick: p.toggle },
       h("div", { className: "gm-top" },
@@ -205,6 +215,8 @@
       h("div", { className: "gm-tags" }, tags.map(function (t) { return h("span", { key: t[1], className: "gm-tag " + t[0] }, t[1]); }),
         tt ? h("span", { className: "gm-tag", style: { color: col, borderColor: col + "59", background: col + "14" } }, tt.text) : null),
       open && h("div", { className: "gm-det", onClick: function (e) { e.stopPropagation(); } },
+        Chart ? (p.chartWait ? h("div", { className: "muted", style: { padding: "12px 2px", fontSize: "12px" } }, "차트 불러오는 중…")
+          : h(Chart, { ohlc: p.ohlc })) : null,
         (c.reasons || []).length ? h("div", { className: "gm-h" }, "고른 이유") : null,
         (c.reasons || []).length ? h("ul", null, c.reasons.map(function (s, i) { return h("li", { key: i }, s); })) : null,
         (c.risks || []).length ? h("div", { className: "gm-h" }, "주의할 점") : null,
@@ -223,8 +235,7 @@
         }),
         h("div", { className: "gm-meta" },
           "현재가 " + price(c.price, cur) + " · 시총 " + money(c.mcap, cur),
-          h("br"), "재무 " + (c.fin_period || "-") + " · 최근 실적 " + (c.recent_period || "-") + " · 주가 " + (c.price_date || "-") + " 기준"),
-        h("a", { className: "gm-link", href: lk.href, target: "_blank", rel: "noopener" }, lk.label + " ↗")));
+          h("br"), "재무 " + (c.fin_period || "-") + " · 최근 실적 " + (c.recent_period || "-") + " · 주가 " + (c.price_date || "-") + " 기준")));
   }
 
   /* ── 탭 내용 ──────────────────────────────────────────── */
@@ -238,6 +249,12 @@
     var s3 = useState(store.sort), sort = s3[0], setSort = s3[1];
     var s4 = useState(null), open = s4[0], setOpen = s4[1];
     var s5 = useState(false), more = s5[0], setMore = s5[1];
+    var s6 = useState(store.candles), cand = s6[0], setCand = s6[1];
+    function toggleRow(id) {
+      var opening = open !== id;
+      setOpen(opening ? id : null);
+      if (opening && !store.candles) fetchCandles().then(function (cs) { setCand(cs); });
+    }
 
     function go(force) {
       setRes({ st: "loading" });
@@ -293,7 +310,7 @@
         : h("div", { className: "gm-list" }, lst.map(function (c) {
             var id = c.ticker + "-" + c.track;
             return h(Row, { key: id, c: c, tm: tmap[c.ticker], tdate: tdate, open: open === id,
-              toggle: function () { setOpen(open === id ? null : id); } });
+              ohlc: cand ? cand[c.ticker] : null, chartWait: !cand, toggle: function () { toggleRow(id); } });
           })),
       h("div", { className: "foot" }, notes.map(function (n, i) { return h("div", { key: i }, n); }),
         h("div", null, "갱신 " + kst(gen) + " · 매주 일요일 아침 자동 갱신 · 실험 기능"),

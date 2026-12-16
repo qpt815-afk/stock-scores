@@ -117,6 +117,24 @@ def test_pick_market_without_previous_keeps_partial_rows():
     assert gt.pick_market({}, {}, set(), "kr") == ({}, "empty")
 
 
+# ── 차트(일봉): 점수와 같은 쪽을 쓴다 ─────────────────────────────────────────
+def test_pick_candles_follows_the_scores_side():
+    new = {"000001.KQ": [[1, 2, 0, 1]], "000002.KQ": [[3, 4, 2, 3]]}
+    old = {"000001.KQ": [[9, 9, 9, 9]], "000003.KQ": [[5, 5, 5, 5]]}
+    assert gt.pick_candles(new, old, {"000001.KQ": {}, "000002.KQ": {}}, "ok") == new
+    assert gt.pick_candles(new, old, {"000001.KQ": {}, "000002.KQ": {}}, "partial") == new
+    # 직전 점수를 유지한 시장은 차트도 직전 것(새 차트와 점수가 어긋나지 않게), 목록에 남은 종목만
+    assert gt.pick_candles(new, old, {"000001.KQ": {}, "000003.KQ": {}}, "carry") == \
+        {"000001.KQ": [[9, 9, 9, 9]], "000003.KQ": [[5, 5, 5, 5]]}
+    assert gt.pick_candles(new, old, {}, "empty") == {}
+
+
+def test_slim_drops_only_the_trailing_zero():
+    bars = gt.slim([[15250.0, 15400.0, 15100.5, 15300.0], [82.27, 83.0, 81.5, 82.27]])
+    assert bars == [[15250, 15400, 15100.5, 15300], [82.27, 83, 81.5, 82.27]]
+    assert json.dumps(bars) == "[[15250, 15400, 15100.5, 15300], [82.27, 83, 81.5, 82.27]]"
+
+
 # ── 전체 실행: 점수 탭과 같은 엔진·같은 입력 ───────────────────────────────────
 def _hist(closes, last_day=D15, vol=1_000_000):
     ma = lambda n: sum(closes[-n:]) / n
@@ -185,25 +203,50 @@ def test_run_carries_previous_fundamentals_when_collection_fails(offline, monkey
     assert b["total"] is None and b["gate"] == "pending"
 
 
+def test_run_collects_the_same_chart_as_score_tab(offline):
+    co = {}
+    out = gt.run(_gems(), {}, today=datetime.date(2026, 12, 16), candles_out=co)
+    assert set(co["stocks"]) == {"265520.KQ", "036930.KQ", "AAON", "BELFB"}
+    for t in co["stocks"]:                                            # 점수 탭 candles.json 과 같은 일봉([시가,고가,저가,종가])
+        assert co["stocks"][t] == gt.slim(offline[t]["ohlc"]), t
+    assert co["version"] == gt.VERSION and co["as_of"] == out["as_of"] and co["trade_date"] == out["trade_date"]
+
+
+def test_run_keeps_previous_chart_when_scores_are_carried(offline, monkeypatch):
+    hist = dict(offline)
+    monkeypatch.setattr(engine, "fetch_history", lambda sym, market, candle_days=120: hist.get(sym) if market == "kr" else None)
+    old = {"us": {"AAON": _row(50, D12), "BELFB": _row(40, D12)}}
+    old_c = {"stocks": {"AAON": [[1, 2, 0, 1]], "BELFB": [[2, 3, 1, 2]], "OLD": [[7, 7, 7, 7]]}}
+    co = {}
+    out = gt.run(_gems(), old, today=datetime.date(2026, 12, 16), old_candles=old_c, candles_out=co)
+    assert out["status"] == {"kr": "ok", "us": "carry"}
+    assert co["stocks"]["AAON"] == [[1, 2, 0, 1]] and co["stocks"]["BELFB"] == [[2, 3, 1, 2]]
+    assert "OLD" not in co["stocks"] and co["stocks"]["036930.KQ"] == gt.slim(offline["036930.KQ"]["ohlc"])
+
+
 def test_main_writes_file_and_does_nothing_without_gems(offline, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert gt.main([]) == 0 and not (tmp_path / "gems_timing.json").exists()
+    assert not (tmp_path / "gems_candles.json").exists()
     (tmp_path / "gems.json").write_text(json.dumps(_gems(), ensure_ascii=False), encoding="utf-8")
     assert gt.main([]) == 0
     data = json.loads((tmp_path / "gems_timing.json").read_text(encoding="utf-8"))
     assert data["version"] == gt.VERSION and set(data["kr"]) == {"265520.KQ", "036930.KQ"}
+    chart = json.loads((tmp_path / "gems_candles.json").read_text(encoding="utf-8"))
+    assert set(chart["stocks"]) == {"265520.KQ", "036930.KQ", "AAON", "BELFB"} and chart["as_of"] == data["as_of"]
     assert not (tmp_path / "scores.json").exists()                     # 점수 탭 파일은 건드리지 않는다
+    assert not (tmp_path / "candles.json").exists()
 
 
 # ── 워크플로 ───────────────────────────────────────────────────────────────
-def test_timing_workflow_follows_score_updates_and_commits_only_its_file():
+def test_timing_workflow_follows_score_updates_and_commits_only_its_files():
     wf = (ROOT / ".github" / "workflows" / "gems-timing.yml").read_text(encoding="utf-8")
     names = {}
     for f in ("daily-scores.yml", "gems-weekly.yml"):
         names[f] = re.search(r"^name: (.+)$", (ROOT / ".github" / "workflows" / f).read_text(encoding="utf-8"), re.M).group(1)
     # workflow_run 은 워크플로 '이름'으로 묶인다 — 두 워크플로 이름이 바뀌면 여기도 함께 바꿔야 한다
     assert f'workflows: ["{names["daily-scores.yml"]}", "{names["gems-weekly.yml"]}"]' in wf
-    assert re.findall(r"^\s*git add (.+)$", wf, re.M) == ["gems_timing.json"]
+    assert re.findall(r"^\s*git add (.+)$", wf, re.M) == ["gems_timing.json gems_candles.json"]
     assert "python gems_timing.py" in wf and "python engine.py" not in wf
     assert "python -m pytest tests -q" in wf
     assert "vars.GEMS_PAUSED != 'true'" in wf

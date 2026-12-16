@@ -36,9 +36,9 @@
 ## 발굴 카드의 매수 타이밍 점수 (`.github/workflows/gems-timing.yml` → `gems_timing.py`, 2026-12-16)
 
 - 언제: 점수 갱신(위 워크플로)과 주간 발굴(`gems-weekly.yml`)이 끝날 때마다. 점수 갱신 워크플로 안에 넣으면 그만큼 늦게 끝나 푸시 알림도 늦어지므로 따로 뒤따라 돈다.
-- 무엇: `gems.json` 의 발굴 종목(한국 약 100 · 미국 약 50)을 `engine.py` 와 같은 계산(같은 출처·같은 게이트)으로 점수 매겨 `gems_timing.json` 만 커밋한다. `scores.json`·`candles.json` 은 건드리지 않는다. 로컬 실행 약 4분.
-- 앱·웹 '발굴' 탭(`gems.js`)이 카드마다 "타이밍 NN점 · 게이트"로 붙여 보여 준다. 목록 순서에는 쓰지 않고, 파일을 못 받으면 표시 없이 목록만 보인다.
-- 버티기: 한 시장에서 절반 미만만 계산되면 직전 값을 유지(`status: carry`)하고, 거래일이 직전보다 이르면 역시 직전 값을 쓴다. 엔진 문구는 금칙어를 바꾼 뒤(급락 → 큰 폭 하락) `screener/copy_guard.py` 로 다시 검사해 걸리면 비운다.
+- 무엇: `gems.json` 의 발굴 종목(한국 약 100 · 미국 약 50)을 `engine.py` 와 같은 계산(같은 출처·같은 게이트)으로 점수 매겨 `gems_timing.json` 을, 그때 받은 일봉(점수 탭 `candles.json` 과 같은 형식)을 차트용 `gems_candles.json` 으로 커밋한다. `scores.json`·`candles.json` 은 건드리지 않는다. 로컬 실행 약 4분.
+- 앱·웹 '발굴' 탭(`gems.js`)이 카드마다 "타이밍 NN점 · 게이트"로 붙여 보여 주고, 카드를 펼치면 점수 탭과 같은 차트(index.html 의 `CandleChart` 를 `window.MSChart` 로 공유)를 그린다. 목록 순서에는 쓰지 않고, 파일을 못 받으면 표시 없이 목록만 보인다.
+- 버티기: 한 시장에서 절반 미만만 계산되면 직전 값을 유지(`status: carry`)하고, 거래일이 직전보다 이르면 역시 직전 값을 쓴다. 차트도 같은 쪽(직전 값이면 직전 차트)을 쓴다. 엔진 문구는 금칙어를 바꾼 뒤(급락 → 큰 폭 하락) `screener/copy_guard.py` 로 다시 검사해 걸리면 비운다.
 - 멈추기: 발굴과 같은 저장소 변수 `GEMS_PAUSED=true`.
 
 ## 데이터 소스와 우선순위
@@ -85,7 +85,7 @@ python engine.py
 - 엔진·데이터 변경: `main`에 반영되면 다음 실행부터 적용. 앱 재배포 불필요.
 - 웹 화면(`index.html`): `main` 반영 시 GitHub Pages로 바로 적용.
 - 앱 화면(`capacitor-app/www/index.html`): 앱 번들이라 다음 iOS·Android 릴리스에 포함돼야 적용. `gems.js`·`sw.js` 도 같다(웹은 바로, 앱은 `capacitor-app/www/` 사본이 다음 릴리스에).
-- 서비스워커(`sw.js`)는 점수·캔들·발굴·타이밍 JSON 을 캐시에 넣지 않는다(매번 `?t=` 를 붙여 받아 주소마다 따로 쌓이기만 했다, v22-shell-v10 부터).
+- 서비스워커(`sw.js`)는 점수·캔들·발굴·타이밍·발굴 차트 JSON 을 캐시에 넣지 않는다(매번 `?t=` 를 붙여 받아 주소마다 따로 쌓이기만 했다, v22-shell-v10 부터).
 
 ## 스레드 홍보 글 (`.github/workflows/threads-post.yml` → `tools/threads_post.py`)
 
