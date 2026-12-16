@@ -77,6 +77,8 @@ MARKETS = ("kr", "us")
 # (예전 "brief" 는 기본 중요도라 팝업 없이 상태바에만 들어갔다). 옛 앱은 이 채널이 없어 매니페스트 기본(score)으로 뜬다.
 SCORE_CHANNEL = "score"
 BRIEF_CHANNEL = "brief_alert"
+# 브리핑 팝업 값 — push_alerts.BRIEF_POPUP 과 같아야 한다(채널 없는 안드로이드 7 에서도 팝업). 값과 JSON 타입까지 본다.
+BRIEF_POPUP = {"notification_priority": "PRIORITY_HIGH", "default_sound": True, "default_vibrate_timings": True}
 
 
 def setup_stdout() -> None:
@@ -798,6 +800,9 @@ def _check_message(i: int, m, notes, lint_mod, lint_err, mask) -> list:
                 why.append(f"topic={topic!r}")
             if channel != BRIEF_CHANNEL:
                 why.append(f"channel_id={channel!r}")
+            off = [k for k, v in BRIEF_POPUP.items() if an.get(k) != v or type(an.get(k)) is not type(v)]
+            if off:
+                why.append("팝업 값 " + ", ".join(f"{k}={an.get(k)!r}" for k in off))
             if why:
                 f.append(f"E_TOPIC: 메시지 {i} brief — {'; '.join(why)}")
             if "ticker" in d:

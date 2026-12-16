@@ -55,7 +55,8 @@ def brief_msg(body="시험 브리핑 본문", data=None):
     return {"topic": "brief_kr",
             "notification": {"title": "시험 브리핑", "body": body},
             "data": {"kind": "brief"} if data is None else data,
-            "android": {"priority": "high", "notification": {"channel_id": "brief_alert"}}}
+            "android": {"priority": "high", "notification": {"channel_id": "brief_alert", "notification_priority": "PRIORITY_HIGH",
+                                                             "default_sound": True, "default_vibrate_timings": True}}}
 
 
 def score_msg(ticker="AAPL", market="us", delta="5"):
@@ -190,6 +191,17 @@ class Replay(unittest.TestCase):
     def test_detects_brief_ticker(self):
         r = self.replay_fake('    messages = [brief_msg(data={"kind": "brief", "ticker": "AAPL"})]')
         self.assertIn("E_BRIEF_TICKER", codes(r))
+
+    def test_detects_brief_not_popup(self):
+        # 브리핑은 팝업 채널(brief_alert)과 팝업 값이어야 한다 — 예전 'brief' 채널(기본 중요도)이나 값 누락은 실패.
+        r = self.replay_fake('    messages = [brief_msg()]')
+        self.assertNotIn("E_TOPIC", codes(r))
+        r = self.replay_fake('    m = brief_msg(); m["android"]["notification"]["channel_id"] = "brief"; messages = [m]')
+        self.assertIn("E_TOPIC", codes(r))
+        r = self.replay_fake('    m = brief_msg(); del m["android"]["notification"]["default_sound"]; messages = [m]')
+        self.assertIn("E_TOPIC", codes(r))
+        r = self.replay_fake('    m = brief_msg(); m["android"]["notification"]["default_vibrate_timings"] = 1; messages = [m]')
+        self.assertIn("E_TOPIC", codes(r))
 
     def test_detects_non_str_data(self):
         r = self.replay_fake("    messages = [score_msg(delta=15)]")

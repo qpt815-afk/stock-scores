@@ -14,8 +14,10 @@
    2026-12-16 아침 브리핑을 팝업으로:
    - 예전 채널 'brief' 는 '기본' 중요도라 팝업 없이 상태바에만 들어가 08:30 브리핑을 놓치기 쉬웠다. 안드로이드는 앱이 이미 만든
      채널의 중요도를 올릴 수 없어서 새 채널 'brief_alert'(높음·진동)를 '아침 브리핑' 이름으로 만들고 예전 'brief' 는 지운다.
-     휴대폰 설정에서 예전 '아침 브리핑'을 꺼 두었던 사람은 브리핑을 원치 않은 것 — 앱 안 브리핑 스위치도 끈다.
-     서버(tools/push_alerts.py BRIEF_CHANNEL)는 이미 'brief_alert' 로 보낸다(옛 앱은 기본 채널 'score' 로 대신 뜬다).
+     휴대폰 설정에서 예전 '아침 브리핑'을 꺼 두었던 사람은 브리핑을 원치 않은 것 — 앱 안 브리핑 스위치를 끄고 브리핑 토픽도 해지.
+     '조용히'(중요도 1~2)로 낮춰 두었던 사람은 새 채널도 그 중요도로 만든다(팝업으로 올리지 않는다).
+     브리핑을 끈 기기는 전체 구독 때 브리핑 토픽을 해지해 둔다(알림이 꺼져 있던 사이·동시에 돈 구독으로 남은 구독 정리).
+     서버(tools/push_alerts.py BRIEF_CHANNEL)는 이미 'brief_alert' 로 보낸다(옛 앱은 매니페스트 기본 채널 'score' 로 대신 뜬다).
    ============================================================ */
 (function () {
   "use strict";
@@ -26,7 +28,9 @@
   var MAX_WATCH = 30;
   var REG_TIMEOUT_MS = 30000;
   // 안드로이드 알림 채널 id — 서버(tools/push_alerts.py)와 같아야 한다.
+  // OLD_BRIEF_CHANNEL('brief')은 다시 만들지 말 것 — 지운 채널 id 를 다시 만들면 안드로이드가 예전 설정(기본 중요도)을 되살린다.
   var SCORE_CHANNEL = "score", BRIEF_CHANNEL = "brief_alert", OLD_BRIEF_CHANNEL = "brief";
+  var BRIEF_TOPICS = ["brief_kr", "brief_us"];
 
   function get(k, d) { try { var v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
   function set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
@@ -105,7 +109,7 @@
     code: function () { return pushCode(); },
     topics: function () {
       var t = watch.list().map(topicOf);
-      if (push.briefOn()) t.push("brief_kr", "brief_us");
+      if (push.briefOn()) t.push.apply(t, BRIEF_TOPICS);
       t.push("t_" + pushCode());
       return t;
     },
@@ -155,26 +159,41 @@
     // 알림 채널(안드로이드 8+). 이미 있으면 이름·설명만 갱신되고, 사용자가 바꾼 중요도·차단은 그대로 둔다.
     ensureChannels: async function () {
       var P = window.MSNative.Push;
+      // 예전 '아침 브리핑'('brief')의 사용자 설정을 새 채널을 만들기 전에 읽는다. '조용히'(1~2)로 낮춰 두었으면 새 채널도 그대로.
+      var legacy = await push._legacyBriefChannel();
+      var li = legacy ? Number(legacy.importance) : NaN;
+      var briefImportance = li >= 1 && li <= 2 ? li : 4;
       try {
         await P.createChannel({ id: SCORE_CHANNEL, name: "관심종목 점수 변동", description: "관심종목 점수가 크게 바뀌거나 기준충족에 들어오고 나간 변화가 이틀 이어질 때 (하루 1~2회)", importance: 4, visibility: 1, vibration: true });
-        await P.createChannel({ id: BRIEF_CHANNEL, name: "아침 브리핑", description: "장 시작 전 한·미 시장 점수 요약 (평일 08:30)", importance: 4, visibility: 1, vibration: true });
+        await P.createChannel({ id: BRIEF_CHANNEL, name: "아침 브리핑", description: "장 시작 전 한·미 시장 점수 요약 (평일 08:30)", importance: briefImportance, visibility: 1, vibration: true });
       } catch (e) {}   // iOS·안드로이드 7 이하는 채널이 없다
-      await push._dropOldBriefChannel();
+      if (legacy) await push._retireLegacyBrief(legacy);
     },
-    // 예전 '아침 브리핑' 채널('brief', 기본 중요도 — 팝업 없음)을 지운다. 휴대폰 설정에서 그 채널을 꺼 두었으면(중요도 0)
-    // 브리핑을 원치 않은 것이므로 앱 안 브리핑 스위치도 끈다 — 새 팝업 채널로 갑자기 뜨지 않게.
-    _dropOldBriefChannel: async function () {
+    _legacyBriefChannel: async function () {
       var P = window.MSNative.Push;
       try {
-        if (!P.listChannels || !P.deleteChannel) return;
+        if (push._legacyDone || !P.listChannels || !P.deleteChannel) return null;
         var r = await P.listChannels();
-        var old = ((r && r.channels) || []).filter(function (c) { return c && c.id === OLD_BRIEF_CHANNEL; })[0];
-        if (!old) return;
-        var blocked = Number(old.importance) === 0;
-        if (blocked && push.briefOn()) await push.setBrief(false);
-        await P.deleteChannel({ id: OLD_BRIEF_CHANNEL });
-        ev("push_brief_ch", { off: blocked ? 1 : 0 });
-      } catch (e) {}   // iOS·안드로이드 7 이하 — 채널 API 없음
+        return ((r && r.channels) || []).filter(function (c) { return c && c.id === OLD_BRIEF_CHANNEL; })[0] || null;
+      } catch (e) { return null; }   // iOS·안드로이드 7 이하 — 채널 API 없음
+    },
+    // 예전 '아침 브리핑' 채널('brief', 기본 중요도 — 팝업 없음)을 지운다. 휴대폰 설정에서 그 채널을 꺼 두었으면(중요도 0)
+    // 브리핑을 원치 않은 것이므로 앱 안 브리핑 스위치를 끄고 브리핑 토픽도 해지한다 — 새 팝업 채널로 갑자기 뜨지 않게.
+    // 해지는 스위치·알림 켜짐과 무관하게 한다(권한이 꺼져 알림이 내려갔던 사이 구독이 남아 있을 수 있다). 한 실행에 한 번만.
+    _retireLegacyBrief: async function (legacy) {
+      if (push._legacyBusy || push._legacyDone) return;
+      push._legacyBusy = true;
+      try {
+        var imp = Number(legacy.importance), switched = false;
+        if (imp === 0) {
+          if (push.briefOn()) { var s = push.state(); s.brief = false; set(LS.push, s); emit(); switched = true; }
+          await push.unsub(BRIEF_TOPICS);
+        }
+        await window.MSNative.Push.deleteChannel({ id: OLD_BRIEF_CHANNEL });
+        push._legacyDone = true;
+        ev("push_brief_ch", { imp: imp, sw: switched ? 1 : 0 });
+      } catch (e) {}
+      finally { push._legacyBusy = false; }
     },
     // 안드로이드: 휴대폰 설정에서 채널을 꺼 두면 importance 0 — 알림이 와도 안 뜬다. 앱 안에서 알려 준다.
     checkChannels: async function () {
@@ -226,7 +245,7 @@
     },
     setBrief: async function (v) {
       var s = push.state(); s.brief = !!v; set(LS.push, s); emit();
-      if (s.on) { v ? push.sub(["brief_kr", "brief_us"]) : push.unsub(["brief_kr", "brief_us"]); push.checkChannels(); }
+      if (s.on) { v ? push.sub(BRIEF_TOPICS) : push.unsub(BRIEF_TOPICS); push.checkChannels(); }
     },
     _subAll: async function (topics) {
       var F = window.MSNative.FCM, ok = 0, fail = 0, err = null;
@@ -239,6 +258,9 @@
     sync: async function () {
       if (!push.available() || !push.isOn()) return;
       var r = await push._subAll(push.topics());
+      // 브리핑을 끈 기기는 브리핑 토픽 구독이 남지 않게 해지한다(멱등). 위 구독 목록은 시작할 때 계산되므로, 도중에 브리핑이
+      // 꺼졌거나(예전 채널 정리) 알림이 꺼져 있던 사이 구독이 남았어도 여기서 정리된다.
+      if (!push.briefOn()) await push.unsub(BRIEF_TOPICS);
       diag.put({ syncAt: Date.now(), syncFail: r.fail, syncErr: r.err });
       if (r.fail) ev("push_suberr", { n: r.fail, e: r.err });
     },

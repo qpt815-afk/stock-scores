@@ -38,6 +38,10 @@ v3.5 (2026-11-18) — "알림이 안 온다" 수정
     새 채널 BRIEF_CHANNEL('brief_alert', 높음·진동)로 보낸다. 그 채널이 없는 옛 앱(≤3.5.1)에서는 FCM 이 매니페스트 기본 채널
     'score'(높음·진동, patch-android.js)로 대신 띄우므로 앱 업데이트 없이 다음 브리핑부터 팝업으로 뜬다. 다음 앱 버전이
     'brief_alert' 를 '아침 브리핑' 이름으로 만들고 예전 'brief' 를 지운다(engage.js). 안드로이드 7(채널 없음)을 위해 우선순위도 높음.
+    옛 앱에서 생기는 일(앱 업데이트 전까지): 브리핑이 휴대폰 설정의 '관심종목 점수 변동' 항목으로 뜬다 — 휴대폰 설정에서
+    '아침 브리핑'을 꺼 두었던 사람도 팝업으로 받고, '관심종목 점수 변동'을 꺼 둔 사람은 브리핑도 못 받는다. 브리핑만 끄려면
+    앱 안 '아침 브리핑' 스위치(휴대폰 설정에서 그 항목을 끄면 점수 알림까지 꺼진다). 업데이트 뒤 engage.js 가 예전 설정을 옮긴다.
+    --test CODE --test-kind brief 로 기기 1대에 브리핑과 같은 채널의 알림을 미리 보낼 수 있다.
 
 사용
   python tools/push_alerts.py --auto                       # 워크플로(점수 갱신 직후 · 예비 cron)
@@ -45,6 +49,7 @@ v3.5 (2026-11-18) — "알림이 안 온다" 수정
   python tools/push_alerts.py --market both --dry-run      # 보내지 않고 출력만 (시각 판단 없이 지정한 것)
   python tools/push_alerts.py --market kr --brief          # 수동: 시각 무시하고 지정한 것만
   python tools/push_alerts.py --test k3f9x2qa              # 기기 1대에 테스트 알림 (앱 '테스트 코드')
+  python tools/push_alerts.py --test k3f9x2qa --test-kind brief   # 아침 브리핑과 같은 채널로 — 팝업으로 뜨는지 미리 확인
   (--now 2026-11-18T08:30 : 시각 판단 시험용, KST)
 환경변수
   FCM_SERVICE_ACCOUNT : Firebase 서비스 계정 JSON 전체(문자열). 없으면 자동으로 dry-run.
@@ -70,7 +75,9 @@ KST = dt.timezone(dt.timedelta(hours=9))
 QUIET_FROM, QUIET_TO = 22, 8   # 조용한 시간(KST): 22:00 ~ 07:59 에는 보내지 않고 미룬다
 BRIEF_AT = (8, 30)             # 아침 브리핑 목표 시각(KST) — 앱 화면 문구 '평일 08:30'
 BRIEF_CHANNEL = "brief_alert"  # 아침 브리핑 안드로이드 채널(높음·진동 → 팝업). engage.js 의 BRIEF_CHANNEL 과 같아야 한다.
-                               #   이 채널이 없는 옛 앱은 매니페스트 기본 채널 'score' 로 대신 띄운다(그래서 'score' 를 기본으로 둔다).
+                               #   이 채널이 없는 옛 앱(≤3.5.1)은 설치된 APK 매니페스트의 기본 채널 'score' 로 대신 띄운다.
+# 채널이 없는 안드로이드 7 에서 팝업이 뜨게 하는 값(8 이상은 채널 설정이 정한다 — BRIEF_CHANNEL 또는 옛 앱의 'score').
+BRIEF_POPUP = {"notification_priority": "PRIORITY_HIGH", "default_sound": True, "default_vibrate_timings": True}
 BRIEF_UNTIL = (15, 30)         # 이 시각(한국장 마감)이 지나면 그날 브리핑은 생략 — '장 시작 전 요약'의 의미가 없다
 WAIT_FROM = (5, 30)            # 이 시각~BRIEF_AT 에 시작한 자동 실행은 BRIEF_AT 까지 기다린다(05:47 점수 갱신 직후 실행)
 TEST_CODE_RE = re.compile(r"[A-Za-z0-9]{6,32}")
@@ -267,16 +274,25 @@ def build_brief_message(scores: dict, now: dt.datetime) -> dict:
         "notification": {"title": f"오늘의 매수 타이밍 점수 브리핑 ({now:%m/%d})", "body": body[:160]},
         "data": {"kind": "brief"},
         "android": {"priority": "high", "ttl": "21600s", "collapse_key": "brief",
-                    # notification_priority·default_sound·default_vibrate_timings 는 채널이 없는 안드로이드 7 에서 팝업이 뜨게 한다
-                    # (8 이상은 채널 설정이 정한다 — BRIEF_CHANNEL 또는 옛 앱의 'score').
                     "notification": {"channel_id": BRIEF_CHANNEL, "icon": "ic_stat_ms", "color": "#d2a64e", "tag": "brief",
-                                     "notification_priority": "PRIORITY_HIGH", "default_sound": True,
-                                     "default_vibrate_timings": True}},
+                                     **BRIEF_POPUP}},
         "apns": {"payload": {"aps": {"sound": "default"}}},
     }
 
 
-def build_test_message(code: str, now: dt.datetime) -> dict:
+def build_test_message(code: str, now: dt.datetime, kind: str = "score") -> dict:
+    if kind == "brief":
+        # 아침 브리핑과 같은 채널·값 — 그 기기에서 브리핑이 팝업으로 뜨는지 다음 브리핑 전에 확인한다(옛 앱은 'score' 로 대신 뜬다).
+        return {
+            "topic": f"t_{code}",
+            "notification": {"title": "🔔 매수 스카우터 브리핑 알림 테스트",
+                             "body": f"이렇게 화면에 뜨면 아침 브리핑도 같은 방식으로 뜹니다 ({now:%m/%d %H:%M} KST 발송)"},
+            "data": {"kind": "test"},
+            "android": {"priority": "high", "ttl": "3600s",
+                        "notification": {"channel_id": BRIEF_CHANNEL, "icon": "ic_stat_ms", "color": "#d2a64e", "tag": "test",
+                                         **BRIEF_POPUP}},
+            "apns": {"payload": {"aps": {"sound": "default"}}},
+        }
     return {
         "topic": f"t_{code}",
         "notification": {"title": "🔔 매수 스카우터 알림 테스트",
@@ -366,6 +382,8 @@ def main():
     ap.add_argument("--auto", action="store_true", help="실행 시각(KST)으로 판단: 조용한 시간엔 미룸, 평일 08:00~15:30 첫 실행에서 아침 브리핑")
     ap.add_argument("--wait-for-brief", action="store_true", help="평일 05:30~08:30 KST 이고 오늘 브리핑 전이면 08:30 까지 대기만(발송 없음)")
     ap.add_argument("--test", metavar="CODE", help="앱 알림 카드의 '테스트 코드' 기기 1대(t_<CODE>)에 테스트 알림 1건")
+    ap.add_argument("--test-kind", choices=["score", "brief"], default="score",
+                    help="--test 의 채널: score(점수 알림과 같음) · brief(아침 브리핑과 같음 — 팝업으로 뜨는지 미리 확인)")
     ap.add_argument("--market", choices=["kr", "us", "both"], default="both")
     ap.add_argument("--brief", action="store_true", help="brief_kr 토픽으로 시장 요약 1건 발송(수동 모드)")
     ap.add_argument("--dry-run", action="store_true")
@@ -392,7 +410,7 @@ def main():
             print(f"테스트 코드 형식이 아닙니다: {code!r} (앱 '내 관심종목' 카드 알림 스위치 아래에 보이는 영문·숫자 코드)")
             sys.exit(2)
         sender = Sender(sa, args.dry_run)
-        ok = sender.send(build_test_message(code, now))
+        ok = sender.send(build_test_message(code, now, args.test_kind))
         if ok and not sender.dry:
             print("완료 — FCM 이 받았습니다. 몇 초 안에 그 기기에 알림이 떠야 정상(안 뜨면 기기 쪽: 앱 알림 권한·채널·절전 설정 확인).")
         sys.exit(0 if ok else 1)
