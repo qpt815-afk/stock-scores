@@ -1,0 +1,43 @@
+{
+  "v": 1,
+  "updated": "2026-12-12",
+  "note": "사용자 문구 금칙어 정본. 한글 단어는 부분 문자열, ASCII 영숫자로 시작·끝나는 단어는 경계 규칙. 바꿀 때는 WS7 PR + 준법 리뷰.",
+  "categories": {
+    "performance": {"label": "성과·보장", "severity": "error",
+      "words": ["수익률", "수익", "적중", "승률", "보장", "확실", "백테스트", "성과", "트랙 레코드", "트랙레코드", "무위험"]},
+    "solicit": {"label": "권유", "severity": "error",
+      "words": ["추천", "매수하세요", "매도하세요", "사세요", "파세요", "강력 매수", "강력매수", "목표가", "무조건", "필승"]},
+    "hype": {"label": "과장", "severity": "error",
+      "words": ["급등", "급락", "폭등", "폭락", "대박", "1위", "최고", "최상", "독보적", "No.1"]},
+    "ai": {"label": "AI 표현", "severity": "error",
+      "words": ["AI", "인공지능", "에이아이"]},
+    "free": {"label": "무료 강조", "severity": "error",
+      "words": ["무료"]}
+  },
+  "exceptions": {"확실": {"not_after": ["불"]}},
+  "symmetry": [["상승", "하락"], ["진입", "이탈"], ["▲", "▼"], ["강세", "약세"]],
+  "required": {
+    "참고용": {"regex": "참고용"},
+    "투자 권유 아님": {"regex": "(투자\\s*권유|투자\\s*자문|매수·매도\\s*권유)[^\\n]{0,20}(아님|아닙니다|아니에요|아니며|않습니다)"},
+    "원금 손실": {"regex": "원금\\s*손실"}
+  },
+  "profiles": {
+    "repo": {
+      "categories": ["performance", "solicit", "hype", "ai"],
+      "symmetry": true,
+      "required": [],
+      "targets": ["index.html", "engage.js", "tools/push_alerts.py", "privacy.html", "manifest.json", "notice.json"]
+    },
+    "store": {
+      "categories": ["performance", "solicit", "hype", "ai", "free"],
+      "symmetry": true,
+      "required": ["참고용", "투자 권유 아님", "원금 손실"],
+      "markdown_skip_headings": true
+    },
+    "release-notes": {
+      "categories": ["performance", "solicit", "hype", "ai", "free"],
+      "symmetry": false,
+      "required": []
+    }
+  }
+}
