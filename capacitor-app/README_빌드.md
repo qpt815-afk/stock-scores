@@ -2,8 +2,11 @@
 
 TWA → **Capacitor** 전환본. 수익화: **AdMob 광고** (배너+전면). 구독(RevenueCat)은 유사투자자문업 신고 전까지 보류.
 
-> **다음 앱 빌드(versionCode 10~)에 들어갈 것 — 아침 브리핑 팝업 (2026-12-16)**
-> - `engage.js` 가 알림 채널 `brief_alert`('아침 브리핑', 높음·진동 = 화면 팝업)를 만들고 예전 `brief`(기본 중요도 — 팝업 없이 상태바에만)를 지운다.
+> **v3.6 (2026-12-16, versionCode 10) — 발굴 카드 타이밍 점수·차트 + 아침 브리핑 팝업**
+> - 발굴 카드(`gems.js`): 점수 탭과 같은 엔진의 매수 타이밍 점수(`gems_timing.json`)를 붙이고, 카드를 펼치면 점수 탭과 같은 차트(`gems_candles.json`,
+>   루트 `index.html` 의 `CandleChart` 를 `window.MSChart` 로 공유)를 그린다. 네이버·Yahoo 로 나가던 외부 링크는 뺐다(앱 안에서 보여 준다).
+>   두 JSON 은 앱에 담지 않고 `gems.json` 과 같은 원격 주소에서 받는다. `sw.js`(v22-shell-v10)는 데이터 JSON 을 서비스워커 캐시에 넣지 않는다.
+> - 아침 브리핑 팝업: `engage.js` 가 알림 채널 `brief_alert`('아침 브리핑', 높음·진동 = 화면 팝업)를 만들고 예전 `brief`(기본 중요도 — 팝업 없이 상태바에만)를 지운다.
 >   휴대폰 설정에서 예전 '아침 브리핑'을 꺼 두었던 기기는 앱 안 브리핑 스위치도 꺼서, 새 채널로 갑자기 뜨지 않게 한다.
 > - 서버(`tools/push_alerts.py`)는 이미 `brief_alert` 로 보낸다. 이 채널이 없는 옛 앱(≤3.5.1)에서는 **설치된 APK 의 매니페스트 기본 채널** `score` 로 대신 팝업된다
 >   (이미 나간 APK 는 이 저장소를 바꿔도 그대로다). 앞으로도 서버가 새 채널 id 를 쓰기 시작할 때 그 채널이 없는 빌드가 팝업으로 대신 띄우도록
@@ -70,7 +73,7 @@ cd android && .\gradlew.bat bundleRelease   # 서명된 AAB → app/build/output
 
 ## 잊지 말 것
 1. **`www/ads.js` CONFIG**: `TEST_MODE: false` 확인 (v3.1부터 false 반영됨 — 개발 중 실기기 테스트 시엔 true로 잠깐 되돌리기, 실광고 본인 클릭 금지!)
-2. **`scripts/patch-android.js` 상단**: versionCode 증가 (v3.3 = 6, v3.4 = 7, v3.5 = 8, **v3.5.1 = 9**(2026-12-15 발굴 탭), 다음은 10) / `TARGET_SDK`는 Play 요구사항 상향 시 갱신 (2026-08-31 기한 = 36 반영됨) / `MIN_SDK = 24` — Play **자동 보호(앱 무결성)** 가 켜져 있어 minSdk 23 AAB 는 업로드가 거부된다(2026-10-14 확인)
+2. **`scripts/patch-android.js` 상단**: versionCode 증가 (v3.3 = 6, v3.4 = 7, v3.5 = 8, v3.5.1 = 9(2026-12-15 발굴 탭), **v3.6 = 10**(2026-12-16 발굴 카드 타이밍 점수·차트 + 아침 브리핑 팝업), 다음은 11) / `TARGET_SDK`는 Play 요구사항 상향 시 갱신 (2026-08-31 기한 = 36 반영됨) / `MIN_SDK = 24` — Play **자동 보호(앱 무결성)** 가 켜져 있어 minSdk 23 AAB 는 업로드가 거부된다(2026-10-14 확인)
 3. 같은 keystore(`출시/upload-keystore.jks`, 별칭 upload)로 서명 — patch가 자동 주입 (출시/키스토어_비밀번호.txt 필요)
 4. 화면을 바꿀 땐 **루트 `index.html`** 을 고치고 `npm run sync`(html 포함) — `www/index.html` 직접 수정 금지
 5. **실기기 확인(v3.5)**: 첫 실행 온보딩 → 관심종목 저장 → 알림 권한 허용 → 브리핑 탭 '내 관심종목' 카드에 스위치 ON + **"✓ 알림 연결됨"** 확인.
