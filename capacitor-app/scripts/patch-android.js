@@ -389,6 +389,9 @@ if (pro.indexOf("com.android.installreferrer") < 0) {
 /* ---------- 12) 알림 작은 아이콘 + 기본 채널 (AndroidManifest meta-data) ----------
    android-res/drawable-{dpi}/ic_stat_ms.png(흰 실루엣)은 6)에서 res/ 로 함께 복사된다.
    채널 'score' 는 engage.js 가 알림을 켤 때 만든다(관심종목 점수 변동). */
+// ★ 기본 채널은 'score'(높음·진동)로 둘 것: 메시지가 요청한 채널이 앱에 없으면 FCM 은 이 기본 채널로 띄운다.
+//   서버가 아침 브리핑을 'brief_alert' 로 보내는데(그 변경이 main 에 들어간 뒤 첫 브리핑부터), 그 채널이 없는 옛 앱(≤3.5.1)은 '설치된 APK' 의 이 값(score)으로
+//   팝업된다(이미 나간 APK 는 이 스크립트를 바꿔도 그대로). 앞으로 서버가 새 채널 id 를 쓸 때도 옛 빌드가 팝업으로 대신 띄우게 하려면 유지.
 mf = fs.readFileSync(MANIFEST, "utf8");
 function ensureMeta(name, attr, value) {
   var re = new RegExp('<meta-data\\s+android:name="' + name.replace(/\./g, "\\.") + '"[^>]*/>');

@@ -91,7 +91,9 @@ def main():
     sender.send({"topic": "brief_kr",
                  "notification": {"title": "시험 브리핑", "body": #BODY#},
                  "data": {"kind": "brief"},
-                 "android": {"priority": "high", "notification": {"channel_id": "brief"}}})
+                 # 브리핑 불변식(devlib): 팝업 채널 brief_alert + 팝업 값 — 문구 검사만 보려고 나머지는 통과하게 둔다
+                 "android": {"priority": "high", "notification": {"channel_id": "brief_alert", "notification_priority": "PRIORITY_HIGH",
+                                                                  "default_sound": True, "default_vibrate_timings": True}}})
     print("(dry-run: state 저장 안 함)")
     sys.exit(0)
 

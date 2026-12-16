@@ -73,6 +73,12 @@ TOPIC_RE = re.compile(r"[A-Za-z0-9\-_.~%]{1,900}")
 DELTA_RE = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?")
 DATA_KINDS = ("score", "brief", "test")
 MARKETS = ("kr", "us")
+# 안드로이드 알림 채널 — push_alerts.py 와 같아야 한다. 브리핑은 팝업 채널 brief_alert(그 변경이 main 에 들어간 뒤 첫 브리핑부터)
+# (예전 "brief" 는 기본 중요도라 팝업 없이 상태바에만 들어갔다). 옛 앱은 이 채널이 없어 매니페스트 기본(score)으로 뜬다.
+SCORE_CHANNEL = "score"
+BRIEF_CHANNEL = "brief_alert"
+# 브리핑 팝업 값 — push_alerts.BRIEF_POPUP 과 같아야 한다(채널 없는 안드로이드 7 에서도 팝업). 값과 JSON 타입까지 본다.
+BRIEF_POPUP = {"notification_priority": "PRIORITY_HIGH", "default_sound": True, "default_vibrate_timings": True}
 
 
 def setup_stdout() -> None:
@@ -784,7 +790,7 @@ def _check_message(i: int, m, notes, lint_mod, lint_err, mask) -> list:
                 why.append(f"market={d.get('market')!r}")
             if "delta" in d and not (isinstance(d.get("delta"), str) and DELTA_RE.fullmatch(d["delta"])):
                 why.append(f"delta={d.get('delta')!r}")
-            if channel != "score":
+            if channel != SCORE_CHANNEL:
                 why.append(f"channel_id={channel!r}")
             if why:
                 f.append(f"E_TOPIC: 메시지 {i} score — {'; '.join(why)}")
@@ -792,8 +798,11 @@ def _check_message(i: int, m, notes, lint_mod, lint_err, mask) -> list:
             why = []
             if topic != "brief_kr":
                 why.append(f"topic={topic!r}")
-            if channel != "brief":
+            if channel != BRIEF_CHANNEL:
                 why.append(f"channel_id={channel!r}")
+            off = [k for k, v in BRIEF_POPUP.items() if an.get(k) != v or type(an.get(k)) is not type(v)]
+            if off:
+                why.append("팝업 값 " + ", ".join(f"{k}={an.get(k)!r}" for k in off))
             if why:
                 f.append(f"E_TOPIC: 메시지 {i} brief — {'; '.join(why)}")
             if "ticker" in d:
