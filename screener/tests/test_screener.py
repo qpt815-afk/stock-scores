@@ -735,3 +735,37 @@ if (bad.length) { console.log(JSON.stringify(bad)); process.exit(1); }
 """
     r = subprocess.run([node, "-e", js], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_sw_keeps_data_json_out_of_cache():
+    # 점수·캔들·발굴·타이밍 데이터는 매번 ?t= 를 붙여 받으므로, 서비스워커가 캐시에 넣으면 주소마다 따로 쌓여
+    # 버전 이름이 바뀔 때까지 지워지지 않는다(앱에서는 열 때마다 저장 공간이 늘어남, 2026-12-16 발견).
+    # 데이터는 네트워크로만 받고, 앱 셸(페이지·아이콘·gems.js 등)만 캐시한다.
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    root = Path(__file__).resolve().parents[2]
+    src = (root / "sw.js").read_text(encoding="utf-8")
+    assert (root / "capacitor-app" / "www" / "sw.js").read_text(encoding="utf-8") == src   # 앱 사본은 정본 그대로
+    m = re.search(r"^const DATA = (/.+/);$", src, re.M)
+    assert m, "sw.js 에 데이터 주소 규칙(const DATA)이 없다"
+    assert "if (DATA.test(e.request.url))" in src
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 가 없어 건너뜀")
+    js = "var DATA = " + m.group(1) + """;
+var R = "https://raw.githubusercontent.com/qpt815-afk/stock-scores/main/";
+var cases = [
+  [R + "scores.json?t=1", true], [R + "candles.json?t=1", true], [R + "gems.json?t=1", true],
+  [R + "gems_timing.json?t=1", true], ["http://localhost:8765/gems.json?t=1", true],
+  ["https://qpt815-afk.github.io/stock-scores/manifest.json", false],
+  ["https://qpt815-afk.github.io/stock-scores/gems.js", false],
+  ["https://qpt815-afk.github.io/stock-scores/index.html", false],
+];
+var bad = cases.filter(function (c) { return DATA.test(c[0]) !== c[1]; });
+if (bad.length) { console.log(JSON.stringify(bad)); process.exit(1); }
+"""
+    r = subprocess.run([node, "-e", js], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr

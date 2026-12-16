@@ -84,7 +84,8 @@ python engine.py
 
 - 엔진·데이터 변경: `main`에 반영되면 다음 실행부터 적용. 앱 재배포 불필요.
 - 웹 화면(`index.html`): `main` 반영 시 GitHub Pages로 바로 적용.
-- 앱 화면(`capacitor-app/www/index.html`): 앱 번들이라 다음 iOS·Android 릴리스에 포함돼야 적용.
+- 앱 화면(`capacitor-app/www/index.html`): 앱 번들이라 다음 iOS·Android 릴리스에 포함돼야 적용. `gems.js`·`sw.js` 도 같다(웹은 바로, 앱은 `capacitor-app/www/` 사본이 다음 릴리스에).
+- 서비스워커(`sw.js`)는 점수·캔들·발굴·타이밍 JSON 을 캐시에 넣지 않는다(매번 `?t=` 를 붙여 받아 주소마다 따로 쌓이기만 했다, v22-shell-v10 부터).
 
 ## 스레드 홍보 글 (`.github/workflows/threads-post.yml` → `tools/threads_post.py`)
 
