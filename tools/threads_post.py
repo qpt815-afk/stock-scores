@@ -247,13 +247,40 @@ def run_refresh(token):
     return 1
 
 
+def wait_for_next(now, max_minutes):
+    """예약 시각이 max_minutes 안에 있는 queued 글이 있으면 그 시각까지 기다린다(게시는 안 함).
+
+    GitHub 예약 실행(cron)은 몇 시간씩 늦거나 빠지는 일이 잦아서, 매일 정시에 도는
+    점수 갱신(workflow_run) 뒤에 이 대기를 걸어 예약 시각에 맞춰 올린다.
+    """
+    q = load_queue()
+    nxt = None
+    for p in q.get("posts", []):
+        if p.get("status", "queued") != "queued":
+            continue
+        when = parse_when(p["publish_at"])
+        if now < when <= now + dt.timedelta(minutes=max_minutes):
+            nxt = when if nxt is None or when < nxt else nxt
+    if nxt is None:
+        print(f"{max_minutes}분 안에 예약된 글 없음 — 기다리지 않음")
+        return 0
+    secs = (nxt - now).total_seconds() + 30
+    print(f"다음 예약 {nxt.isoformat(timespec='minutes')} 까지 {int(secs // 60)}분 대기")
+    time.sleep(0 if os.environ.get("THREADS_NO_SLEEP") else secs)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--now", default="")
+    ap.add_argument("--wait-max", type=int, default=0,
+                    help="이 분 안에 예약된 글이 있으면 그 시각까지 기다리기만 하고 끝낸다")
     a = ap.parse_args()
+    if a.wait_max:
+        return wait_for_next(now_kst(a.now), a.wait_max)
     token = os.environ.get("THREADS_ACCESS_TOKEN", "").strip()
     if a.check or a.refresh:
         if not token:

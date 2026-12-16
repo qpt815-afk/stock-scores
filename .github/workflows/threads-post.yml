@@ -6,10 +6,15 @@ name: Threads promo posts (승인된 스레드 글 예약 게시)
 #       없으면 dry-run 으로만 돌고 실패하지 않는다(설정 전 단계).
 #       GH_SECRETS_PAT (선택) — 토큰 갱신 때 새 문자열이 나오면 이 저장소의 THREADS_ACCESS_TOKEN 을 바꾸는 데만 쓴다.
 # 언제:
-#   ① 매시 :23 (GitHub 예약은 늦을 수 있음 — 예약 시각보다 몇십 분 늦게 올라갈 수 있다)
+#   ① 매일 정시에 도는 점수 갱신(Daily v2.2 Scores) 이 끝난 직후 — 외부 스케줄러가 19:13 KST 쯤 돌리므로
+#      20:30 예약 글은 이 실행이 예약 시각까지 기다렸다가 올린다(가장 믿을 수 있는 경로).
+#   ①' 매시 :23 예비 실행 (GitHub 예약은 몇 시간씩 늦거나 빠질 수 있다)
 #   ② 매월 1일·15일 09:37 KST: 토큰 갱신(60일 만료 방지)
 #   ③ 수동(workflow_dispatch): post / dry-run / check(토큰 확인만) / refresh
 on:
+  workflow_run:
+    workflows: ["Daily v2.2 Scores"]
+    types: [completed]
   schedule:
     - cron: "23 * * * *"
     - cron: "37 0 1,15 * *"
@@ -29,7 +34,7 @@ concurrency:
 jobs:
   threads:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 200   # 예약 시각까지 최대 180분 대기 포함
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,6 +60,12 @@ jobs:
           echo "event=$EV · mode=$MODE"
 
       - run: pip install -q requests pynacl
+
+      - name: 예약 시각까지 대기(점수 갱신 뒤 실행일 때만)
+        if: github.event_name == 'workflow_run' && steps.args.outputs.mode == 'post'
+        run: |
+          python tools/threads_post.py --wait-max 180
+          git pull -q --ff-only origin main || true   # 기다리는 동안 바뀐 대기열 반영
 
       - name: 스레드 게시 / 확인 / 갱신
         env:
