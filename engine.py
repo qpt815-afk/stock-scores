@@ -1049,6 +1049,10 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
     raw_before = None; exc_code = None; exc_text = None; c_reason = None
 
     if typ3 == "A":
+        # 거래량 15점은 오른 날(등락 ≥ 0)·거래량비 1.5 이상, 모멘텀 10점은 -4~-1% 눌림일(-4% ≤ 등락 < -1%)에만 받는다.
+        # 같은 날 둘 다 만점일 수 없어 둘의 합은 최대 23이다(25가 아님). 결정 E 기본안: 규칙은 그대로 두고 문서화만 한다.
+        # 그래서 A 이론상 최대는 98(한국 방어주)·96(한국 일반, 외국인 매수일)·93(미국, 환율 1,490원 미만·수급 중립 5점)이다.
+        # 미국 환율 페널티와 시장약세 상한 69는 이와 따로 붙는다.
         al = alignment_score(h["close"], h["ma20"], h["ma60"]); v = volume_score(h["vol"], h["avg_vol20"], up)
         mt = mkt["score"] if mkt else 8; mom = momentum_A(h["chg_pct"])
         r = market_risk(flow, flag("high_vol"), flag("defensive"), flag("import_heavy"), fx, True)

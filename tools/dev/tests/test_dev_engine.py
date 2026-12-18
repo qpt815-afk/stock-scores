@@ -1787,5 +1787,190 @@ class SummaryPrefixTest(EngineCase):
                 self.assertEqual(got["rank1"]["rank"], "시총 01 · 유형B · 회복 1/2 · 손절 5%")
 
 
+# ── 7번 A유형 100점 불가 — 실제 최대 점수 문서화 (결정 E 기본안: 규칙은 그대로) ──────────────────────────────
+# 화면 문구는 계획서 7번 예시 그대로 도움말 '유형 A' 배점 줄 끝(' = 100점' 뒤)에 붙인다. 음수 범위는 같은 도움말의 '-7~-10%'와
+# 화면의 음수 표기('펀더 -24.9%')처럼 ASCII '-'로 쓴다. index.html 의 U+2212 '−'는 9번 설명 줄의 빼기 기호에만 있다.
+A_HELP_HEAD = " (추세추종): 펀더 20 · 시장추세 15 · 정배열 15 · 이격도 15 · 거래량 15 · 모멘텀 10 · 수급위험 10 = 100점"
+A_MAX_HELP = "거래량 만점(오른 날)과 모멘텀 만점(-4~-1% 눌림일)은 같은 날 받을 수 없어 최대 98점(한국 방어주)·96점(한국 일반)·93점(미국)"
+A_HELP_RE = re.compile(r'React\.createElement\("b", null, "유형 A"\), "([^"]*)"\)')   # 도움말 유형 A 배점 줄의 글자 부분
+A_MAX_RE = re.compile(r"([0-9]+)점\((한국 방어주|한국 일반|미국)\)")
+# build_row 의 A 거래량·모멘텀을 돌릴 격자. 등락률은 -10~+10% 0.05 간격에 경계(모멘텀 -8·-4·-1·1·4·8, 오른 날 0)와 그 바로 옆,
+# 거래량비는 0~5 0.01 간격에 경계(0.7·1.0·1.5)와 그 바로 옆. 20일 평균이 없거나 0이면 거래량 점수는 7이다.
+_CHG_EDGES = (-8.0, -4.0, -1.0, 0.0, 1.0, 4.0, 8.0)
+CHG_GRID = sorted({round(-10 + i * 0.05, 2) for i in range(401)} | {-30.0, 30.0} | set(_CHG_EDGES)
+                  | {e + d for e in _CHG_EDGES for d in (-1e-9, 1e-9)})
+_RATIO_EDGES = (0.7, 1.0, 1.5)
+AVG20 = 1_000_000
+VOL_GRID = ([(r * AVG20, AVG20) for r in sorted({round(i * 0.01, 2) for i in range(501)}
+                                               | {e + d for e in _RATIO_EDGES for d in (-1e-9, 1e-9)})]
+            + [(v, AVG20) for v in (700_000, 1_000_000, 1_500_000)] + [(1_500_000, None), (1_500_000, 0)])
+# 이론상 최대(상한 쪽)를 셀 항목별 격자: 실적 YoY(+가산점), 20일선 이격도(%), 정배열(종가·20일선·60일선), 환율(원)
+YOY_GRID = sorted({round(-100 + i * 0.5, 1) for i in range(2201)} | {-15.0, 0.0, 12.0, 25.0, 40.0})
+DISP_GRID = sorted({round(-30 + i * 0.05, 2) for i in range(1201)}
+                   | {e + d for e in (-18.0, -8.0, -3.0, 4.0, 10.0, 18.0) for d in (-1e-9, 0.0, 1e-9)})
+ALIGN_GRID = [(p, m20, m60) for p in (90.0, 99.9, 100.0, 100.1, 110.0) for m20 in (95.0, 100.0, 105.0)
+              for m60 in (None, 90.0, 100.0, 110.0)]
+FX_GRID = range(1000, 2001)
+# index_trend 의 네 갈래 (20일선 위?, 20일선 오름?) → 지수 종가 30봉(가짜 응답)
+INDEX_SERIES = {(True, True): [100.0 + i for i in range(30)], (True, False): [130.0 - i for i in range(29)] + [125.0],
+                (False, True): [100.0 + i for i in range(29)] + [105.0], (False, False): [130.0 - i for i in range(30)]}
+# 이론상 최대 행(실제 build_row): 꾸준한 상승(UPTREND, 오늘 등락 +0.34%)에 오늘 거래량비 1.55, 실적 YoY 45%, 지수 20일선 위·오름,
+# 환율 1,450원. 수급위험은 한국 방어주(외국인 매수 +3, 방어주 +2) 10 · 한국 일반(외국인 매수) 8 · 미국(수급 자료 없음 — 중립) 5.
+A_MAX_ROWS = {"한국 방어주": ("000071.KS", "kr", {"foreign_flow": "buy", "defensive": "1"}, 10),
+              "한국 일반": ("000072.KS", "kr", {"foreign_flow": "buy"}, 8),
+              "미국": ("TSTAX", "us", {}, 5)}
+A_MAX_CELLS = {"fundamental": 20, "market_trend": 15, "disparity_score": 15, "alignment": 15, "volume": 15, "momentum": 8}
+
+
+def _a_help_line(html):
+    """도움말 유형 A 배점 줄(' (추세추종): … = 100점 …')의 글자. 없으면 None."""
+    m = A_HELP_RE.search(html)
+    return m.group(1) if m else None
+
+
+def _vol_mom_grid():
+    """build_row 의 A 계산 그대로: up = 등락률 ≥ 0, 거래량 volume_score(거래량, 20일 평균, up), 모멘텀 momentum_A(등락률).
+    → [(등락률, 거래량, 20일 평균, 거래량 점수, 모멘텀 점수)]"""
+    out = []
+    for chg in CHG_GRID:
+        up = chg >= 0
+        mom = engine.momentum_A(chg)
+        out.extend((chg, vol, avg, engine.volume_score(vol, avg, up), mom) for vol, avg in VOL_GRID)
+    return out
+
+
+class AMaxScoreTest(EngineRowCase):
+    """7번 A유형 100점 불가 — 결정 E 기본안: 점수 규칙은 그대로 두고 실제 최대 점수를 도움말에 적는다.
+    거래량 15점은 오른 날(등락 ≥ 0)·거래량비 1.5 이상, 모멘텀 10점은 -4% ≤ 등락 < -1% 눌림일에만 받아 같은 날 둘 다 받을 수 없다.
+    그래서 둘의 합은 최대 23(25 아님)이고, A 이론상 최대는 98(한국 방어주)·96(한국 일반)·93(미국: 환율 1,490원 미만, 수급 중립 5점)이다."""
+
+    def index_trend_on(self, closes):
+        """가짜 지수 일봉으로 index_trend 를 돌린다(한국 지수 기호, 확정 세션 D_LAST)."""
+        sym = "^KS11"
+        http = FakeHTTP({engine.YF.format(sym=sym): yahoo_chart(closes)})
+        self.patch(engine.requests, "get", http.get)
+        engine.CONFIRMED = {"kr": D_LAST, "us": D_LAST}
+        out = engine.index_trend(sym, "kr")
+        self.assertIsNotNone(out, "index_trend 가 가짜 지수 일봉으로 추세를 만들지 못했다")
+        return out
+
+    def build_a_max(self, case):
+        sym, market, extra, _risk = A_MAX_ROWS[case]
+        strong = self.index_trend_on(INDEX_SERIES[(True, True)])
+        http = FakeHTTP({engine.YF.format(sym=sym): yahoo_chart(UPTREND, last_vol=1_600_000)})
+        self.patch(engine.requests, "get", http.get)
+        fund = ({"fund_source": "dart", "fund_as_of": "2026-12-14", "fund_period": "2026 3분기보고서"} if market == "kr"
+                else {"fund_source": "yahoo", "fund_as_of": "2026-12-14", "fund_period": "2026-09-30 분기 영업이익"})
+        inp = {sym: {"op_profit_yoy": 45.0, **extra, **fund}}
+        row = engine.build_row({"rank": 1, "name": "시험", "ticker": sym}, market, 1450.0, inp, None, strong)
+        self.assertIsNotNone(row, case)
+        self.assertEqual(http.urls, [engine.YF.format(sym=sym)])
+        return row
+
+    def test_volume_and_momentum_full_marks_never_on_the_same_day(self):
+        # (a) 등락률 × 거래량비 격자 전체: 거래량 15·모멘텀 10 동시는 0번, 합의 최대는 23(거래량 15 + 모멘텀 8 — 오른 날 0~1%)
+        grid = _vol_mom_grid()
+        self.assertEqual([(chg, vol, avg) for chg, vol, avg, v, m in grid if (v, m) == (15, 10)], [])
+        self.assertEqual(max(v + m for *_, v, m in grid), 23)
+        self.assertEqual({(v, m) for *_, v, m in grid if v + m == 23}, {(15, 8)})
+        self.assertEqual(max(m for chg, _vol, _avg, v, m in grid if v == 15), 8)       # 거래량 만점인 날 모멘텀은 8점까지
+        self.assertEqual(max(v for chg, _vol, _avg, v, m in grid if m == 10), 8)       # 모멘텀 만점인 날 거래량은 8점까지
+        self.assertEqual(sorted({chg >= 0 for chg, _vol, _avg, v, _m in grid if v == 15}), [True])
+        self.assertEqual((min(c for c, *_, m in grid if m == 10), max(c for c, *_, m in grid if m == 10) < -1.0), (-4.0, True))
+
+    def test_individual_full_marks_are_reachable(self):
+        # (b) 따로는 둘 다 만점에 닿는다: 거래량 15(오른 날·거래량비 1.5 이상), 모멘텀 10(-4% 이상 -1% 미만)
+        grid = _vol_mom_grid()
+        self.assertEqual((max(v for *_, v, _m in grid), max(m for *_, m in grid)), (15, 10))
+        self.assertEqual([engine.volume_score(1_500_000, AVG20, up) for up in (True, False)], [15, 8])   # 내린 날은 거래량이 많아도 8
+        self.assertEqual([engine.volume_score(1_499_999, AVG20, True), engine.volume_score(1_500_000, None, True)], [12, 7])
+        self.assertEqual([engine.momentum_A(c) for c in (-4.0001, -4.0, -2.5, -1.0001, -1.0, 0.0, 0.99)], [6, 10, 10, 10, 8, 8, 8])
+
+    def test_build_row_uses_the_grid_rule(self):
+        # 위 격자가 실제 A 행과 같은 식인지: build_row 가 낸 volume·momentum 칸 = volume_score(거래량, 20일 평균, 등락 ≥ 0)·momentum_A(등락)
+        sym = "000073.KS"
+        self.patch(engine.requests, "get", FakeHTTP({engine.YF.format(sym=sym): yahoo_chart(UPTREND)}).get)
+        engine.CONFIRMED = {"kr": D_LAST}
+        base_h = engine.fetch_history(sym, "kr")                      # 가짜 응답으로 만든 진짜 h(유형 A)
+        cur = {}
+        self.patch(engine, "fetch_history", lambda s, m, candle_days=120: cur["h"])
+        inp = {sym: {"op_profit_yoy": 45.0, "foreign_flow": "buy", "fund_source": "dart", "fund_as_of": "2026-12-14",
+                     "fund_period": "2026 3분기보고서"}}
+        seen = set()
+        for chg in (-4.0001, -4.0, -2.5, -1.0, -0.05, 0.0, 0.5, 0.99, 1.0):
+            for vol, avg in ((690_000, AVG20), (700_000, AVG20), (1_000_000, AVG20), (1_499_999, AVG20), (1_500_000, AVG20),
+                             (3_000_000, AVG20), (1_500_000, None)):
+                with self.subTest(chg=chg, vol=vol, avg=avg):
+                    cur["h"] = {**base_h, "chg_pct": chg, "vol": vol, "avg_vol20": avg}
+                    row = engine.build_row({"rank": 1, "name": "시험", "ticker": sym}, "kr", 1450.0, inp, None, None)
+                    self.assertEqual(row["type_v3_0"], "A")
+                    got = (row["volume"], row["momentum"])
+                    self.assertEqual(got, (engine.volume_score(vol, avg, chg >= 0), engine.momentum_A(chg)))
+                    seen.add(got)
+        self.assertTrue({(15, 8), (8, 10)} <= seen, sorted(seen))
+        self.assertNotIn((15, 10), seen)
+
+    def test_theoretical_a_maxima_match_help_text(self):
+        # (c) 도움말의 98·96·93 = 항목별 최대의 합(거래량+모멘텀은 같은 날 최대 23) = 실제 build_row 가 낸 최대 행의 총점
+        want = {k: int(n) for n, k in A_MAX_RE.findall(A_MAX_HELP)}
+        self.assertEqual(want, {"한국 방어주": 98, "한국 일반": 96, "미국": 93})
+        trend = {}
+        for (above, rising), closes in INDEX_SERIES.items():
+            out = self.index_trend_on(closes)
+            self.assertEqual((out["above"], out["rising"]), (above, rising))
+            trend[(above, rising)] = out["score"]
+        self.assertEqual(trend, {(True, True): 15, (True, False): 10, (False, True): 7, (False, False): 3})
+        tops = {"fundamental": max(engine.fundamental(y, b) for y in YOY_GRID for b in range(11)),
+                "market_trend": max([*trend.values(), 8]),                   # 지수 추세를 못 만들면 build_row 는 8점
+                "disparity_score": max(engine.disparity_score(d) for d in DISP_GRID),
+                "alignment": max(engine.alignment_score(p, m20, m60) for p, m20, m60 in ALIGN_GRID),
+                "volume+momentum": max(v + m for *_, v, m in _vol_mom_grid())}
+        self.assertEqual(tops, {"fundamental": 20, "market_trend": 15, "disparity_score": 15, "alignment": 15, "volume+momentum": 23})
+        flows, flags = ("buy", "neutral", "sell"), (False, True)
+        risk = {"한국 방어주": max(engine.market_risk(f, hv, True, ih, fx, True)
+                                for f in flows for hv in flags for ih in flags for fx in FX_GRID),
+                "한국 일반": max(engine.market_risk(f, hv, False, ih, fx, True)
+                              for f in flows for hv in flags for ih in flags for fx in FX_GRID),
+                # 미국은 외국인 수급 자료가 없어 늘 중립(8번)이고 방어주 표시가 없다 — 표시를 붙이면 +2라 이 문구도 고쳐야 한다
+                "미국": max(engine.market_risk("neutral", hv, False, ih, fx, True) for hv in flags for ih in flags for fx in FX_GRID)}
+        self.assertEqual(risk, {"한국 방어주": 10, "한국 일반": 8, "미국": 5})
+        fx_us = max(engine.fx_penalty(fx) for fx in FX_GRID if fx < 1490)    # 미국 환율 페널티는 1,490원 미만이면 0(따로 붙는다)
+        self.assertEqual(fx_us, 0)
+        upper = {k: sum(tops.values()) + risk[k] + (fx_us if k == "미국" else 0) for k in want}
+        self.assertEqual(upper, want)
+        for case, (_sym, _market, _extra, r) in A_MAX_ROWS.items():
+            with self.subTest(case=case):
+                row = self.build_a_max(case)
+                self.assertEqual((row["type_v3_0"], row["fx_penalty"], row["cap_applied"]), ("A", 0, None))
+                self.assertEqual({k: row[k] for k in A_MAX_CELLS}, A_MAX_CELLS)
+                self.assertEqual(row["market_risk"], r)
+                self.assertEqual((row["total"], row["total_before_cap"]), (want[case], want[case]))
+
+    def test_help_sentence_on_screens(self):
+        # 웹(index.html)과 앱 사본(npm run html 로 다시 만든 것) 둘 다 — 배점 줄 끝에 한 번. 실패 메시지에 HTML 전체를 찍지 않는다.
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual(_a_help_line(html), A_HELP_HEAD + " · " + A_MAX_HELP)
+                self.assertEqual(html.count(A_MAX_HELP), 1)
+
+    def test_help_sentence_passes_copy_checks(self):
+        # (d) 화면에 들어간 유형 A 배점 줄 전체와 새 문장: 금칙어(lint_copy·copy_guard) 없음, '최고'·'상승' 없음, 'N위' 없음,
+        # 대칭 낱말(상승/하락·진입/이탈·▲/▼·강세/약세) 없음 — index.html 의 대칭 경고 수를 늘리지 않는다
+        prof = lint_copy.get_profile("repo")
+        sym_words = [w for pair in prof.symmetry for w in pair]
+        for rel, html in _screens():
+            line = _a_help_line(html)
+            with self.subTest(screen=rel):
+                self.assertTrue(line is not None and line.endswith(" = 100점 · " + A_MAX_HELP),
+                                "도움말 유형 A 배점 줄이 실제 최대 점수 문장으로 끝나지 않는다")
+                for t in (line, A_MAX_HELP):
+                    self.assertEqual(lint_copy.check_text(t), [])
+                    self.assertEqual(copy_guard.find_words(t), [])
+                    self.assertIsNone(RANK_WORD.search(t))
+                    self.assertEqual([w for w in sym_words if w in t], [])
+                    self.assertEqual([w for w in ("최고", "상승") if w in t], [])
+        self.assertIn("최대", A_MAX_HELP)                                      # '최고'는 금칙어라 '최대'
+
+
 if __name__ == "__main__":
     unittest.main()
