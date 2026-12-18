@@ -24,6 +24,7 @@ import ast
 import copy
 import datetime
 import inspect
+import itertools
 import json
 import os
 import re
@@ -44,6 +45,8 @@ import devlib
 if str(devlib.REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(devlib.REPO_ROOT))
 import engine  # noqa: E402  소켓을 막기 전에 먼저 import 한다
+import foreign_flow  # noqa: E402  8번: 외국인 수급 수집(가짜 네이버 응답으로 돌린다)
+import us_earnings  # noqa: E402  8번: 야후 실적 폴백(가짜 야후 재무 응답으로 돌린다)
 
 import lint_copy  # noqa: E402
 from screener import copy_guard  # noqa: E402
@@ -1970,6 +1973,470 @@ class AMaxScoreTest(EngineRowCase):
                     self.assertEqual([w for w in sym_words if w in t], [])
                     self.assertEqual([w for w in ("최고", "상승") if w in t], [])
         self.assertIn("최대", A_MAX_HELP)                                      # '최고'는 금칙어라 '최대'
+
+
+# ── 8번 미국 수급위험 5점 고정 (결정 F 기본안: 점수는 그대로, 행마다 수급 근거·가감 필드 + 화면 '자료 없음(중립 5점)') ──────────
+# market_risk_basis: 그 행에 이번 실행의 외국인 수급 신호가 있었으면 "foreign_flow", 없었으면 "no_flow_data". 미국은 늘 "no_flow_data".
+#   한국도 그 종목 수집이 실패했거나 절반 미만 성공으로 전 종목 중립 처리된 실행이면 "no_flow_data". 판정은 inp 의 수집 날짜
+#   (flow_as_of — foreign_flow.enrich 가 성공한 종목에만 쓰고 전 종목 중립 처리 때 지운다)로 한다. 6번의 flow_as_of 행 필드는
+#   이 항목보다 뒤 커밋이다(계획서 8번 마지막 줄).
+# market_risk_adj: 수급위험에 실제로 가감한 항목(고정 순서). 외국인 수급(매수 +3 · 매도 -3)은 수급 자체라 이 목록에 넣지 않는다.
+#   import_heavy 는 A 공식(scale20)에서 환율 1,520원 이상일 때만 — B·C·검토제외의 레거시 수급위험 값에는 나오지 않는다.
+BASIS_FLOW, BASIS_NONE = "foreign_flow", "no_flow_data"
+RISK_ADJ = (("high_vol", -3), ("defensive", 2), ("import_heavy", -2))     # engine.market_risk 의 가감과 그 순서
+RISK_FLOW = {"buy": 3, "sell": -3}
+# 화면 문구 — 계획서 8번 그대로. 계획서의 '변동성 −3'(U+2212)은 7번 도움말·화면 음수 표기('펀더 -24.9%')처럼 ASCII '-'로 쓴다.
+RISK_NOTE = "자료 없음(중립 5점)"
+RISK_LABEL = {"high_vol": "변동성 -3", "defensive": "방어주 +2", "import_heavy": "수입 비중 -2"}
+RISK_NOTE_BARE = "자료 없음"                    # 화면이 모르는 가감 코드가 오면 '중립 5점 + 가감' 식을 단정하지 않는다
+RISK_NOTE_JS = '["수급위험", x.market_risk ?? "—", 10, riskNote(x)]'    # 상세 A 수급위험 칸 옆(2번 손절 칸 '저점 이탈'과 같은 자리)
+RISK_HELP = ("미국 종목과 그날 외국인 수급을 받지 못한 한국 종목은 수급 자료가 없어 중립 5점에 변동성 -3 · 방어주 +2 · "
+             "수입 비중 -2(환율 1,520원 이상)만 반영 · 상세 칸에 '" + RISK_NOTE + "'으로 표시")
+RISK_HELP_JS = 'React.createElement("b", null, "수급위험"), ": ' + RISK_HELP + '")'
+NAVER_TREND = "https://m.stock.naver.com/api/stock/{code}/trend"        # foreign_flow.API
+FLOW_DAY = D_LAST.isoformat()                 # 이번 실행의 수집 날짜(마지막 확정 세션)
+STALE_DAY = "2026-11-20"                      # 예전 실행·손으로 넣은 수집 날짜 — 이번 행의 근거로 새면 안 된다
+BUY5 = [120_000, 80_000, 3_500, 64_000, 614_278]    # 외국인 순매수 5일(오래된 순): 매수
+SELL5 = [-v for v in BUY5]                          # 매도
+MIXED5 = [5_000, -3_000, 2_000, -4_000, 0]          # 혼조: 중립(이것도 이번에 받은 실제 신호다)
+NAVER_DOWN = OSError("시험: 네이버 응답 없음")         # 그 종목 수집 실패(foreign_flow.enrich 가 건너뛴다)
+FLOW_STOCKS = [{"rank": i + 1, "name": f"수급{i + 1}", "ticker": f"00008{i + 1}.KS"} for i in range(6)]
+KR_FLOW = {"flow_net5": 1, "flow_as_of": FLOW_DAY}  # foreign_flow.enrich 가 성공한 종목에 쓰는 값(판정과 함께)
+INPUTS_STALE_FLOW = ("ticker,op_profit_yoy,yoy_as_of,lock,foreign_flow,flow_net5,flow_as_of,high_vol\n"
+                     f"000081.KS,,,0,sell,-999,{STALE_DAY},1\n000082.KS,,,0,buy,999,{STALE_DAY},0\n"
+                     f"000083.KS,,,0,buy,5,{STALE_DAY},0\n000084.KS,,,0,buy,5,{STALE_DAY},0\nTSTV,,,0,buy,7,{STALE_DAY},0\n")
+# 야후 재무 타임시리즈(us_earnings.TS) — 영업이익 100 → 150 으로 YoY 50%
+YAHOO_TS = {"timeseries": {"result": [{"meta": {"type": ["quarterlyOperatingIncome"]}, "quarterlyOperatingIncome": [
+    {"asOfDate": "2025-09-30", "reportedValue": {"raw": 100.0}}, {"asOfDate": "2026-09-30", "reportedValue": {"raw": 150.0}}]}]}}
+
+
+def risk_note(adj):
+    """계획서 8번 문구: '자료 없음(중립 5점)'에 가감이 있으면 괄호 안에 덧붙인다."""
+    return "자료 없음(" + ", ".join(["중립 5점"] + [RISK_LABEL[a] for a in adj]) + ")"
+
+
+def risk_want(flow, adj):
+    """수급위험 = 0~10 으로 자른 (중립 5 + 외국인 수급 + 가감)."""
+    return max(0, min(10, 5 + RISK_FLOW.get(flow, 0) + sum(d for k, d in RISK_ADJ if k in adj)))
+
+
+def naver_trend(vals, last=D_LAST):
+    """네이버 외국인 순매수 일별 응답(foreign_flow.API 모양, 최신 순). vals 는 오래된 순 순매수량."""
+    rows = [{"bizdate": d.strftime("%Y%m%d"), "foreignerPureBuyQuant": f"{v:+,}"}
+            for d, v in zip(sessions(len(vals), last), vals)]
+    return rows[::-1]
+
+
+class _FlowResp(_Resp):
+    def raise_for_status(self):                    # foreign_flow._signal 이 부른다(가짜 응답은 늘 200)
+        return None
+
+
+class FakeFlowHTTP(FakeHTTP):
+    """야후(엔진·us_earnings)와 네이버(foreign_flow)를 같이 답하는 requests.get 대역 — 세 모듈은 같은 requests 를 쓴다."""
+
+    def get(self, url, headers=None, timeout=None, **_kwargs):
+        self.urls.append(url)
+        if url not in self.routes:
+            raise AssertionError(f"test_dev_engine: 가짜 응답이 없는 요청: {url}")
+        return _FlowResp(self.routes[url])
+
+
+class MarketRiskCase(EngineCase):
+    """가짜 야후 일봉·네이버 외국인 수급·야후 재무 응답으로 inp 를 만들어 build_row 를 돌린다."""
+
+    def setUp(self):
+        super().setUp()
+        engine.CONFIRMED = {"kr": D_LAST, "us": D_LAST}
+
+    def serve(self, routes):
+        http = FakeFlowHTTP(routes)
+        self.patch(engine.requests, "get", http.get)
+        return http
+
+    @staticmethod
+    def yahoo(*syms, closes=UPTREND):
+        return {engine.YF.format(sym=s): yahoo_chart(closes) for s in syms}
+
+    @staticmethod
+    def naver(code, payload):
+        return {NAVER_TREND.format(code=code): payload}
+
+    @staticmethod
+    def fund(market, yoy=45.0):
+        f = ({"fund_source": "dart", "fund_as_of": "2026-12-14", "fund_period": "2026 3분기보고서"} if market == "kr"
+             else {"fund_source": "yahoo", "fund_as_of": "2026-12-14", "fund_period": "2026-09-30 분기 영업이익"})
+        return {"op_profit_yoy": yoy, **f}
+
+    def rows(self, stocks, market, inp, fx=1450.0):
+        out = {}
+        for s in stocks:
+            r = engine.build_row(s, market, fx, inp, None, None)
+            self.assertIsNotNone(r, s["ticker"])
+            out[s["ticker"]] = r
+        return out
+
+    def fallback(self, stocks, inp, filled):
+        fn = getattr(engine, "foreign_flow_fallback", None)
+        self.assertTrue(callable(fn), "engine.foreign_flow_fallback(절반 미만 성공 → 전 종목 중립 + 수집 날짜 삭제)가 없다 — "
+                                      "main 의 처리를 함수로 꺼내야 main 을 부르지 않고 시험한다")
+        return fn(stocks, inp, filled)
+
+    @staticmethod
+    def facts(rows):
+        """행마다 (foreign_flow, market_risk_basis, market_risk_adj, market_risk)."""
+        return {t: (r.get("foreign_flow"), r.get("market_risk_basis"), r.get("market_risk_adj"), r.get("market_risk"))
+                for t, r in rows.items()}
+
+
+class MarketRiskBasisTest(MarketRiskCase):
+    """8번 market_risk_basis(계획서 8번 시험): 미국 행 · 한국 수급 성공 행 · 한국 그 종목 수집 실패 행 · 한국 전 종목 중립 처리 실행."""
+
+    def test_us_rows_are_always_no_flow_data(self):
+        # 미국은 외국인 수급 자료가 없다: us_earnings 가 넣는 'neutral'만 있고 수집 날짜가 없다 → 중립 5점에 가감만.
+        # 날짜가 섞여 들어와도(있을 수 없는 입력) 미국은 늘 no_flow_data. 기존 필드(미국 foreign_flow null, market_risk)는 그대로.
+        stocks = [{"rank": 1, "name": "미국 A", "ticker": "TSTUA"}, {"rank": 2, "name": "미국 A 날짜", "ticker": "TSTUB"},
+                  {"rank": 3, "name": "미국 A 고변동", "ticker": "TSTUC"}]
+        self.serve(self.yahoo(*(s["ticker"] for s in stocks)))
+        inp = {"TSTUA": {**self.fund("us"), "foreign_flow": "neutral"},
+               "TSTUB": {**self.fund("us"), "foreign_flow": "neutral", **KR_FLOW},
+               "TSTUC": {**self.fund("us"), "foreign_flow": "neutral", "high_vol": "1"}}
+        rows = self.rows(stocks, "us", inp)
+        self.assertEqual({t: r["type_v3_0"] for t, r in rows.items()}, dict.fromkeys(inp, "A"))
+        self.assertEqual(self.facts(rows), {"TSTUA": (None, BASIS_NONE, [], 5), "TSTUB": (None, BASIS_NONE, [], 5),
+                                            "TSTUC": (None, BASIS_NONE, ["high_vol"], 2)})
+
+    def test_kr_flow_success_and_own_failure_in_one_run(self):
+        # 같은 실행에서 수급을 받은 종목(매수·매도·혼조 — 혼조의 '중립'도 받은 신호다)은 foreign_flow, 그 종목 수집만 실패한 행은
+        # no_flow_data(foreign_flow 는 기본 'neutral'). 시장 단위로 정하면 실패한 행이 '외국인 수급 반영'으로 잘못 보인다.
+        # 실패 꼴 셋: 응답 없음 · 빈 응답 · 유효한 날 2개(판정 불가). 성공 3/6 은 절반이라 전 종목 중립 처리는 없다.
+        tickers = [s["ticker"] for s in FLOW_STOCKS]
+        self.serve({**self.yahoo(*tickers), **self.naver("000081", naver_trend(BUY5)), **self.naver("000082", naver_trend(SELL5)),
+                    **self.naver("000083", naver_trend(MIXED5)), **self.naver("000084", NAVER_DOWN),
+                    **self.naver("000085", []), **self.naver("000086", naver_trend([5, 6]))})
+        inp = {t: self.fund("kr") for t in tickers}
+        filled = foreign_flow.enrich(FLOW_STOCKS, inp, D_LAST)
+        self.assertEqual(filled, 3)
+        self.assertEqual({t: inp[t].get("flow_as_of") for t in tickers},
+                         {**dict.fromkeys(tickers[:3], FLOW_DAY), **dict.fromkeys(tickers[3:], None)})
+        rows = self.rows(FLOW_STOCKS, "kr", inp)
+        self.assertEqual(self.facts(rows), {
+            "000081.KS": ("buy", BASIS_FLOW, [], 8), "000082.KS": ("sell", BASIS_FLOW, [], 2),
+            "000083.KS": ("neutral", BASIS_FLOW, [], 5), "000084.KS": ("neutral", BASIS_NONE, [], 5),
+            "000085.KS": ("neutral", BASIS_NONE, [], 5), "000086.KS": ("neutral", BASIS_NONE, [], 5)})
+
+    def test_kr_all_neutral_run(self):
+        # 절반 미만 성공(1/4) → 전 종목 중립 + 수집 날짜·합계 삭제(main 이 부르는 foreign_flow_fallback) → 받은 종목까지 모두
+        # no_flow_data · foreign_flow 'neutral' · 수급위험은 중립 5점에 가감만(방어주 +2 는 남는다)
+        stocks = FLOW_STOCKS[:4]
+        tickers = [s["ticker"] for s in stocks]
+        self.serve({**self.yahoo(*tickers), **self.naver("000081", naver_trend(BUY5)), **self.naver("000082", NAVER_DOWN),
+                    **self.naver("000083", []), **self.naver("000084", naver_trend([5, 6]))})
+        inp = {t: self.fund("kr") for t in tickers}
+        inp["000081.KS"]["defensive"] = "1"
+        filled = foreign_flow.enrich(stocks, inp, D_LAST)
+        self.assertEqual((filled, inp["000081.KS"].get("foreign_flow")), (1, "buy"))    # 처리 전에는 받은 신호가 있다
+        self.assertEqual(self.fallback(stocks, inp, filled), "failed")
+        self.assertEqual({t: {k: inp[t].get(k) for k in ("foreign_flow", "flow_net5", "flow_as_of")} for t in tickers},
+                         dict.fromkeys(tickers, {"foreign_flow": "neutral", "flow_net5": None, "flow_as_of": None}))
+        rows = self.rows(stocks, "kr", inp)
+        self.assertEqual(self.facts(rows), {"000081.KS": ("neutral", BASIS_NONE, ["defensive"], 7),
+                                            **{t: ("neutral", BASIS_NONE, [], 5) for t in tickers[1:]}})
+
+    def test_fallback_threshold_is_half(self):
+        # main 과 같은 기준: 절반 이상 성공이면 'ok'(아무것도 바꾸지 않는다), 절반 미만이면 'failed'. 종목이 없으면 'ok'.
+        for label, n, filled, want in (("4종목 중 2", 4, 2, "ok"), ("4종목 중 1", 4, 1, "failed"), ("3종목 중 1", 3, 1, "failed"),
+                                       ("3종목 중 2", 3, 2, "ok"), ("종목 없음", 0, 0, "ok")):
+            with self.subTest(case=label):
+                stocks = FLOW_STOCKS[:n]
+                inp = {s["ticker"]: {"foreign_flow": "buy", **KR_FLOW} for s in stocks}
+                before = copy.deepcopy(inp)
+                self.assertEqual(self.fallback(stocks, inp, filled), want)
+                self.assertEqual(inp, before if want == "ok" else {t: {"foreign_flow": "neutral"} for t in before})
+
+    def test_main_calls_the_fallback(self):
+        # main 은 부르지 않는다(저장소 파일을 덮어쓴다). 소스에서: 외국인 수급 수집 뒤·한국 build_market 앞에서
+        # flow_status = foreign_flow_fallback(kr_stocks, inp, kr_flow) 이고, main 안에 같은 처리(수급 필드 지우기)를 따로 두지 않는다.
+        tree = ast.parse(inspect.getsource(_REAL_MAIN))
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                 and getattr(n.value.func, "id", None) == "foreign_flow_fallback"]
+        self.assertEqual(len(calls), 1, "main 이 foreign_flow_fallback 으로 전 종목 중립 처리를 하지 않는다")
+        self.assertEqual([t.id for t in calls[0].targets if isinstance(t, ast.Name)], ["flow_status"])
+        self.assertEqual([getattr(a, "id", None) for a in calls[0].value.args], ["kr_stocks", "inp", "kr_flow"])
+        enrich = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "enrich"
+                  and getattr(n.func.value, "id", None) == "foreign_flow"]
+        build = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "build_market"]
+        self.assertTrue(enrich and build and max(enrich) < calls[0].lineno < min(build))
+        pops = [n.args[0].value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "pop"
+                and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value in ("flow_as_of", "flow_net5")]
+        self.assertEqual(pops, [])
+
+
+class MarketRiskStaleTest(MarketRiskCase):
+    """수집 날짜(flow_as_of)는 이번 실행의 foreign_flow.enrich 만 쓴다 — inputs.csv·직전 scores.json 이월·야후 실적 폴백에서 새지 않는다."""
+
+    def test_load_inputs_drops_flow_columns(self):
+        # inputs.csv 에 수급 열이 있어도(예전 열·손으로 넣은 값) 읽지 않는다. 고변동·방어주 같은 플래그는 그대로 읽는다.
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "inputs.csv"
+            p.write_text(INPUTS_STALE_FLOW, encoding="utf-8")
+            inp = engine.load_inputs(str(p))
+        self.assertEqual(sorted(inp), ["000081.KS", "000082.KS", "000083.KS", "000084.KS", "TSTV"])
+        self.assertEqual({t: [k for k in ("foreign_flow", "flow_net5", "flow_as_of") if k in r] for t, r in inp.items()},
+                         dict.fromkeys(inp, []))
+        self.assertEqual(inp["000081.KS"].get("high_vol"), "1")
+
+    def test_pipeline_in_main_order(self):
+        # main 순서 그대로: inputs.csv(예전 수급 열) → 직전 DART 값 이월(직전 행에 수급 필드) → 야후 실적 폴백(성공하면 foreign_flow
+        # 'neutral' setdefault) → 이월 → 외국인 수급(000081 매수·000084 매도 성공, 000082·000083 실패) → 전 종목 중립 처리(2/4 는
+        # 절반이라 하지 않음) → build_row. 예전 날짜가 남으면 수집이 실패한 000083(야후 폴백의 'neutral' + 예전 날짜)이
+        # '외국인 수급 반영'으로 잘못 보인다.
+        kr = FLOW_STOCKS[:4]
+        us = [{"rank": 1, "name": "TSTV", "ticker": "TSTV"}]
+        kr_t = [s["ticker"] for s in kr]
+        old_kr = [{"ticker": "000082.KS", "op_profit_yoy": 12.0, "fund_source": "dart", "fund_as_of": "2026-12-01",
+                   "fund_period": "2026 3분기보고서", "foreign_flow": "buy", "flow_net5": 77, "flow_as_of": STALE_DAY}]
+        self.serve({**self.yahoo(*kr_t, "TSTV"), **self.naver("000081", naver_trend(BUY5)), **self.naver("000082", NAVER_DOWN),
+                    **self.naver("000083", NAVER_DOWN), **self.naver("000084", naver_trend(SELL5)),
+                    **{us_earnings.TS.format(sym=t): YAHOO_TS for t in kr_t + ["TSTV"]}})
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "inputs.csv"
+            p.write_text(INPUTS_STALE_FLOW, encoding="utf-8")
+            inp = engine.load_inputs(str(p))
+        self.assertEqual(engine.carry_fundamentals(kr, inp, old_kr, D_LAST, origins=("dart",)), 1)
+        self.assertEqual(us_earnings.enrich(kr, inp), 3)                     # 000082 는 이월값이 있어 건너뜀
+        engine.carry_fundamentals(kr, inp, old_kr, D_LAST)
+        filled = foreign_flow.enrich(kr, inp, D_LAST)
+        self.assertEqual(filled, 2)
+        self.assertEqual(self.fallback(kr, inp, filled), "ok")
+        self.assertEqual(us_earnings.enrich(us, inp), 1)
+        engine.carry_fundamentals(us, inp, None, D_LAST)
+        self.assertEqual({t: (inp[t].get("flow_as_of"), inp[t].get("flow_net5")) for t in kr_t + ["TSTV"]},
+                         {"000081.KS": (FLOW_DAY, sum(BUY5)), "000082.KS": (None, None), "000083.KS": (None, None),
+                          "000084.KS": (FLOW_DAY, sum(SELL5)), "TSTV": (None, None)})
+        rows = {**self.rows(kr, "kr", inp), **self.rows(us, "us", inp)}
+        self.assertEqual(self.facts(rows), {
+            "000081.KS": ("buy", BASIS_FLOW, ["high_vol"], 5),               # inputs.csv 고변동 플래그는 그대로(+3 -3)
+            "000082.KS": ("neutral", BASIS_NONE, [], 5), "000083.KS": ("neutral", BASIS_NONE, [], 5),
+            "000084.KS": ("sell", BASIS_FLOW, [], 2), "TSTV": (None, BASIS_NONE, [], 5)})
+
+
+class MarketRiskPartsTest(EngineCase):
+    """수급위험 점수와 가감 목록은 한 함수(engine.market_risk_parts)에서 — market_risk 는 그 점수를 그대로 돌려준다."""
+
+    def test_parts_match_one_formula_on_full_grid(self):
+        parts = getattr(engine, "market_risk_parts", None)
+        self.assertTrue(callable(parts), "engine.market_risk_parts(수급위험 점수 + 실제 가감 목록을 한 곳에서)가 없다")
+        bad, n = [], 0
+        for flow, hv, df, ih, fx, scale20 in itertools.product(
+                ("buy", "sell", "neutral", None, ""), (False, True), (False, True), (False, True),
+                (None, 0, 1400.0, 1519.99, 1520, 1520.0, 1600.0), (True, False)):
+            n += 1
+            on = {"high_vol": hv, "defensive": df, "import_heavy": bool(scale20 and ih and fx and fx >= 1520)}
+            adj = [k for k, _ in RISK_ADJ if on[k]]
+            got = parts(flow, hv, df, ih, fx, scale20)
+            score = engine.market_risk(flow, hv, df, ih, fx, scale20)
+            if got != (risk_want(flow, adj), adj) or score != got[0] or type(score) is not int:
+                bad.append((flow, hv, df, ih, fx, scale20, got, score))
+        self.assertEqual(bad[:5], [], f"{len(bad)}/{n} 조합이 식과 다르다")
+        first = parts("neutral", True, False, False, 1450.0, True)[1]
+        first.append("시험")                                  # 돌려준 목록을 고쳐도 다음 행에 번지지 않는다(행마다 새 목록)
+        self.assertEqual(parts("neutral", True, False, False, 1450.0, True)[1], ["high_vol"])
+
+
+class MarketRiskAdjTest(MarketRiskCase):
+    """8번 market_risk_adj: 고변동·방어주 행(계획서 8번 시험)과 수입 비중(A 공식, 환율 1,520원 이상) — 실제 build_row."""
+
+    # 이름: ((티커, 시장, 종가, inp 에 더할 값, 환율), (유형, 근거, 가감, 수급위험))
+    ROWS = {
+        "kr_a_hv": (("000101.KS", "kr", UPTREND, {"foreign_flow": "buy", **KR_FLOW, "high_vol": "1"}, 1450.0),
+                    ("A", BASIS_FLOW, ["high_vol"], 5)),
+        "kr_a_def": (("000102.KS", "kr", UPTREND, {"foreign_flow": "buy", **KR_FLOW, "defensive": "1"}, 1450.0),
+                     ("A", BASIS_FLOW, ["defensive"], 10)),
+        "kr_a_hv_def": (("000103.KS", "kr", UPTREND, {"foreign_flow": "sell", **KR_FLOW, "high_vol": "1", "defensive": "1"},
+                         1450.0), ("A", BASIS_FLOW, ["high_vol", "defensive"], 1)),
+        "kr_a_imp_1519": (("000104.KS", "kr", UPTREND, {"foreign_flow": "neutral", **KR_FLOW, "import_heavy": "1"}, 1519.99),
+                          ("A", BASIS_FLOW, [], 5)),
+        "kr_a_imp_1520": (("000105.KS", "kr", UPTREND, {"foreign_flow": "neutral", **KR_FLOW, "import_heavy": "1"}, 1520.0),
+                          ("A", BASIS_FLOW, ["import_heavy"], 3)),
+        # B 레거시 계산에는 수입 비중이 없다. 매도 -3 · 고변동 -3 → -1 → 0 으로 자른다
+        "kr_b_hv_imp": (("000106.KS", "kr", BASE + TAILS[3],
+                         {"foreign_flow": "sell", **KR_FLOW, "high_vol": "1", "import_heavy": "1"}, 1600.0),
+                        ("B", BASIS_FLOW, ["high_vol"], 0)),
+        "kr_nodata_def": (("000107.KS", "kr", UPTREND, {"foreign_flow": "neutral", "defensive": "1"}, 1450.0),
+                          ("A", BASIS_NONE, ["defensive"], 7)),
+        "us_a_hv": (("TSTNV", "us", UPTREND, {"foreign_flow": "neutral", "high_vol": "1"}, 1450.0),       # NVDA·TSLA 꼴(계획서 8번)
+                    ("A", BASIS_NONE, ["high_vol"], 2)),
+        "us_a_all": (("TSTAL", "us", UPTREND, {"foreign_flow": "neutral", "high_vol": "1", "defensive": "1", "import_heavy": "1"},
+                      1520.0), ("A", BASIS_NONE, ["high_vol", "defensive", "import_heavy"], 2)),
+        "us_b_def": (("TSTBD", "us", BASE + TAILS[3], {"foreign_flow": "neutral", "defensive": "1"}, 1450.0),
+                     ("B", BASIS_NONE, ["defensive"], 7)),
+    }
+    # 유형별 진짜 h(가짜 야후 응답으로 만든 것) — 조합 격자는 이 h 를 돌려 가며 build_row 만 돌린다
+    TYPE_SRC = {"A": ("000091.KS", UPTREND, {}), "B": ("000092.KS", BASE + TAILS[3], {}),
+                "C": ("000093.KS", BOX, {"lows": {len(BOX) - 1: 96.5}, "last_vol": 1_000_000}),
+                "EXCLUDE": ("000094.KS", DECLINE, {})}
+
+    def test_high_vol_defensive_and_import_heavy_rows(self):
+        self.serve({engine.YF.format(sym=spec[0]): yahoo_chart(spec[2]) for spec, _ in self.ROWS.values()})
+        got = {}
+        for name, ((sym, market, _closes, extra, fx), _want) in self.ROWS.items():
+            r = engine.build_row({"rank": 1, "name": "시험", "ticker": sym}, market, fx, {sym: {**self.fund(market), **extra}},
+                                 None, None)
+            got[name] = (r["type_v3_0"], r.get("market_risk_basis"), r.get("market_risk_adj"), r["market_risk"])
+        self.assertEqual(got, {n: w for n, (_, w) in self.ROWS.items()})
+
+    def test_every_combination_follows_one_formula(self):
+        # 시장 × 유형(A·B·C·검토제외) × 실적(있음·없음=데이터대기) × 수급(매수·매도·중립·없음) × 수집 날짜(있음·없음) × 플래그 3개
+        # × 환율(1,400 · 1,519.99 · 1,520): market_risk = 0~10 으로 자른 (5 + 수급 + market_risk_adj 의 가감), 기존 foreign_flow 필드
+        # 그대로. no_flow_data 이고 수급이 중립·없음이면 화면 메모 그대로 '중립 5점 + 가감'이다.
+        self.serve({engine.YF.format(sym=s): yahoo_chart(c, **kw) for s, c, kw in self.TYPE_SRC.values()})
+        hs = {typ: engine.fetch_history(s, "kr") for typ, (s, _c, _kw) in self.TYPE_SRC.items()}
+        cur = {}
+        self.patch(engine, "fetch_history", lambda s, m, candle_days=120: cur["h"])
+        bad, n, plain = [], 0, 0
+        for market, typ, yoy, flow, dated, hv, df, ih, fx in itertools.product(
+                ("kr", "us"), hs, (45.0, None), ("buy", "sell", "neutral", None), (True, False),
+                (False, True), (False, True), (False, True), (1400.0, 1519.99, 1520.0)):
+            cur["h"] = hs[typ]
+            sym = "000095.KS" if market == "kr" else "TSTGR"
+            c = self.fund(market, yoy)
+            if flow is not None:
+                c["foreign_flow"] = flow
+            if dated:
+                c.update(KR_FLOW)
+            c.update({k: "1" for k, on in (("high_vol", hv), ("defensive", df), ("import_heavy", ih)) if on})
+            row = engine.build_row({"rank": 1, "name": "시험", "ticker": sym}, market, fx, {sym: c}, None, None)
+            n += 1
+            on = {"high_vol": hv, "defensive": df, "import_heavy": ih and typ == "A" and fx >= 1520}
+            adj = [k for k, _ in RISK_ADJ if on[k]]
+            basis = BASIS_FLOW if market == "kr" and dated and flow is not None else BASIS_NONE
+            want = (typ, (flow or "neutral") if market == "kr" else None, basis, adj, risk_want(flow, adj))
+            got = (row["type_v3_0"], row["foreign_flow"], row.get("market_risk_basis"), row.get("market_risk_adj"),
+                   row["market_risk"])
+            if got != want:
+                bad.append((market, typ, yoy, flow, dated, hv, df, ih, fx, got, want))
+            if got[2] == BASIS_NONE and flow in ("neutral", None):
+                plain += 1
+                if row["market_risk"] != max(0, min(10, 5 + sum(d for k, d in RISK_ADJ if k in adj))):
+                    bad.append(("메모 식", market, typ, flow, adj, row["market_risk"]))
+        self.assertEqual(n, 2 * 4 * 2 * 4 * 2 * 8 * 3)
+        self.assertEqual(bad[:5], [], f"{len(bad)}/{n} 조합이 식과 다르다")
+        self.assertGreater(plain, 0)
+
+
+class MarketRiskCaseRowsTest(CapCase):
+    """앞 항목 시험 행 전부(유형 A·B·C·검토제외·데이터대기, 한국·미국)에 두 필드가 있고 수급위험이 그 식과 같다.
+    이 입력에는 수집 날짜가 없어(앞 항목들이 판정 값만 넣었다) 모두 no_flow_data 다."""
+
+    def test_fields_on_every_case_row(self):
+        flows = {**{n: CASES[n][3].get("flow", "buy") for n in CASES}, **{n: CAP_CASES[n][4] for n in CAP_CASES}}
+        rows = {n: self.build(n) for n in CASES}
+        rows.update({n: self.build_cap(n) for n in CAP_CASES})
+        self.assertEqual({r["type_v3_0"] for r in rows.values()} | {"pending" for r in rows.values() if r["total"] is None},
+                         {"A", "B", "C", "EXCLUDE", "pending"})
+        for name, row in rows.items():
+            with self.subTest(name=name):
+                adj = row.get("market_risk_adj")
+                self.assertEqual(row.get("market_risk_basis"), BASIS_NONE)
+                self.assertIsInstance(adj, list)
+                self.assertEqual(adj, [k for k, _ in RISK_ADJ if k in adj])
+                self.assertEqual(row["market_risk"], risk_want(flows[name], adj))
+
+
+class RiskNoteScreenTest(MarketRiskCase):
+    """8번 화면: 수급 자료가 없는 A 행 상세 수급위험 칸 옆 '자료 없음(중립 5점[, 가감])'(index.html riskNote 를 node 로) ·
+    도움말 한 줄 · 금칙어 검사. 정렬 메뉴의 '시장위험'은 9번에서 뺐다(확인만)."""
+
+    NOTE_JS = "process.stdout.write(JSON.stringify(DATA.map(riskNote)));\n"
+
+    def test_note_texts(self):
+        cases = {   # 이름: (행, 메모). null 은 메모 없음
+            "가감 없음": ({"market_risk_basis": BASIS_NONE, "market_risk_adj": []}, RISK_NOTE),
+            "고변동": ({"market_risk_basis": BASIS_NONE, "market_risk_adj": ["high_vol"]}, "자료 없음(중립 5점, 변동성 -3)"),
+            "방어주": ({"market_risk_basis": BASIS_NONE, "market_risk_adj": ["defensive"]}, "자료 없음(중립 5점, 방어주 +2)"),
+            "수입 비중": ({"market_risk_basis": BASIS_NONE, "market_risk_adj": ["import_heavy"]}, "자료 없음(중립 5점, 수입 비중 -2)"),
+            "셋 다": ({"market_risk_basis": BASIS_NONE, "market_risk_adj": ["high_vol", "defensive", "import_heavy"]},
+                     "자료 없음(중립 5점, 변동성 -3, 방어주 +2, 수입 비중 -2)"),
+            "수급 반영": ({"market_risk_basis": BASIS_FLOW, "market_risk_adj": ["high_vol"]}, None),
+            "옛 데이터(새 필드 없음)": ({"market_risk": 5, "foreign_flow": "neutral"}, None),
+            "모르는 가감 코드": ({"market_risk_basis": BASIS_NONE, "market_risk_adj": ["high_vol", "toString"]}, RISK_NOTE_BARE),
+            "가감 목록 없음": ({"market_risk_basis": BASIS_NONE}, RISK_NOTE_BARE),
+            "행 없음": (None, None),
+        }
+        self.assertEqual(cases["셋 다"][1], risk_note([k for k, _ in RISK_ADJ]))
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, [r for r, _ in cases.values()], self.NOTE_JS)
+                self.assertEqual(dict(zip(cases, got)), {k: w for k, (_, w) in cases.items()})
+
+    def test_notes_for_engine_rows(self):
+        # 엔진이 낸 A 행 그대로: 미국 고변동 A(NVDA·TSLA 꼴, 2점) · 미국 A(5점) · 한국 수집 실패 A + 방어주(7점) · 미국 A 가감 셋
+        # (환율 1,520원, 2점) · 한국 수급 반영 A(메모 없음). 메모의 '중립 5 + 가감'이 칸의 점수와 같다.
+        specs = {"us_hv": ("TSTNV", "us", {"foreign_flow": "neutral", "high_vol": "1"}, 1450.0),
+                 "us": ("TSTKO", "us", {"foreign_flow": "neutral"}, 1450.0),
+                 "kr_nodata_def": ("000111.KS", "kr", {"defensive": "1"}, 1450.0),
+                 "us_all": ("TSTAL", "us", {"foreign_flow": "neutral", "high_vol": "1", "defensive": "1", "import_heavy": "1"}, 1520.0),
+                 "kr_flow": ("000112.KS", "kr", {"foreign_flow": "buy", **KR_FLOW}, 1450.0)}
+        want = {"us_hv": "자료 없음(중립 5점, 변동성 -3)", "us": RISK_NOTE, "kr_nodata_def": "자료 없음(중립 5점, 방어주 +2)",
+                "us_all": "자료 없음(중립 5점, 변동성 -3, 방어주 +2, 수입 비중 -2)", "kr_flow": None}
+        self.serve(self.yahoo(*(sym for sym, *_ in specs.values())))
+        rows = {n: engine.build_row({"rank": 1, "name": "시험", "ticker": sym}, market, fx, {sym: {**self.fund(market), **extra}},
+                                    None, None)
+                for n, (sym, market, extra, fx) in specs.items()}
+        self.assertEqual({n: (r["type_v3_0"], r["market_risk"]) for n, r in rows.items()},
+                         {"us_hv": ("A", 2), "us": ("A", 5), "kr_nodata_def": ("A", 7), "us_all": ("A", 2), "kr_flow": ("A", 8)})
+        for n, r in rows.items():
+            if want[n]:
+                self.assertEqual(5 + sum(d for k, d in RISK_ADJ if k in (r.get("market_risk_adj") or [])), r["market_risk"], n)
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, list(rows.values()), self.NOTE_JS)
+                self.assertEqual(dict(zip(rows, got)), want)
+
+    def test_note_is_wired_to_the_a_risk_cell(self):
+        # 상세 A 항목 칸의 네 번째 값(메모) — 2번 손절 칸 '저점 이탈'과 같은 그리기. B·C 에는 수급위험 칸이 없다.
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertTrue(RISK_NOTE_JS in html, "상세 A 수급위험 칸에 riskNote(x) 메모가 없다")
+                self.assertTrue("metrics.map(([k, v, mx, note]) =>" in html)
+                self.assertEqual(html.count("riskNote(x)"), 1)
+
+    def test_risk_cell_moves_a_long_note_below_the_label(self):
+        # 360px 미리보기: 가감이 붙은 긴 메모가 칸 폭을 넘치면 '수급위험' 이름까지 줄어 '수급위/험'으로 끊겼다.
+        # 칸(.kv)이 줄바꿈을 허용하면 긴 메모만 다음 줄로 내려가고 이름·점수는 한 줄 그대로다(짧은 칸은 그대로 한 줄).
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                rule = re.search(r"^\s*\.kv\{([^}]*)\}", html, re.M)
+                self.assertIsNotNone(rule, "상세 칸 .kv 규칙이 없다")
+                self.assertIn("flex-wrap:wrap", rule.group(1).replace(" ", ""),
+                              "상세 칸 .kv 가 줄바꿈을 허용하지 않는다 — 긴 메모가 '수급위험' 이름을 끊는다")
+
+    def test_help_line(self):
+        # 도움말: 유형 A 배점 줄 다음(유형 B 줄 앞)에 수급위험 줄 한 번. 7번 유형 A 문장은 그대로. 정렬 메뉴 '시장위험'은 없다(9번).
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual(html.count(RISK_HELP_JS), 1, "도움말 수급위험 줄이 없다(또는 두 번 있다)")
+                a = html.find('React.createElement("b", null, "유형 A")')
+                r = html.find(RISK_HELP_JS)
+                b = html.find('React.createElement("b", null, "유형 B")')
+                self.assertTrue(0 <= a < r < b, "수급위험 줄이 유형 A 줄과 유형 B 줄 사이에 없다")
+                self.assertEqual(_a_help_line(html), A_HELP_HEAD + " · " + A_MAX_HELP)
+                self.assertFalse("시장위험" in html, "정렬 메뉴 '시장위험'이 남아 있다(9번에서 뺐다)")
+
+    def test_texts_pass_copy_checks(self):
+        # 새 화면 문구 모두: 금칙어(lint_copy·copy_guard) 없음, 'N위' 없음, 대칭 낱말(상승/하락·진입/이탈·▲/▼·강세/약세) 없음,
+        # '최고'·'상승' 없음. 빼기는 ASCII '-'(7번과 같다)
+        prof = lint_copy.get_profile("repo")
+        sym_words = [w for pair in prof.symmetry for w in pair]
+        texts = [RISK_NOTE, RISK_NOTE_BARE, risk_note([k for k, _ in RISK_ADJ]), *RISK_LABEL.values(), "수급위험: " + RISK_HELP]
+        for t in texts:
+            with self.subTest(text=t):
+                self.assertEqual(lint_copy.check_text(t), [])
+                self.assertEqual(copy_guard.find_words(t), [])
+                self.assertIsNone(RANK_WORD.search(t))
+                self.assertEqual([w for w in sym_words if w in t], [])
+                self.assertEqual([w for w in ("최고", "상승", "−") if w in t], [])
 
 
 if __name__ == "__main__":

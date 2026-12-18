@@ -154,7 +154,7 @@
   /* Detail grid (restored sub-scores) */
   .dtop{ color:var(--faint); margin-bottom:9px; }
   .dgrid{ display:flex; flex-wrap:wrap; gap:6px; margin-bottom:9px; }
-  .kv{ display:inline-flex; align-items:baseline; gap:5px; background:var(--bg); border:1px solid var(--line-soft); border-radius:8px; padding:5px 9px; }
+  .kv{ display:inline-flex; flex-wrap:wrap; align-items:baseline; gap:5px; background:var(--bg); border:1px solid var(--line-soft); border-radius:8px; padding:5px 9px; }
   .kv .k{ font-size:11px; color:var(--muted); }
   .kv .v{ font-size:13px; font-weight:700; color:var(--text); }
   .dnote{ color:#c4c9d2; line-height:1.55; }
@@ -710,7 +710,7 @@ const skippedLine = (d, m) => {
     + (s.reason ? " — " + String(s.reason).split(" — ")[0] : "");
   return "순위에서 빠진 종목: " + sk.slice(0, MAX).map(one).join(" · ") + (sk.length > MAX ? " 외 " + (sk.length - MAX) + "종목" : "");
 };
-// ── 9번 점수 탭 순수 함수: 정렬·행 요약 줄·상한 설명 줄(tools/dev/tests/test_dev_engine.py 가 이 구간을 node 로 돌린다) ──
+// ── 9번 점수 탭 순수 함수: 정렬·행 요약 줄·상한 설명 줄·수급위험 칸 메모(8번)(tools/dev/tests/test_dev_engine.py 가 이 구간을 node 로 돌린다) ──
 const tv3Of = x => x.type_v3_0 || x.type;
 const isAbcRow = x => x.total != null && ["A", "B", "C"].indexOf(tv3Of(x)) >= 0;   // 검토제외·데이터대기가 아닌 행
 // 행 요약 줄(종합 정렬 · 검토제외 · 데이터대기는 이 문구 그대로)
@@ -765,6 +765,15 @@ const capLine = x => {
   if (fx) s += (fx < 0 ? " − 환율 " : " + 환율 ") + Math.abs(fx) + "점 = " + x.total_before_cap + "점";
   if (cap) s += " → " + cap;
   return s;
+};
+// 상세 A 수급위험 칸 옆 메모(8번): 외국인 수급 자료가 없는 행(미국 · 그날 수급을 받지 못한 한국)은 중립 5점에 실제 가감만 —
+// '자료 없음(중립 5점, 변동성 -3)'. 가감은 엔진의 market_risk_adj 그대로 옮긴다(점수에서 거꾸로 짐작하지 않는다).
+// 수급을 받은 행·새 필드가 없는 옛 데이터는 메모 없음. 모르는 가감 코드가 오면 식을 단정하지 않고 '자료 없음'만.
+const RISK_ADJ_TEXT = { high_vol: "변동성 -3", defensive: "방어주 +2", import_heavy: "수입 비중 -2" };
+const riskNote = x => {
+  if (!x || x.market_risk_basis !== "no_flow_data") return null;
+  const adj = Array.isArray(x.market_risk_adj) ? x.market_risk_adj.map(a => own(RISK_ADJ_TEXT, a)) : [null];
+  return adj.indexOf(null) >= 0 ? "자료 없음" : "자료 없음(" + ["중립 5점"].concat(adj).join(", ") + ")";
 };
 // ── 9번 점수 탭 순수 함수 끝 ──
 const Pill = ({
@@ -1074,6 +1083,10 @@ function App() {
     style: {
       marginTop: 6
     }
+  }, /*#__PURE__*/React.createElement("b", null, "수급위험"), ": 미국 종목과 그날 외국인 수급을 받지 못한 한국 종목은 수급 자료가 없어 중립 5점에 변동성 -3 · 방어주 +2 · 수입 비중 -2(환율 1,520원 이상)만 반영 · 상세 칸에 '자료 없음(중립 5점)'으로 표시"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 6
+    }
   }, /*#__PURE__*/React.createElement("b", null, "유형 B"), " (바닥회복): 펀더 20 · 가격매력 25 · 회복확인 25 · 수급반전 10 · 시장안정 10 · 손절거리 10 = 100점 · 20일 저점 이탈일(직전 20거래일 가장 낮은 저가보다 낮게 마감한 날)은 손절거리 0점"), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6
@@ -1144,7 +1157,7 @@ function App() {
     const tv3 = x.type_v3_0 || x.type;
     const drv = rowSummary(x, sortKey);
     const capNote = capLine(x);
-    const metrics = tv3 === "A" ? [["펀더", x.fundamental ?? "—", 20], ["시장추세", x.market_trend ?? "—", 15], ["정배열", x.alignment ?? "—", 15], ["이격도", x.disparity_score ?? "—", 15], ["거래량", x.volume ?? "—", 15], ["모멘텀", x.momentum ?? "—", 10], ["수급위험", x.market_risk ?? "—", 10]] : tv3 === "C" ? [["펀더", x.fundamental ?? "—", 15], ["가격안정", x.c_price_stability_score ?? "—", 20], ["박스안정", x.c_box_score ?? "—", 20], ["변동성수렴", x.c_contraction_score ?? "—", 15], ["거래량/돌파", x.c_volume_setup_score ?? "—", 15], ["시장안정", x.c_market_stability_score ?? "—", 10], ["손절", x.c_stop_risk_score ?? "—", 5]] : [["펀더", x.fundamental ?? "—", 20], ["가격매력", x.price_attraction ?? "—", 25], ["회복확인", x.recovery_score ?? "—", 25], ["수급반전", x.volume_flow ?? "—", 10], ["시장안정", x.market_stability ?? "—", 10], ["손절", x.stop_loss_score ?? "—", 10, tv3 === "B" && x.broke_low_20d ? "저점 이탈" : null]];
+    const metrics = tv3 === "A" ? [["펀더", x.fundamental ?? "—", 20], ["시장추세", x.market_trend ?? "—", 15], ["정배열", x.alignment ?? "—", 15], ["이격도", x.disparity_score ?? "—", 15], ["거래량", x.volume ?? "—", 15], ["모멘텀", x.momentum ?? "—", 10], ["수급위험", x.market_risk ?? "—", 10, riskNote(x)]] : tv3 === "C" ? [["펀더", x.fundamental ?? "—", 15], ["가격안정", x.c_price_stability_score ?? "—", 20], ["박스안정", x.c_box_score ?? "—", 20], ["변동성수렴", x.c_contraction_score ?? "—", 15], ["거래량/돌파", x.c_volume_setup_score ?? "—", 15], ["시장안정", x.c_market_stability_score ?? "—", 10], ["손절", x.c_stop_risk_score ?? "—", 5]] : [["펀더", x.fundamental ?? "—", 20], ["가격매력", x.price_attraction ?? "—", 25], ["회복확인", x.recovery_score ?? "—", 25], ["수급반전", x.volume_flow ?? "—", 10], ["시장안정", x.market_stability ?? "—", 10], ["손절", x.stop_loss_score ?? "—", 10, tv3 === "B" && x.broke_low_20d ? "저점 이탈" : null]];
     return /*#__PURE__*/React.createElement("div", {
       key: id,
       id: "row-" + id

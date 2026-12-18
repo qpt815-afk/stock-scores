@@ -501,7 +501,8 @@ def load_inputs(path="inputs.csv", today=None):
     · op_profit_yoy: 자동 수집(DART·Yahoo)과 직전값 이월이 모두 실패했을 때만 쓰는 최후 폴백.
       yoy_as_of 기준 CSV_YOY_MAX_AGE_DAYS가 지났거나 기준일이 없으면 버린다.
       lock=1이면 fund_source='lock'으로 자동 수집보다 우선(정말 고정해야 할 종목만).
-    · foreign_flow 열은 읽지 않는다(수급은 자동 수집 전용, 실패 시 neutral).
+    · foreign_flow·flow_net5·flow_as_of 열은 읽지 않는다(수급과 수집 날짜는 자동 수집 전용, 실패 시 neutral).
+      수집 날짜가 새면 수집이 실패한 행이 market_risk_basis 'foreign_flow'(외국인 수급 반영)로 잘못 보인다(8번).
     · high_vol·defensive·import_heavy·bonus 플래그는 그대로 사용."""
     d = {}
     if not os.path.exists(path):
@@ -515,7 +516,8 @@ def load_inputs(path="inputs.csv", today=None):
         if not t:
             continue
         row = {k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in r.items() if k}
-        row.pop("foreign_flow", None)
+        for k in ("foreign_flow", "flow_net5", "flow_as_of"):
+            row.pop(k, None)
         if row.get("op_profit_yoy") not in (None, "", "NA"):
             asof = row.get("yoy_as_of") or ""
             age = _age_days(asof, today)
@@ -570,6 +572,20 @@ def carry_fundamentals(stocks, inp, old_rows, today=None, origins=("dart", "yaho
         inp[t] = cur
         n += 1
     return n
+
+def foreign_flow_fallback(kr_stocks, inp, filled):
+    """외국인 수급이 절반 미만 성공(filled < 종목 수의 절반)이면 전 종목 중립 + 수집 날짜·합계(flow_as_of·flow_net5) 삭제 → 'failed'.
+    아니면 'ok'(아무것도 바꾸지 않는다). 지운 행은 build_row 의 market_risk_basis 가 'no_flow_data'(8번).
+    main 이 수급 수집 직후에 부른다(발굴 탭 gems_timing._foreign_flow 에도 같은 처리가 있다)."""
+    if not kr_stocks or filled >= 0.5 * len(kr_stocks):
+        return "ok"
+    print(f"::warning::외국인 수급 자동수집 {filled}/{len(kr_stocks)}종목 — 전 종목 중립 처리")
+    for s in kr_stocks:
+        row = inp.get(s["ticker"])
+        if row:
+            row["foreign_flow"] = "neutral"
+            row.pop("flow_net5", None); row.pop("flow_as_of", None)
+    return "failed"
 
 # ════════════════════════════════════════════════════════════════
 # v2.9 점수 규칙 — A(추세추종) / B(바닥회복) / NONE(검토제외) + 보수적 게이트
@@ -656,15 +672,31 @@ def recovery_signal(h):
     if h.get("ret5") is not None and h["ret5"] > 0: sig += 1
     return sig
 
-def market_risk(flow, high_vol, defensive, import_heavy, usdkrw, scale20=True):
-    # v2.9: 수급/위험 (cap 10). 중립 5, 외국인 매수+방어주면 만점. flow는 매일 자동 수집.
+# 수급위험 가감 — 행의 market_risk_adj 에 이 순서로 적는다(8번). 외국인 수급(매수 +3 · 매도 -3)은 수급 자체라 이 목록이 아니다.
+MARKET_RISK_ADJ = (("high_vol", -3), ("defensive", 2), ("import_heavy", -2))
+
+def market_risk_parts(flow, high_vol, defensive, import_heavy, usdkrw, scale20=True):
+    """수급위험 점수와 실제로 가감한 항목 목록(market_risk_adj)을 한 곳에서 만든다(8번 — 점수와 목록이 어긋나지 않게).
+    수입 비중(import_heavy)은 A 공식(scale20)에서 환율 1,520원 이상일 때만 — B·C·검토제외의 레거시 값(scale20=False)에는 없다."""
     s = 5
     if flow == "sell": s -= 3
     elif flow == "buy": s += 3
-    if high_vol: s -= 3
-    if defensive: s += 2
-    if scale20 and import_heavy and usdkrw and usdkrw >= 1520: s -= 2
-    return max(0, min(10, s))
+    hit = {"high_vol": bool(high_vol), "defensive": bool(defensive),
+           "import_heavy": bool(scale20 and import_heavy and usdkrw and usdkrw >= 1520)}
+    s += sum(d for k, d in MARKET_RISK_ADJ if hit[k])
+    return max(0, min(10, s)), [k for k, _ in MARKET_RISK_ADJ if hit[k]]
+
+def market_risk(flow, high_vol, defensive, import_heavy, usdkrw, scale20=True):
+    # v2.9: 수급/위험 (cap 10). 중립 5, 외국인 매수+방어주면 만점. flow는 매일 자동 수집.
+    return market_risk_parts(flow, high_vol, defensive, import_heavy, usdkrw, scale20)[0]
+
+def market_risk_basis(market, c):
+    """수급위험의 근거(8번 행 필드 market_risk_basis): 그 행에 이번 실행의 외국인 수급 신호가 있었으면 'foreign_flow',
+    없었으면 'no_flow_data'(중립 5점에 가감만). 판정은 inp 의 수집 날짜(flow_as_of)로 한다 — foreign_flow.enrich 가 성공한
+    종목에만 쓰고, 절반 미만 성공이면 foreign_flow_fallback 이 지우고, load_inputs 는 읽지 않는다. 미국은 자료가 없어 늘 'no_flow_data'."""
+    if market == "kr" and c.get("flow_as_of") and c.get("foreign_flow") in ("buy", "sell", "neutral"):
+        return "foreign_flow"
+    return "no_flow_data"
 
 def pos_52w(price, lo, hi):
     # v2.4: cap 22.
@@ -1038,11 +1070,13 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
     sl_b = 0 if broke else stop_loss_score_B(slp)
     typ3 = classify_v3(h, m, slp)                      # A / B / C / EXCLUDE
 
-    # 레거시 B 표시 필드(기존 프론트가 읽던 키) — B·C·EXCLUDE 행에 부착
+    # 레거시 B 표시 필드(기존 프론트가 읽던 키) — B·C·EXCLUDE 행에 부착. 수급위험 가감 목록(risk_adj)은 그 행의
+    # market_risk 를 만든 계산 그대로 행에 싣는다(A 는 아래 A 공식의 것으로 바꾼다).
+    legacy_risk, risk_adj = market_risk_parts(flow, flag("high_vol"), flag("defensive"), False, fx, False)
     legacy_b = {"pos_52w": pos_52w(h["close"], h["lo52"], h["hi52"]),
                 "drawdown": drawdown_score(h["close"], h["hi52"]),
                 "momentum": momentum_B(h["chg_pct"]),
-                "market_risk": market_risk(flow, flag("high_vol"), flag("defensive"), False, fx, False)}
+                "market_risk": legacy_risk}
     cf = {"c_score_total": None, "c_price_stability_score": None, "c_box_score": None,
           "c_contraction_score": None, "c_volume_setup_score": None,
           "c_market_stability_score": None, "c_stop_risk_score": None}
@@ -1055,7 +1089,7 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
         # 미국 환율 페널티와 시장약세 상한 69는 이와 따로 붙는다.
         al = alignment_score(h["close"], h["ma20"], h["ma60"]); v = volume_score(h["vol"], h["avg_vol20"], up)
         mt = mkt["score"] if mkt else 8; mom = momentum_A(h["chg_pct"])
-        r = market_risk(flow, flag("high_vol"), flag("defensive"), flag("import_heavy"), fx, True)
+        r, risk_adj = market_risk_parts(flow, flag("high_vol"), flag("defensive"), flag("import_heavy"), fx, True)
         comp = {"fundamental": f, "market_trend": mt, "disparity_score": dsc, "alignment": al,
                 "volume": v, "trend_health": dsc+al+v, "momentum": mom, "market_risk": r, "recovery": rec_n}
         total = (f + mt + dsc + al + v + mom + r) if f is not None else None
@@ -1137,6 +1171,10 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
         "fund_as_of": c.get("fund_as_of") if yoy is not None else None,
         "fund_period": c.get("fund_period") if yoy is not None else None,
         "foreign_flow": flow if market == "kr" else None,
+        # 수급위험의 근거와 실제 가감(8번, 점수는 그대로): 이번 실행의 외국인 수급 신호가 있었나('foreign_flow' | 'no_flow_data' —
+        # 미국은 늘 no_flow_data) · 가감 목록(고정 순서 high_vol -3 · defensive +2 · import_heavy -2, 없으면 [])
+        "market_risk_basis": market_risk_basis(market, c),
+        "market_risk_adj": risk_adj,
         **comp,
         "total": round(total) if total is not None else None,
         "total_before_cap": total_before_cap,        # 상한 전 합계(환율 페널티 포함, total 과 같은 반올림) — 화면 설명 줄용
@@ -1471,22 +1509,15 @@ def main():
     if kr_carry:
         print(f"펀더 이월: 한국 {kr_carry}종목 직전값 사용")
 
-    # 외국인 수급(네이버 모바일 JSON) → foreign_flow. 절반 미만 성공이면 전 종목 중립.
-    kr_flow, flow_status = 0, "ok"
+    # 외국인 수급(네이버 모바일 JSON) → foreign_flow. 절반 미만 성공이면 전 종목 중립(foreign_flow_fallback).
+    kr_flow = 0
     try:
         import foreign_flow
         kr_flow = foreign_flow.enrich(kr_stocks, inp, CONFIRMED.get("kr"))
     except Exception as e:
         print(f"  ! 외국인 수급 모듈 오류: {e}")
     print(f"외국인 수급: 한국 {kr_flow}/{len(kr_stocks)}종목 자동 반영")
-    if kr_stocks and kr_flow < 0.5 * len(kr_stocks):
-        flow_status = "failed"
-        print(f"::warning::외국인 수급 자동수집 {kr_flow}/{len(kr_stocks)}종목 — 전 종목 중립 처리")
-        for s in kr_stocks:
-            row = inp.get(s["ticker"])
-            if row:
-                row["foreign_flow"] = "neutral"
-                row.pop("flow_net5", None); row.pop("flow_as_of", None)
+    flow_status = foreign_flow_fallback(kr_stocks, inp, kr_flow)
 
     candles = {}  # 캔들차트용 종목 OHLC 모음 (candles.json)
     kr_mkt = index_trend("^KS11", "kr")   # v2.9: 시장지수 추세(코스피) — A 시장약세 게이트·B 시장안정 입력
