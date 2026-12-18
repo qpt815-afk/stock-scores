@@ -636,6 +636,17 @@ def recovery_items(h):
     if h.get("ret5") is not None and h["ret5"] > 0: it.append("5일수익률>0")
     return it
 
+def recovery_conditions(h):
+    # 표시용: 충족한 '실제' 회복 조건 이름(0~2개) → 행의 recovery_conditions·recovery_condition_count.
+    # 옛 3신호 중 'MA5 > 직전 MA5'는 (오늘 종가 − 5봉 전 종가)/5 > 0, 곧 '5일 등락률>0'과 수식상 같은 조건이라
+    # 실제 조합은 4가지뿐이다(옛 개수 0·1·2·3 = 없음·종가>5일선만·5일 등락률>0만·둘 다).
+    # 5일 등락률 하나로 판정해 부동소수 합산 순서로 두 신호가 갈릴 여지를 없앤다.
+    # 점수·게이트는 옛 개수(recovery_signal)를 그대로 쓴다 — 배포된 앱과 backtest/ledger.py가 recovery_signal_count를 읽는다.
+    it = []
+    if h.get("ma5") and h["close"] > h["ma5"]: it.append("종가>5일선")
+    if h.get("ret5") is not None and h["ret5"] > 0: it.append("5일 등락률>0")
+    return it
+
 def recovery_score_B(n):
     # v2.9: 회복확인을 독립 점수로 분리 (cap 25). 신호 1개는 게이트에서 watch까지만 허용.
     return {0: 0, 1: 8, 2: 18, 3: 25}.get(n, 0)
@@ -902,12 +913,14 @@ def final_gate_v3(typ3, total, h, m, rec, slp, mkt_weak, up, disp, market="kr"):
     if total is None:
         return "pending", GATE_LABEL_V3["pending"], "영업이익 YoY 데이터 없음"
     if typ3 == "B":
-        if rec == 0: return "below", GATE_LABEL_V3["below"], "회복 신호 0개 — 아직 하락 중"
-        if rec == 1: return "watch", GATE_LABEL_V3["watch"], "회복 신호 1개 — 회복초기, 기준충족 보류"
+        # 판정은 옛 회복 개수(rec, 0~3) 그대로. 회복 1개 = 종가>5일선만, 2개 이상 = 5일 등락률>0(recovery_conditions 참고).
+        # 사유에는 개수·분수를 쓰지 않는다: 사유는 다음 실행부터 배포된 앱(옛 화면 '회복 n/3')과 발굴 탭에도 그대로 보인다.
+        if rec == 0: return "below", GATE_LABEL_V3["below"], "회복 조건 미충족 — 아직 하락 중"
+        if rec == 1: return "watch", GATE_LABEL_V3["watch"], "회복 조건 중 종가>5일선만 충족 — 회복초기, 기준충족 보류"
         if slp is not None and slp > p["b_slp_max"]:
             return "risk", "손절폭과대", f"회복은 확인됐으나 손절폭 {slp}%가 {p['b_slp_max']}% 초과"
         if total >= p["b_ok_cut"] and rec >= 2 and (slp is not None and slp <= p["b_slp_max"]):
-            return "ok", GATE_LABEL_V3["ok"], f"B유형 회복확인({rec}개)·점수({total})·손절폭 조건 충족"
+            return "ok", GATE_LABEL_V3["ok"], f"B유형 회복확인(5일 등락률>0)·점수({total})·손절폭 조건 충족"
         if slp is None: return "below", GATE_LABEL_V3["below"], "손절폭 데이터 부족 — 기준충족 보류"
         return "below", GATE_LABEL_V3["below"], f"B유형 기준점수({p['b_ok_cut']}) 미달 (현재 {total})"
     if typ3 == "A":
@@ -949,6 +962,7 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
     rl20, slp = stop_loss_calc(h["close"], h.get("ohlc"))
     rec_n = recovery_signal(h)
     rec_items = recovery_items(h)
+    rec_conds = recovery_conditions(h)
     mkt_weak = bool(mkt and mkt.get("weak"))
     m = box_vol_metrics(h)
     typ3 = classify_v3(h, m, slp)                      # A / B / C / EXCLUDE
@@ -1046,6 +1060,8 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
         "gate_reason": reason,
         "recovery_signal_count": rec_n,
         "recovery_signal_items": rec_items,
+        "recovery_conditions": rec_conds,            # 실제 회복 조건 이름(종가>5일선 · 5일 등락률>0) — 화면 표시용
+        "recovery_condition_count": len(rec_conds),  # 0~2
         "stop_loss_pct": slp,
         "recent_low_20d": rl20,
         "stop_loss_gate": slg,

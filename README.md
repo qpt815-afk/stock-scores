@@ -58,6 +58,8 @@
 ## 출력의 감사용 필드
 
 - 행: `op_profit_yoy`, `fund_source`(dart·yahoo·carry·csv·lock), `fund_as_of`, `fund_period`, `foreign_flow`.
+- 회복 조건(행, 화면은 유형 B만 표시): `recovery_conditions`(충족한 실제 조건 이름 `종가>5일선`·`5일 등락률>0`)와 `recovery_condition_count`(0~2). 유형 B 회복확인 점수는 종가>5일선만 8점, 5일 등락률>0만 18점, 둘 다 25점이고, 기준충족에는 5일 등락률>0이 필요하다. 회복 조건 미충족은 대기, 종가>5일선만이면 회복초기(상한 59점).
+  - 옛 3신호 `recovery_signal_count`(0~3)는 배포된 앱과 `backtest/ledger.py`가 읽어 그대로 두고, `recovery_signal_items`도 기존 필드라 그대로 둔다. 그중 '5일선 상향전환'은 '5일 등락률>0'과 수식상 같은 조건이라 옛 개수 0·1·2·3은 없음·종가>5일선만·5일 등락률>0만·둘 다이다. 새 필드는 5일 등락률 하나로 판정한다.
 - 최상위: `session`(시장별 확정 세션·장중 여부), `trade_date`, `fx_source`, `foreign_flow_status`, `ranking_source`, `data_quality`, `health`.
 
 ## 품질 점검

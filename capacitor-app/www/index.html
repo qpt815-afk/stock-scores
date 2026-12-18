@@ -157,6 +157,7 @@
   .kv .k{ font-size:11px; color:var(--muted); }
   .kv .v{ font-size:13px; font-weight:700; color:var(--text); }
   .dnote{ color:#c4c9d2; line-height:1.55; }
+  .dline{ color:var(--muted); margin-bottom:6px; }
   .star{ color:var(--gold); font-size:12px; margin-right:1px; }
 
   /* ── v3.4 관심종목 · 알림 · 온보딩 ───────────────────────────── */
@@ -691,6 +692,13 @@ const GATE_ORDER = { ok: 0, breakout_watch: 1, setup: 1, watch: 1, hot: 2, below
 const chgColor = c => c >= 0 ? "#ec4d4d" : "#4d82e6";
 const fmt = n => typeof n === "number" ? n.toLocaleString() : n;
 const typeLabel = t => t === "A" ? "추세추종형" : "바닥회복형";
+// 유형 B 회복 조건 2개(종가>5일선 · 5일 등락률>0). 새 필드(recovery_conditions·recovery_condition_count)가 없는 옛 데이터는
+// 옛 3신호 개수에서 환산한다 — '5일선 상향전환'은 '5일 등락률>0'과 같은 조건이라 옛 개수 0·1·2·3 = 없음·종가>5일선만·5일 등락률>0만·둘 다.
+const recConds = x => Array.isArray(x.recovery_conditions)
+  ? { ma5: x.recovery_conditions.includes("종가>5일선"), r5: x.recovery_conditions.includes("5일 등락률>0") }
+  : { ma5: x.recovery_signal_count === 1 || x.recovery_signal_count === 3, r5: x.recovery_signal_count >= 2 };
+const recCount = x => x.recovery_condition_count ?? [0, 1, 1, 2][x.recovery_signal_count] ?? 0;
+const recLine = x => { const c = recConds(x); return "회복 조건: 종가>5일선 " + (c.ma5 ? "✓" : "✗") + " · 5일 등락률>0 " + (c.r5 ? "✓" : "✗"); };
 const Pill = ({
   gate,
   label
@@ -1000,7 +1008,11 @@ function App() {
     style: {
       marginTop: 6
     }
-  }, /*#__PURE__*/React.createElement("b", null, "기준충족"), " = 유형 A: 한국 60점·미국 70점 이상. 유형 B: 회복신호 2개 이상에 한국 70점·손절폭 10% 이내, 미국 65점·손절폭 15% 이내(v3.1 — 시장별 기준). 유형 C: 75점 이상이면서 거래량을 동반해 박스 상단을 돌파한 경우. A·B·C 어디에도 해당하지 않으면 검토제외. 회복신호 0개는 대기, 1개는 회복초기. 유형 A 고점 과열은 과열주의. 미국 종목은 환율이 1,490원 이상일 때 페널티 차감(원화 약세=감점). 외부 차감이라 총점은 100을 넘지 않아요. (참고용 정보이며 투자 권유가 아닙니다.)"), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("b", null, "회복확인"), ": 종가>5일선만 8점, 5일 등락률>0만 18점, 둘 다 25점 · 기준충족은 5일 등락률>0 필요"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 6
+    }
+  }, /*#__PURE__*/React.createElement("b", null, "기준충족"), " = 유형 A: 한국 60점·미국 70점 이상. 유형 B: 5일 등락률>0에 한국 70점·손절폭 10% 이내, 미국 65점·손절폭 15% 이내(v3.1부터 시장별 기준). 유형 C: 75점 이상이면서 거래량을 동반해 박스 상단을 돌파한 경우. A·B·C 어디에도 해당하지 않으면 검토제외. 회복 조건 미충족은 대기, 종가>5일선만이면 회복초기(상한 59점). 유형 A 고점 과열은 과열주의. 미국 종목은 환율이 1,490원 이상일 때 페널티 차감(원화 약세=감점). 외부 차감이라 총점은 100을 넘지 않아요. (참고용 정보이며 투자 권유가 아닙니다.)"), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6
     }
@@ -1058,7 +1070,7 @@ function App() {
     const s = STATUS[x.gate_v3_0] || STATUS[x.gate] || STATUS.pending;
     const star = x.disparity < -8;
     const tv3 = x.type_v3_0 || x.type;
-    const drv = x.total == null ? `데이터대기` : tv3 === "A" ? `유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === "B" ? `유형B · 회복 ${x.recovery_signal_count ?? 0}/3 · 손절 ${x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—"}` : tv3 === "C" ? `유형C 박스권 · 폭 ${x.range20_pct ?? "—"}% · 위치 ${x.box_position_pct ?? "—"}%` : `검토제외 · ${x.exclude_reason || "조건 미달"}`;
+    const drv = x.total == null ? `데이터대기` : tv3 === "A" ? `유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === "B" ? `유형B · 회복 ${recCount(x)}/2 · 손절 ${x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—"}` : tv3 === "C" ? `유형C 박스권 · 폭 ${x.range20_pct ?? "—"}% · 위치 ${x.box_position_pct ?? "—"}%` : `검토제외 · ${x.exclude_reason || "조건 미달"}`;
     const metrics = tv3 === "A" ? [["펀더", x.fundamental ?? "—", 20], ["시장추세", x.market_trend ?? "—", 15], ["정배열", x.alignment ?? "—", 15], ["이격도", x.disparity_score ?? "—", 15], ["거래량", x.volume ?? "—", 15], ["모멘텀", x.momentum ?? "—", 10], ["수급위험", x.market_risk ?? "—", 10]] : tv3 === "C" ? [["펀더", x.fundamental ?? "—", 15], ["가격안정", x.c_price_stability_score ?? "—", 20], ["박스안정", x.c_box_score ?? "—", 20], ["변동성수렴", x.c_contraction_score ?? "—", 15], ["거래량/돌파", x.c_volume_setup_score ?? "—", 15], ["시장안정", x.c_market_stability_score ?? "—", 10], ["손절", x.c_stop_risk_score ?? "—", 5]] : [["펀더", x.fundamental ?? "—", 20], ["가격매력", x.price_attraction ?? "—", 25], ["회복확인", x.recovery_score ?? "—", 25], ["수급반전", x.volume_flow ?? "—", 10], ["시장안정", x.market_stability ?? "—", 10], ["손절", x.stop_loss_score ?? "—", 10]];
     return /*#__PURE__*/React.createElement("div", {
       key: id,
@@ -1121,7 +1133,9 @@ function App() {
       className: "k"
     }, "환율"), /*#__PURE__*/React.createElement("span", {
       className: "v"
-    }, x.fx_penalty))), /*#__PURE__*/React.createElement("div", {
+    }, x.fx_penalty))), tv3 === "B" && x.total != null && /*#__PURE__*/React.createElement("div", {
+      className: "dline"
+    }, recLine(x)), /*#__PURE__*/React.createElement("div", {
       className: "dnote"
     }, x.gate_reason || (x.gate === "ok" && "✅ 기준충족 — 점수 기준을 충족했습니다(참고용).") || (x.gate === "hot" && "⚠️ 과열주의 — 종합점수는 높지만 이격도가 과열입니다.") || (x.gate === "below" && "대기 — 점수 기준 미달 구간.") || (x.gate === "pending" && "데이터대기 — 영업이익(펀더멘털) 데이터 산정 전."))));
   })), /*#__PURE__*/React.createElement("div", {
