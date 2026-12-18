@@ -407,6 +407,9 @@ def fetch_history(sym, market, candle_days=120):
     yr = [b for b in bars if b[0] > cutoff]
     highs = [b[2] for b in yr if b[2] is not None] or [b[4] for b in yr]
     lows = [b[3] for b in yr if b[3] is not None] or [b[4] for b in yr]
+    # 20일 저점 이탈 판정 기준: 오늘을 뺀 직전 20봉 저가의 최저(반올림 전). 저가가 없는 봉(_bars 가 시·고·저를 버린
+    # 봉 포함)은 종가를 쓴다. ohlc 는 시·고·저가 모두 있는 봉만 담아 날짜가 빠질 수 있으므로 확정 봉 전체에서 센다.
+    prior_low = min((b[3] if b[3] is not None else b[4]) for b in bars[-21:-1])
     last_vol = bars[-1][5] if bars[-1][5] is not None else (vols[-1] if vols else None)
     return {
         "close": closes[-1], "prev": closes[-2],
@@ -417,6 +420,7 @@ def fetch_history(sym, market, candle_days=120):
         "ret5": (closes[-1]-closes[-6])/closes[-6]*100 if len(closes) >= 6 else None,
         "hi52": max(max(highs), closes[-1]),
         "lo52": min(min(lows), closes[-1]),
+        "prior_low_20d": prior_low,
         "vol": last_vol,
         "avg_vol5": (sum(vols[-5:])/5) if len(vols) >= 5 else None,
         "avg_vol20": (sum(vols[-20:])/20) if len(vols) >= 20 else None,
@@ -802,12 +806,14 @@ def _has_korean(s):
 # v3.0 — C유형(박스권/수렴/돌파대기) 신설 + EXCLUDE(검토제외, total 0) 4분류
 # ════════════════════════════════════════════════════════════════
 def box_vol_metrics(h):
-    """OHLC·거래량에서 박스권/변동성/거래량 지표 계산."""
+    """OHLC·거래량에서 박스권/변동성/거래량 지표 계산.
+    broke_low(20일 저점 이탈) = 오늘 종가 < 오늘을 뺀 직전 20봉 저가의 최저(prior_low_20d, 반올림 전 값끼리 · 같으면 이탈 아님).
+    예전에는 오늘 저가를 넣은 20봉 최저(recent_low_20d, 2자리 반올림)와 비교해 거의 성립하지 않았다(오늘 저가 ≤ 오늘 종가)."""
     ohlc = h.get("ohlc") or []; close = h["close"]
     o = {"recent_high_20d": None, "recent_low_20d": None, "previous_high_20d": None,
          "range20_pct": None, "range60_pct": None, "box_position_pct": None, "ma_spread_pct": None,
          "vol_ratio": None, "vol5_ratio": None, "near_box_top": False, "breakout_signal": False,
-         "volume_compression": False, "broke_low": False}
+         "volume_compression": False, "broke_low": False, "prior_low_20d": None}
     if h.get("ma20") and h.get("ma60") and close:
         o["ma_spread_pct"] = round(abs(h["ma20"]-h["ma60"])/close*100, 2)
     last20 = ohlc[-20:]
@@ -816,11 +822,16 @@ def box_vol_metrics(h):
         o["recent_high_20d"] = round(rh, 2); o["recent_low_20d"] = round(rl, 2)
         if rh > rl: o["box_position_pct"] = round((close-rl)/(rh-rl)*100, 1)
         if close: o["range20_pct"] = round((rh-rl)/close*100, 2)
-        o["broke_low"] = close < rl
     prev20 = ohlc[-21:-1]
+    pl = h.get("prior_low_20d")          # fetch_history 가 확정 봉에서 센 값
     if len(prev20) >= 10:
         ph = max(c[1] for c in prev20); o["previous_high_20d"] = round(ph, 2)
         o["near_box_top"] = close >= ph*0.95
+        if pl is None:                   # 키가 없는 히스토리(발굴 탭 시험의 가짜 등)는 ohlc 의 직전 20봉 저가로
+            pl = min(c[2] for c in prev20)
+    if pl is not None:
+        o["prior_low_20d"] = pl
+        o["broke_low"] = close < pl
     last60 = ohlc[-60:]
     if len(last60) >= 30 and close:
         o["range60_pct"] = round((max(c[1] for c in last60)-min(c[2] for c in last60))/close*100, 2)
@@ -965,6 +976,10 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
     rec_conds = recovery_conditions(h)
     mkt_weak = bool(mkt and mkt.get("weak"))
     m = box_vol_metrics(h)
+    broke = m["broke_low"]                             # 20일 저점 이탈일(종가 < 오늘을 뺀 직전 20봉 저가의 최저)
+    # 이탈일에는 손절폭(최근 20일 저점, 정의는 그대로)에 오늘의 새 저가가 들어가 아주 작게 나온다 → B 공식의 손절거리 점수는 0점.
+    # EXCLUDE 의 raw_total_before_exclude(B 공식)도 같다. stop_loss_gate·stop_loss_reason 은 손절폭 값 그대로 둔다.
+    sl_b = 0 if broke else stop_loss_score_B(slp)
     typ3 = classify_v3(h, m, slp)                      # A / B / C / EXCLUDE
 
     # 레거시 B 표시 필드(기존 프론트가 읽던 키) — B·C·EXCLUDE 행에 부착
@@ -986,7 +1001,7 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
         total = (f + mt + dsc + al + v + mom + r) if f is not None else None
     elif typ3 == "B":
         pa = price_attraction_B(h["close"], h["lo52"], h["hi52"]); rs = recovery_score_B(rec_n)
-        vf = volume_flow_B(h["vol"], h["avg_vol20"], up, flow); ms = market_stability_B(mkt); sl = stop_loss_score_B(slp)
+        vf = volume_flow_B(h["vol"], h["avg_vol20"], up, flow); ms = market_stability_B(mkt); sl = sl_b
         comp = {"fundamental": f, "price_attraction": pa, "recovery_score": rs, "volume_flow": vf,
                 "market_stability": ms, "stop_loss_score": sl, "recovery": rec_n, "disparity_score": dsc, **legacy_b}
         total = (f + pa + rs + vf + ms + sl) if f is not None else None
@@ -1004,7 +1019,7 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
     else:  # EXCLUDE — C 점수표로 억지 평가하지 않고, v2.9식 점수만 raw로 보존
         if f is not None:
             _raw = (f + price_attraction_B(h["close"], h["lo52"], h["hi52"]) + recovery_score_B(rec_n)
-                    + volume_flow_B(h["vol"], h["avg_vol20"], up, flow) + market_stability_B(mkt) + stop_loss_score_B(slp))
+                    + volume_flow_B(h["vol"], h["avg_vol20"], up, flow) + market_stability_B(mkt) + sl_b)
             _raw += (fx_penalty(fx) if market == "us" else 0)
             raw_before = round(_raw)
         exc_code, exc_text = exclude_reason(h, m, slp, mkt_weak)
@@ -1022,6 +1037,10 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
         total = 0                                       # EXCLUDE 최종 0점 덮어쓰기
     else:
         code, label, reason = final_gate_v3(typ3, total, h, m, rec_n, slp, mkt_weak, up, disp, market)
+        if typ3 == "B" and broke and code != "pending":
+            # 배포된 앱(v3.6)에서도 손절 0점의 이유가 보이게 사유 끝에 붙인다. 이탈일 B 는 수식상 늘 회복 0개·대기다
+            # (종가 < 직전 20봉 최저 ≤ 그 봉들의 종가 → 종가 < 5일선, 5일 등락 < 0). 데이터대기는 보일 점수가 없어 그대로.
+            reason = reason + " · " + EXCLUDE_TEXT["BROKEN_LOW"]
     if typ3 == "C": c_reason = reason
 
     slg, slr = stop_loss_gate(slp, market)
@@ -1064,6 +1083,8 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
         "recovery_condition_count": len(rec_conds),  # 0~2
         "stop_loss_pct": slp,
         "recent_low_20d": rl20,
+        "prior_low_20d": round(m["prior_low_20d"], 2) if m["prior_low_20d"] is not None else None,   # 오늘을 뺀 직전 20봉 저가 최저(표시용)
+        "broke_low_20d": broke,                      # 20일 저점 이탈일(종가 < 직전 20봉 저가 최저, 반올림 전 값끼리)
         "stop_loss_gate": slg,
         "stop_loss_reason": slr,
         "market_trend_gate": mtg,

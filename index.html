@@ -1007,7 +1007,7 @@ function App() {
     style: {
       marginTop: 6
     }
-  }, /*#__PURE__*/React.createElement("b", null, "유형 B"), " (바닥회복): 펀더 20 · 가격매력 25 · 회복확인 25 · 수급반전 10 · 시장안정 10 · 손절거리 10 = 100점"), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("b", null, "유형 B"), " (바닥회복): 펀더 20 · 가격매력 25 · 회복확인 25 · 수급반전 10 · 시장안정 10 · 손절거리 10 = 100점 · 20일 저점 이탈일(직전 20거래일 가장 낮은 저가보다 낮게 마감한 날)은 손절거리 0점"), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6
     }
@@ -1073,8 +1073,8 @@ function App() {
     const s = STATUS[x.gate_v3_0] || STATUS[x.gate] || STATUS.pending;
     const star = x.disparity < -8;
     const tv3 = x.type_v3_0 || x.type;
-    const drv = x.total == null ? `데이터대기` : tv3 === "A" ? `유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === "B" ? `유형B · 회복 ${recCount(x)}/2 · 손절 ${x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—"}` : tv3 === "C" ? `유형C 박스권 · 폭 ${x.range20_pct ?? "—"}% · 위치 ${x.box_position_pct ?? "—"}%` : `검토제외 · ${x.exclude_reason || "조건 미달"}`;
-    const metrics = tv3 === "A" ? [["펀더", x.fundamental ?? "—", 20], ["시장추세", x.market_trend ?? "—", 15], ["정배열", x.alignment ?? "—", 15], ["이격도", x.disparity_score ?? "—", 15], ["거래량", x.volume ?? "—", 15], ["모멘텀", x.momentum ?? "—", 10], ["수급위험", x.market_risk ?? "—", 10]] : tv3 === "C" ? [["펀더", x.fundamental ?? "—", 15], ["가격안정", x.c_price_stability_score ?? "—", 20], ["박스안정", x.c_box_score ?? "—", 20], ["변동성수렴", x.c_contraction_score ?? "—", 15], ["거래량/돌파", x.c_volume_setup_score ?? "—", 15], ["시장안정", x.c_market_stability_score ?? "—", 10], ["손절", x.c_stop_risk_score ?? "—", 5]] : [["펀더", x.fundamental ?? "—", 20], ["가격매력", x.price_attraction ?? "—", 25], ["회복확인", x.recovery_score ?? "—", 25], ["수급반전", x.volume_flow ?? "—", 10], ["시장안정", x.market_stability ?? "—", 10], ["손절", x.stop_loss_score ?? "—", 10]];
+    const drv = x.total == null ? `데이터대기` : tv3 === "A" ? `유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === "B" ? (x.broke_low_20d ? `유형B · 20일 저점 이탈 · 회복 ${recCount(x)}/2` : `유형B · 회복 ${recCount(x)}/2 · 손절 ${x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—"}`) : tv3 === "C" ? `유형C 박스권 · 폭 ${x.range20_pct ?? "—"}% · 위치 ${x.box_position_pct ?? "—"}%` : `검토제외 · ${x.exclude_reason || "조건 미달"}`;
+    const metrics = tv3 === "A" ? [["펀더", x.fundamental ?? "—", 20], ["시장추세", x.market_trend ?? "—", 15], ["정배열", x.alignment ?? "—", 15], ["이격도", x.disparity_score ?? "—", 15], ["거래량", x.volume ?? "—", 15], ["모멘텀", x.momentum ?? "—", 10], ["수급위험", x.market_risk ?? "—", 10]] : tv3 === "C" ? [["펀더", x.fundamental ?? "—", 15], ["가격안정", x.c_price_stability_score ?? "—", 20], ["박스안정", x.c_box_score ?? "—", 20], ["변동성수렴", x.c_contraction_score ?? "—", 15], ["거래량/돌파", x.c_volume_setup_score ?? "—", 15], ["시장안정", x.c_market_stability_score ?? "—", 10], ["손절", x.c_stop_risk_score ?? "—", 5]] : [["펀더", x.fundamental ?? "—", 20], ["가격매력", x.price_attraction ?? "—", 25], ["회복확인", x.recovery_score ?? "—", 25], ["수급반전", x.volume_flow ?? "—", 10], ["시장안정", x.market_stability ?? "—", 10], ["손절", x.stop_loss_score ?? "—", 10, tv3 === "B" && x.broke_low_20d ? "저점 이탈" : null]];
     return /*#__PURE__*/React.createElement("div", {
       key: id,
       id: "row-" + id
@@ -1123,14 +1123,16 @@ function App() {
       className: "dtop"
     }, "종합 ", x.total ?? "—", "점 · 현재가 ", cur, fmt(x.close), " · 등락 ", x.chg_pct >= 0 ? "+" : "", x.chg_pct, "%"), candleData && candleData.stocks && candleData.stocks[x.ticker] && /*#__PURE__*/React.createElement(CandleChart, { ohlc: candleData.stocks[x.ticker] }), x.total != null && /*#__PURE__*/React.createElement("div", {
       className: "dgrid"
-    }, metrics.map(([k, v, mx]) => /*#__PURE__*/React.createElement("div", {
+    }, metrics.map(([k, v, mx, note]) => /*#__PURE__*/React.createElement("div", {
       className: "kv",
       key: k
     }, /*#__PURE__*/React.createElement("span", {
       className: "k"
     }, k), /*#__PURE__*/React.createElement("span", {
       className: "v"
-    }, v, "/", mx))), market === "us" && x.fx_penalty !== 0 && /*#__PURE__*/React.createElement("div", {
+    }, v, "/", mx), note && /*#__PURE__*/React.createElement("span", {
+      className: "k"
+    }, note))), market === "us" && x.fx_penalty !== 0 && /*#__PURE__*/React.createElement("div", {
       className: "kv"
     }, /*#__PURE__*/React.createElement("span", {
       className: "k"
