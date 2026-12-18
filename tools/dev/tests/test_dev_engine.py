@@ -1264,5 +1264,528 @@ class SkippedScreenTest(EngineCase):
         self.assertEqual(engine.EXCLUDE_TEXT.get("SHORT_HISTORY"), SHORT_TEXT)
 
 
+# ── 9번 화면 불일치 (상한·환율 설명 줄 · total_before_cap·cap_applied · 이격도 ★ 삭제 · 정렬 메뉴 5종) ──────────────────────
+WEAK_MKT = {"score": 3, "weak": True, "above": False, "rising": False, "close": 1.0, "ma20": 1.0}   # index_trend 의 약세 판정(점수 3)
+CAP_B, CAP_A = "B_RECOVERY_1_59", "A_MARKET_WEAK_69"
+# 상세 항목 칸(index.html metrics)과 같은 필드. 설명 줄의 '항목 합'은 이 칸들의 합(= total_before_cap − fx_penalty)이다.
+CELLS = {"A": ("fundamental", "market_trend", "disparity_score", "alignment", "volume", "momentum", "market_risk"),
+         "B": ("fundamental", "price_attraction", "recovery_score", "volume_flow", "market_stability", "stop_loss_score"),
+         "C": ("fundamental", "c_price_stability_score", "c_box_score", "c_contraction_score", "c_volume_setup_score",
+               "c_market_stability_score", "c_stop_risk_score")}
+# 이름: (티커, 시장, 종가, 실적 YoY, 수급, 환율, 시장지수). 미국만 환율 1,490원 이상 −6점, 1,520원 이상 −12점(fx_penalty).
+CAP_CASES = {
+    "b_cut_66": ("000051.KS", "kr", BASE + TAILS[1], 5.0, "neutral", 1450.0, None),        # B 회복 조건 중 종가>5일선만
+    "us_amgen_78": ("TSTAM", "us", UPTREND, 45.0, "neutral", 1450.0, WEAK_MKT),            # Amgen 꼴: 미국 A 시장약세, 환율 0
+    "kr_a_cut_78": ("000052.KS", "kr", UPTREND, 30.0, "buy", 1450.0, WEAK_MKT),            # 한국 A 시장약세
+    "b_cut_60": ("000053.KS", "kr", BASE + TAILS[1], -30.0, "buy", 1450.0, None),          # 상한보다 1점 큼
+    "b_nocut_58": ("000054.KS", "kr", BASE + TAILS[1], -30.0, "neutral", 1450.0, None),    # 상한 조건이지만 합이 상한 아래
+    "b_nocut_59": ("000055.KS", "kr", BASE + TAILS[1], -10.0, "sell", 1450.0, None),       # 합 = 상한(깎지 않음)
+    "a_nocut_66": ("000056.KS", "kr", UPTREND, -10.0, "buy", 1450.0, WEAK_MKT),            # A 시장약세지만 합이 상한 아래
+    "us_fx6": ("TSTF", "us", BASE + TAILS[2], 45.0, "neutral", 1500.0, None),              # 환율만
+    "us_fx12": ("TSTG", "us", BASE + TAILS[2], 45.0, "neutral", 1520.0, None),
+    "us_fx_cap_a": ("TSTH", "us", UPTREND, 45.0, "neutral", 1500.0, WEAK_MKT),             # 환율 + 상한
+    "us_fx_cap_b": ("TSTI", "us", BASE + TAILS[1], 5.0, "neutral", 1500.0, None),
+    "us_fx_nocut_b": ("TSTJ", "us", BASE + TAILS[1], 30.0, "sell", 1520.0, None),          # 환율을 빼면 상한과 같아 깎지 않음
+    "us_exclude_fx": ("TSTK", "us", DECLINE, 45.0, "neutral", 1500.0, None),               # 미국 검토제외(fx_penalty 는 실리지만 더하지 않음)
+    "us_pending_fx": ("TSTL", "us", BASE + TAILS[1], None, "neutral", 1500.0, None),       # 데이터대기(실적 없음)
+    "kr_exclude_pending": ("000057.KS", "kr", DECLINE, None, "buy", 1450.0, None),          # 검토제외 꼴인데 실적 없음 → 데이터대기
+}
+# 기대값: (유형, gate_v3_0, 항목 합, fx_penalty, total_before_cap, total, cap_applied, 설명 줄). total·게이트는 수정 전 엔진
+# (0cf7b4e, 3번까지)이 같은 입력에 낸 값 그대로다 — 9번은 점수를 바꾸지 않는다. 설명 줄 None 은 줄을 그리지 않음.
+CAP_WANT = {
+    "b_cut_66": ("B", "watch", 66, 0, 66, 59, CAP_B, "항목 합 66점 → 회복초기 상한 59점 적용"),
+    "us_amgen_78": ("A", "watch", 78, 0, 78, 69, CAP_A, "항목 합 78점 → 시장약세 상한 69점 적용"),
+    "kr_a_cut_78": ("A", "watch", 78, 0, 78, 69, CAP_A, "항목 합 78점 → 시장약세 상한 69점 적용"),
+    "b_cut_60": ("B", "watch", 60, 0, 60, 59, CAP_B, "항목 합 60점 → 회복초기 상한 59점 적용"),
+    "b_nocut_58": ("B", "watch", 58, 0, 58, 58, None, None),
+    "b_nocut_59": ("B", "watch", 59, 0, 59, 59, None, None),
+    "a_nocut_66": ("A", "watch", 66, 0, 66, 66, None, None),
+    "us_fx6": ("B", "ok", 82, -6, 76, 76, None, "항목 합 82점 − 환율 6점 = 76점"),
+    "us_fx12": ("B", "ok", 82, -12, 70, 70, None, "항목 합 82점 − 환율 12점 = 70점"),
+    "us_fx_cap_a": ("A", "watch", 78, -6, 72, 69, CAP_A, "항목 합 78점 − 환율 6점 = 72점 → 시장약세 상한 69점 적용"),
+    "us_fx_cap_b": ("B", "watch", 66, -6, 60, 59, CAP_B, "항목 합 66점 − 환율 6점 = 60점 → 회복초기 상한 59점 적용"),
+    "us_fx_nocut_b": ("B", "watch", 71, -12, 59, 59, None, "항목 합 71점 − 환율 12점 = 59점"),
+    "us_exclude_fx": ("EXCLUDE", "exclude", None, -6, 0, 0, None, None),
+    "us_pending_fx": ("B", "pending", None, -6, None, None, None, None),
+    "kr_exclude_pending": ("EXCLUDE", "pending", None, 0, None, None, None, None),
+}
+# 계획서 9번의 설명 줄 예시 그대로(행 모양: 유형, total, total_before_cap, cap_applied, fx_penalty)
+CAP_PLAN_EXAMPLES = (
+    (("A", 69, 78, CAP_A, 0), "항목 합 78점 → 시장약세 상한 69점 적용"),
+    (("B", 59, 66, CAP_B, 0), "항목 합 66점 → 회복초기 상한 59점 적용"),
+    (("A", 72, 72, None, -6), "항목 합 78점 − 환율 6점 = 72점"),
+    (("A", 69, 72, CAP_A, -6), "항목 합 78점 − 환율 6점 = 72점 → 시장약세 상한 69점 적용"),
+)
+SCORE_TAB_BLOCK = re.compile(r"^// ── 9번 점수 탭 순수 함수.*?^// ── 9번 점수 탭 순수 함수 끝 ──$", re.S | re.M)
+SCORE_TAB_DEPS = ("gv", "GATE_ORDER", "recCount")       # 그 구간이 쓰는 앞쪽 정의(한 줄짜리 const)
+SORT_MENU_WANT = [["total", "종합"], ["op_profit_yoy", "펀더"], ["chg_pct", "등락률"], ["stop_loss_pct", "손절폭"], ["rank", "시총순"]]
+OLD_SORT_CHIPS = ('["fundamental", "펀더"]', '["disparity_score", "이격도"]', '["alignment", "정배열"]', '["volume", "거래량"]',
+                  '["momentum", "모멘텀"]', '["market_risk", "시장위험"]', '["pos_52w", "52주위치"]', '["drawdown", "낙폭"]')
+# 9번 전 화면(origin/main 387b0da index.html 696·850-852행 — 5·2·3번도 바꾸지 않았다)의 종합 정렬. 이 순서를 그대로 지켜야 한다.
+BASE_SHA = "387b0da"
+BASE_GATE_ORDER = "const GATE_ORDER = { ok: 0, breakout_watch: 1, setup: 1, watch: 1, hot: 2, below: 3, risk: 4, pending: 5, exclude: 6, none: 6 };"
+BASE_GV = "const gv = x => x.gate_v3_0 || x.gate;"
+BASE_TOTAL_CMP = "((GATE_ORDER[gv(a)] ?? 9) - (GATE_ORDER[gv(b)] ?? 9)) || ((b.total ?? -1) - (a.total ?? -1))"
+OLD_TOTAL_SORT_JS = (BASE_GATE_ORDER.replace("GATE_ORDER", "OLD_GATE_ORDER") + "\n" + BASE_GV.replace("const gv", "const oldGv") + "\n"
+                     + "const oldTotalCmp = (a, b) => " + BASE_TOTAL_CMP.replace("GATE_ORDER", "OLD_GATE_ORDER").replace("gv(", "oldGv(")
+                     + ";\n")
+# 9번 전 요약 줄(0cf7b4e index.html 1095행의 drv 식 그대로). 종합·등락률 정렬과 검토제외·데이터대기 행은 이 문구 그대로여야 한다.
+OLD_DRV_JS = ("const oldDrv = x => { const tv3 = x.type_v3_0 || x.type; return x.total == null ? `데이터대기` : tv3 === \"A\" ? "
+              "`유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === \"B\" ? (x.broke_low_20d ? "
+              "`유형B · 20일 저점 이탈 · 회복 ${recCount(x)}/2` : `유형B · 회복 ${recCount(x)}/2 · 손절 ${x.stop_loss_pct != null ? "
+              "x.stop_loss_pct + \"%\" : \"—\"}`) : tv3 === \"C\" ? `유형C 박스권 · 폭 ${x.range20_pct ?? \"—\"}% · 위치 "
+              "${x.box_position_pct ?? \"—\"}%` : `검토제외 · ${x.exclude_reason || \"조건 미달\"}`; };\n")
+WATCH_STAR_CODE = ('["watch", "★ 관심" + (watchList.length ? " " + watchList.length : "")]',       # 관심 필터 칩(★ 관심)
+                   'if (filter === "watch") scored = scored.filter(x => E() && E().watch.has(x.ticker));',
+                   'className: "wbtn" + (E() && E().watch.has(x.ticker) ? " on" : "")',          # 행의 관심종목 단추
+                   ".wbtn.on{ color:var(--gold); }")
+STAR_CODE = ("const star = x.disparity < -8", "x.disparity < -8", 'className: "star"', ".star{")
+
+
+def _srow(rank, tv3="B", **kw):
+    """화면 시험용 행(화면 함수가 읽는 키만). 기본은 대기 B, 총점 60."""
+    gate = kw.pop("gate", "below")
+    r = {"rank": rank, "ticker": f"S{rank:03d}", "name": f"시험{rank}", "type_v3_0": tv3, "type": "A" if tv3 == "A" else "B",
+         "total": 60, "gate_v3_0": gate, "gate": {"ok": "ok", "hot": "hot", "pending": "pending"}.get(gate, "below"),
+         "chg_pct": 0.5, "op_profit_yoy": 10.0, "stop_loss_pct": 5.0, "broke_low_20d": False, "disparity": 1.2,
+         "disparity_score": 15, "recovery_signal_count": 1, "recovery_condition_count": 1, "range20_pct": 7.61,
+         "box_position_pct": 31.9, "exclude_reason": None, "fx_penalty": 0}
+    r.update(kw)
+    return r
+
+
+def _score_tab_js(html):
+    """index.html 의 9번 순수 함수 구간(정렬·요약 줄·설명 줄)과 그 구간이 쓰는 앞쪽 정의. 없으면 None."""
+    m = SCORE_TAB_BLOCK.search(html)
+    if not m:
+        return None
+    deps = [re.search(rf"^const {n} = .*;$", html, re.M) for n in SCORE_TAB_DEPS]
+    if not all(deps):
+        return None
+    return "\n".join(d.group(0) for d in deps) + "\n" + m.group(0) + "\n"
+
+
+def _node_json(tc, prog):
+    """node 로 prog 를 돌려 표준 출력의 JSON 을 돌려준다(스크립트는 표준 입력으로 — 경로를 넘기지 않는다)."""
+    if shutil.which("node") is None:
+        tc.skipTest("node 없음")
+    cwd = tempfile.gettempdir()
+    if not cwd.isascii():
+        tc.skipTest("임시 폴더 경로가 ASCII 가 아니다(node 가 죽는 경로)")
+    p = subprocess.run(["node", "-"], input=prog.encode("utf-8"), capture_output=True, cwd=cwd, timeout=120)
+    tc.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace")[-800:])
+    return json.loads(p.stdout.decode("utf-8"))
+
+
+def _screens():
+    for rel in SCREENS:
+        yield rel, devlib.lf((devlib.REPO_ROOT / rel).read_bytes()).decode("utf-8")
+
+
+def _run_score_tab(tc, html, data, body):
+    """화면 순수 함수 구간을 node 로 돌린다. body 는 DATA 를 읽어 결과 JSON 을 쓰는 JS."""
+    js = _score_tab_js(html)
+    tc.assertIsNotNone(js, "index.html 에 9번 점수 탭 순수 함수 구간(정렬·요약 줄·상한 설명 줄)이 없다")
+    return _node_json(tc, js + "const DATA = " + json.dumps(data, ensure_ascii=False) + ";\n" + body)
+
+
+class CapCase(EngineRowCase):
+    """가짜 야후 응답 + 실적·수급·환율·시장지수를 정해 build_row 를 돌린다."""
+
+    def build_cap(self, name):
+        sym, market, closes, yoy, flow, fx, mkt = CAP_CASES[name]
+        http = FakeHTTP({engine.YF.format(sym=sym): yahoo_chart(closes)})
+        self.patch(engine.requests, "get", http.get)
+        engine.CONFIRMED = {"kr": D_LAST, "us": D_LAST}
+        fund = ({"fund_source": "dart", "fund_as_of": "2026-12-14", "fund_period": "2026 3분기보고서"} if market == "kr"
+                else {"fund_source": "yahoo", "fund_as_of": "2026-12-14", "fund_period": "2026-09-30 분기 영업이익"})
+        inp = {sym: {"op_profit_yoy": yoy, "foreign_flow": flow, **fund}}
+        row = engine.build_row({"rank": 1, "name": "시험", "ticker": sym}, market, fx, inp, None, copy.deepcopy(mkt))
+        self.assertIsNotNone(row, name)
+        self.assertEqual(http.urls, [engine.YF.format(sym=sym)])
+        return row
+
+    def check_cap(self, name):
+        typ, gate, cells, fxp, tbc, total, cap, _line = CAP_WANT[name]
+        row = self.build_cap(name)
+        self.assertEqual((row["type_v3_0"], row["gate_v3_0"], row["fx_penalty"], row["total"]), (typ, gate, fxp, total))
+        self.assertEqual([k for k in ("total_before_cap", "cap_applied") if k not in row], [])
+        self.assertEqual((row.get("total_before_cap"), row.get("cap_applied")), (tbc, cap))
+        if cells is not None:
+            self.assertEqual(sum(row[k] for k in CELLS[typ]), cells)                    # 항목 합 = 상세 항목 칸의 합
+            self.assertEqual(row["total_before_cap"] - row["fx_penalty"], cells)
+            self.assertIsInstance(row["total_before_cap"], int)                          # total 과 같은 정수(반올림)
+        return row
+
+
+class CapFieldsTest(CapCase):
+    """9번 새 행 필드: total_before_cap(상한 전 합계, 환율 페널티 포함, total 과 같은 반올림. total 이 null 이면 null,
+    검토제외는 0) · cap_applied(B_RECOVERY_1_59 | A_MARKET_WEAK_69 | null — 상한이 실제로 깎았을 때만)."""
+
+    def test_cap_cut_b_recovery_1_and_a_market_weak(self):
+        # 계획서 9번 시험: 상한이 깎은 경우 2종(B 회복 1개 66 → 59, A 시장약세 78 → 69). 상한보다 1점 큰 합도 깎았다고 본다.
+        for name in ("b_cut_66", "us_amgen_78", "kr_a_cut_78", "b_cut_60"):
+            with self.subTest(name=name):
+                self.check_cap(name)
+
+    def test_cap_condition_without_cut_is_null(self):
+        # 상한 조건이지만 안 깎은 경우: B 회복 1개 합 58 → cap_applied null(설명 줄 없음). 합이 상한과 같아도 null.
+        # 조건만 보고 넣으면 지금 스냅샷에서 '항목 합 53점 → 회복초기 상한 59점 적용' 같은 틀린 줄 19개가 뜬다.
+        for name in ("b_nocut_58", "b_nocut_59", "a_nocut_66"):
+            with self.subTest(name=name):
+                self.check_cap(name)
+
+    def test_fx_penalty_only(self):
+        # 환율만: total_before_cap 은 환율 페널티를 넣은 합계라 total 과 같고 cap_applied 는 null
+        for name in ("us_fx6", "us_fx12", "us_fx_nocut_b"):
+            with self.subTest(name=name):
+                self.check_cap(name)
+
+    def test_fx_penalty_and_cap(self):
+        # 환율 + 상한: 환율을 뺀 뒤의 합계가 상한보다 클 때만 깎은 것이다
+        for name in ("us_fx_cap_a", "us_fx_cap_b"):
+            with self.subTest(name=name):
+                self.check_cap(name)
+
+    def test_us_exclude_with_fx_penalty(self):
+        # 미국 검토제외(환율 1,490원 이상): fx_penalty 는 실리지만 점수에 더하지 않는다 → total 과 같은 0, cap_applied null
+        row = self.check_cap("us_exclude_fx")
+        self.assertEqual(row["raw_total_before_exclude"], 41)                       # 감사용 원점수(B 공식 + 환율)는 그대로
+
+    def test_pending_rows_are_null(self):
+        # 데이터대기(total null) → total_before_cap null(숫자 필드에 null 을 새로 넣지 않는다 — 새 필드다)
+        for name in ("us_pending_fx", "kr_exclude_pending"):
+            with self.subTest(name=name):
+                self.check_cap(name)
+
+    def test_every_row_has_consistent_cap_fields(self):
+        # 모든 시험 행에서: total 이 null 이면 둘 다 null, 검토제외는 0·null, A·B·C 는 상세 항목 칸 합 + 환율이고
+        # cap_applied 는 저장하는 정수끼리 total_before_cap > 상한일 때만(그때 total = 상한, 아니면 total = total_before_cap).
+        rows = {n: self.build(n) for n in CASES}
+        rows.update({n: self.build_cap(n) for n in CAP_CASES})
+        for name, row in rows.items():
+            with self.subTest(name=name):
+                typ, total = row["type_v3_0"], row["total"]
+                tbc, cap = row.get("total_before_cap", "없음"), row.get("cap_applied", "없음")
+                if total is None:
+                    self.assertEqual((tbc, cap), (None, None))
+                elif typ == "EXCLUDE":
+                    self.assertEqual((total, tbc, cap), (0, 0, None))
+                else:
+                    self.assertEqual(tbc, sum(row[k] for k in CELLS[typ]) + row["fx_penalty"])
+                    want_cap = (CAP_B if typ == "B" and row["recovery_signal_count"] == 1 and tbc > 59 else
+                                CAP_A if typ == "A" and row["market_trend_gate"] == "weak" and tbc > 69 else None)
+                    self.assertEqual(cap, want_cap)
+                    self.assertEqual(total, {CAP_B: 59, CAP_A: 69}.get(cap, tbc))
+
+
+class CapShortHistoryTest(ShortHistoryCase):
+    """상장 1년 미만 검토제외(3번)는 실적이 없어도 total 0 — total_before_cap 도 같은 0(데이터대기의 null 이 아니다)."""
+
+    def test_short_history_exclude_without_yoy_is_zero(self):
+        for name in ("spcx", "spcx_noyoy"):
+            with self.subTest(name=name):
+                row = self.build_short(name)
+                self.assertEqual((row["total"], row.get("total_before_cap", "없음"), row.get("cap_applied", "없음")), (0, 0, None))
+
+
+class CapLineScreenTest(CapCase):
+    """9번 화면: 상세 항목 칸과 사유 줄 사이의 상한·환율 설명 줄(index.html capLine 을 node 로 돌린다)."""
+
+    def test_lines_for_engine_rows(self):
+        # 엔진이 낸 행 그대로 화면 함수에 넣는다: 깎은 상한·환율만·환율 + 상한은 줄, 안 깎은 상한·검토제외·데이터대기는 없음
+        names = list(CAP_CASES)
+        rows = [self.build_cap(n) for n in names]
+        want = [CAP_WANT[n][7] for n in names]
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, rows, "process.stdout.write(JSON.stringify(DATA.map(capLine)));\n")
+                self.assertEqual(dict(zip(names, got)), dict(zip(names, want)))
+
+    def test_plan_example_lines(self):
+        # 계획서 9번 예시 문구 그대로(항목 합 = total_before_cap − fx_penalty)
+        rows = [_srow(i + 1, typ, gate="watch", total=total, total_before_cap=tbc, cap_applied=cap, fx_penalty=fxp)
+                for i, ((typ, total, tbc, cap, fxp), _) in enumerate(CAP_PLAN_EXAMPLES)]
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, rows, "process.stdout.write(JSON.stringify(DATA.map(capLine)));\n")
+                self.assertEqual(got, [line for _, line in CAP_PLAN_EXAMPLES])
+
+    def test_hidden_cases(self):
+        # 줄을 그리지 않는 경우: 검토제외(미국 검토제외에도 fx_penalty 가 실림), 데이터대기, 새 필드가 없는 옛 데이터(환율 칸이
+        # 있어도), 상한 조건이지만 안 깎음, 상한·환율 모두 없음, 9번 전 v2.x 행
+        rows = {
+            "미국 검토제외 + 환율": _srow(1, "EXCLUDE", gate="exclude", total=0, total_before_cap=0, cap_applied=None, fx_penalty=-6),
+            "데이터대기 + 환율": _srow(2, gate="pending", total=None, total_before_cap=None, cap_applied=None, fx_penalty=-6),
+            "옛 데이터(새 필드 없음) + 환율": _srow(3, "A", gate="watch", total=69, fx_penalty=-6),
+            "옛 데이터(새 필드 없음) 상한 꼴": _srow(4, gate="watch", total=59),
+            "상한 조건, 합 58": _srow(5, gate="watch", total=58, total_before_cap=58, cap_applied=None),
+            "상한·환율 없음 C": _srow(6, "C", gate="setup", total=68, total_before_cap=68, cap_applied=None),
+            "v2.x 행": {k: v for k, v in _srow(7, "A", gate="ok", total=72, fx_penalty=-6).items() if k not in ("type_v3_0", "gate_v3_0")},
+        }
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, list(rows.values()), "process.stdout.write(JSON.stringify(DATA.map(capLine)));\n")
+                self.assertEqual(dict(zip(rows, got)), {k: None for k in rows})
+
+    def test_line_is_wired_between_cells_and_reason(self):
+        # 상세: 항목 칸(dgrid) → 설명 줄 → (B) 회복 조건 줄 → 사유(dnote)
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertTrue("const capNote = capLine(x);" in html, "행마다 설명 줄을 구하지 않는다")
+                a = html.find('className: "dgrid"')
+                b = html.find("capNote && ", a)
+                c = html.find("recLine(x)", a)
+                d = html.find('className: "dnote"', a)
+                self.assertTrue(0 <= a < b < c < d, "설명 줄이 상세 항목 칸과 사유 줄 사이에 없다")
+
+    def test_texts_pass_copy_checks(self):
+        lines = [w[7] for w in CAP_WANT.values() if w[7]] + [line for _, line in CAP_PLAN_EXAMPLES]
+        for t in lines:
+            with self.subTest(text=t):
+                self.assertEqual(lint_copy.check_text(t), [])
+                self.assertEqual(copy_guard.find_words(t), [])
+                self.assertNotIn("상승", t)
+
+
+class DisparityStarTest(EngineCase):
+    """9번: 이격도 ★ 삭제(변수·렌더·CSS .star). 관심종목 ★(관심 필터 칩)와 관심 단추는 그대로."""
+
+    def test_disparity_star_removed_watchlist_star_kept(self):
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual([s for s in STAR_CODE if s in html], [])
+                self.assertEqual([s for s in WATCH_STAR_CODE if s not in html], [])
+                self.assertEqual(html.count("★"), 1, "★ 는 관심 필터 칩에만 남아야 한다")
+
+
+class SortMenuTest(EngineCase):
+    """9번 정렬 메뉴: 종합(지금 순서) · 펀더(실적 증감률 높은 순) · 등락률(높은 순) · 손절폭(좁은 순) · 시총순.
+    종합이 아닌 키는 {값, 방향}: 값 없음은 맨 아래, 동률이면 시총순. 손절폭은 저점 이탈·검토제외·데이터대기를 맨 뒤로.
+    펀더도 검토제외·데이터대기를 맨 뒤로 — 두 행은 어느 정렬에서도 지금 문구 그대로라 요약 줄에 값이 보이지 않는다."""
+
+    SORT_JS = ("const out = {}; for (const k of Object.keys(DATA)) out[k] = DATA[k].slice().sort(rowCmp(k)).map(x => x.rank);\n"
+               "process.stdout.write(JSON.stringify(out));\n")
+
+    def test_menu_has_five_sorts_and_plain_state(self):
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual(_run_score_tab(self, html, None, "process.stdout.write(JSON.stringify(SORT_MENU));\n"),
+                                 SORT_MENU_WANT)
+                self.assertEqual([s for s in OLD_SORT_CHIPS if s in html], [])           # 이격도·정배열·…·시장위험·52주위치·낙폭
+                for need in ("SORT_MENU.map(([k, l]) =>", "scored.sort(rowCmp(sortKey));",
+                             'const [sortKey, setSortKey] = useState("total");'):          # 저장값 없음 → 옮길 값도 없다
+                    self.assertTrue(need in html, f"화면에 없다: {need}")
+                self.assertIsNone(re.search(r"localStorage[^\n]*sortKey|sortKey[^\n]*localStorage", html))
+        engage = (devlib.REPO_ROOT / "engage.js").read_text(encoding="utf-8")
+        self.assertFalse("sortKey" in engage, "engage.js 가 정렬 키를 다룬다(저장값이 있으면 옮겨야 한다)")
+
+    def test_directions_missing_last_and_rank_ties(self):
+        data = {
+            # 펀더: 실적 증감률 높은 순. 값 없음(null)은 −70.9 보다도 아래(지금 비교 함수는 −1 로 쳐서 위로 올린다).
+            # 검토제외(4번 행, 30.0)는 값이 있어도 맨 아래 묶음 — 요약 줄이 '검토제외 · 사유' 그대로라 값이 화면에 없다.
+            "op_profit_yoy": [_srow(5, op_profit_yoy=10.0), _srow(3, op_profit_yoy=50.0),
+                              _srow(9, gate="pending", total=None, op_profit_yoy=None), _srow(1, op_profit_yoy=50.0),
+                              _srow(7, op_profit_yoy=-70.9), _srow(2, op_profit_yoy=-1.0),
+                              _srow(4, "EXCLUDE", gate="exclude", total=0, op_profit_yoy=30.0)],
+            "chg_pct": [_srow(4, chg_pct=1.5), _srow(2, chg_pct=-2.0), _srow(1, chg_pct=1.5), _srow(5, chg_pct=0),
+                        _srow(3, chg_pct=3.2), _srow(6, chg_pct=None)],
+            "rank": [_srow(r) for r in (11, 2, 7, 1, 30)],
+        }
+        want = {"op_profit_yoy": [1, 3, 5, 2, 7, 4, 9], "chg_pct": [3, 1, 4, 5, 2, 6], "rank": [1, 2, 7, 11, 30]}
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual(_run_score_tab(self, html, data, self.SORT_JS), want)
+
+    def test_stop_loss_sort_puts_break_exclude_pending_last(self):
+        # 손절폭 좁은 순. 20일 저점 이탈 행(유형 무관)·검토제외·데이터대기·손절폭 없음은 맨 뒤(그 안에서는 시총순).
+        # 이탈일 손절폭에는 오늘의 새 저가가 들어가 아주 작게 나온다(PM 0.29%·WMT 0.36% 꼴) — 맨 위에 오면 안 된다.
+        rows = [_srow(1, stop_loss_pct=3.2), _srow(2, stop_loss_pct=1.0, broke_low_20d=True, recovery_condition_count=0),
+                _srow(3, "A", gate="ok", stop_loss_pct=0.29, broke_low_20d=True),
+                _srow(4, "EXCLUDE", gate="exclude", total=0, stop_loss_pct=0.5),
+                _srow(5, gate="pending", total=None, op_profit_yoy=None, stop_loss_pct=0.8),
+                _srow(6, "A", gate="ok", stop_loss_pct=3.2), _srow(7, stop_loss_pct=None),
+                _srow(8, "C", gate="setup", stop_loss_pct=12.5), _srow(9, stop_loss_pct=7.0),
+                _srow(10, "C", gate="risk", stop_loss_pct=0.9, broke_low_20d=True)]
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, {"stop_loss_pct": rows}, self.SORT_JS)
+                self.assertEqual(got, {"stop_loss_pct": [1, 6, 9, 8, 2, 3, 4, 5, 7, 10]})
+
+    def test_prefix_sorts_follow_shown_values_on_fixtures(self):
+        # 9번이 고치는 것은 '화면에 보이지 않는 값으로 정렬'이다(계획서: 값을 보여 주지 않으면 같은 문제가 되풀이된다).
+        # 값이 요약 줄 맨 앞에만 보이는 두 정렬(펀더·손절폭)에서는 값이 보이는 행이 먼저, 보이는 값 순서대로(펀더 높은 순 ·
+        # 손절폭 좁은 순) 오고, 값이 보이지 않는 행은 모두 그 뒤에 시총순으로 온다. 검토제외·데이터대기는 어느 정렬에서도
+        # 지금 문구 그대로라 값이 없고, 값 없음('—')과 손절폭 정렬의 20일 저점 이탈도 값을 보이지 않는다.
+        # 등락률은 모든 행 오른쪽에 값이 보이고, 시총순은 시총 순서 그 자체라 여기서 보지 않는다(위 방향 시험).
+        data = {}
+        for name in devlib.case_names("fixture"):
+            snap = json.loads((devlib.FIXTURES_DIR / name / "scores.json").read_bytes().decode("utf-8"))
+            for m in ("kr", "us"):
+                data[f"{name}/{m}"] = snap.get(m) or []
+        self.assertEqual(len(data), 20)
+        # 값이 있는 검토제외 행이 있어야 '값이 있어도 맨 아래'를 확인한다(legacy 를 뺀 미국 스냅샷마다 5~9행)
+        self.assertGreater(sum(1 for rows in data.values() for r in rows if r.get("type_v3_0") == "EXCLUDE"
+                               and isinstance(r.get("op_profit_yoy"), (int, float))), 0)
+        data["시험 행"] = [_srow(1, op_profit_yoy=12.0, stop_loss_pct=3.2),
+                         _srow(2, "EXCLUDE", gate="exclude", total=0, op_profit_yoy=999, stop_loss_pct=0.5),
+                         _srow(3, gate="pending", total=None, op_profit_yoy=None, stop_loss_pct=0.8),
+                         _srow(4, "A", gate="ok", total=72, op_profit_yoy=None, stop_loss_pct=None),
+                         _srow(5, broke_low_20d=True, recovery_condition_count=0, op_profit_yoy=45.0, stop_loss_pct=1.0),
+                         _srow(6, "C", gate="setup", total=68, op_profit_yoy=0.0, stop_loss_pct=2.43),
+                         _srow(7, "EXCLUDE", gate="exclude", total=0, broke_low_20d=True, exclude_reason="최근 20일 저점 이탈",
+                               op_profit_yoy=176.0, stop_loss_pct=0.29),
+                         _srow(8, "A", gate="watch", total=69, op_profit_yoy=-24.9, stop_loss_pct=6.9)]
+        body = ("const HEAD = { op_profit_yoy: [/^펀더 ([+-]?\\d+(?:\\.\\d+)?)% · /, -1],\n"
+                "               stop_loss_pct: [/^손절폭 ([+-]?\\d+(?:\\.\\d+)?)% · /, 1] };\n"
+                "const bad = []; let hidden = 0;\n"
+                "for (const [name, rows] of Object.entries(DATA)) for (const [k, [re, dir]] of Object.entries(HEAD)) {\n"
+                "  const lines = rows.slice().sort(rowCmp(k)).map(x => [x.rank, rowSummary(x, k)]);\n"
+                "  const shown = lines.map(([, s]) => { const m = s.match(re); return m ? Number(m[1]) : null; });\n"
+                "  let cut = shown.findIndex(v => v == null); if (cut < 0) cut = shown.length;\n"
+                "  hidden += shown.length - cut;\n"
+                "  if (shown.slice(cut).some(v => v != null)) bad.push([name, k, '값이 보이는 행이 값이 안 보이는 행 뒤에 있다']);\n"
+                "  for (let i = 1; i < cut; i++) if ((shown[i] - shown[i - 1]) * dir < 0)\n"
+                "    bad.push([name, k, '보이는 값 순서가 아니다', lines[i - 1][1], lines[i][1]]);\n"
+                "  const tail = lines.slice(cut).map(([r]) => r);\n"
+                "  if (tail.some((r, i) => i > 0 && r < tail[i - 1])) bad.push([name, k, '값이 안 보이는 묶음이 시총순이 아니다', tail]);\n"
+                "}\n"
+                "process.stdout.write(JSON.stringify({ bad, hidden }));\n")
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, data, body)
+                self.assertEqual(got["bad"], [])
+                self.assertGreater(got["hidden"], 0)
+
+    def test_total_order_matches_old_comparator_on_fixtures(self):
+        # 종합은 지금 순서 그대로(게이트 순서 → 총점 높은 순 → 시총순). 지금 비교 함수는 동률을 시총순으로 정렬된 입력의
+        # 안정 정렬에 맡긴다. 스냅샷 fixture(10개 × 두 시장)에서 9번 전 비교 함수와 순서가 같아야 하고, 입력 순서를
+        # 뒤집어도 같아야 한다(동률을 시총순으로 명시). 봇이 하루 몇 번 바꾸는 저장소 scores.json 은 쓰지 않는다.
+        data, ties = {}, 0
+        for name in devlib.case_names("fixture"):
+            snap = json.loads((devlib.FIXTURES_DIR / name / "scores.json").read_bytes().decode("utf-8"))
+            for m in ("kr", "us"):
+                rows = snap.get(m) or []
+                data[f"{name}/{m}"] = rows
+                keys = [(r.get("gate_v3_0") or r.get("gate"), r.get("total")) for r in rows]
+                ties += len(keys) - len(set(keys))
+        self.assertEqual(len(data), 20)
+        self.assertGreater(ties, 0)                                                     # 동률이 있어야 시총순 확인이 된다
+        body = (OLD_TOTAL_SORT_JS + "const out = {};\n"
+                "for (const k of Object.keys(DATA)) { const t = x => x.ticker; const rows = DATA[k];\n"
+                "  out[k] = [rows.slice().sort(oldTotalCmp).map(t), rows.slice().sort(rowCmp(\"total\")).map(t),\n"
+                "            rows.slice().reverse().sort(rowCmp(\"total\")).map(t)]; }\n"
+                "process.stdout.write(JSON.stringify(out));\n")
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, data, body)
+                self.assertEqual(sorted(got), sorted(data))
+                self.assertEqual([k for k, (old, new, rev) in got.items() if not (old == new == rev)], [])
+
+    def test_old_comparator_copy_matches_base_commit(self):
+        # 위 시험에 옮겨 적은 9번 전 종합 정렬이 origin/main(387b0da) 화면의 것과 같은지(git 이력이 없으면 건너뜀)
+        out = devlib.git(devlib.REPO_ROOT, "show", f"{BASE_SHA}:index.html", check=False)
+        if out is None:
+            self.skipTest(f"git 이력 없음 — {BASE_SHA} 화면과 대조 건너뜀")
+        html = devlib.lf(out).decode("utf-8")
+        self.assertEqual([s for s in (BASE_GATE_ORDER, BASE_GV, "? " + BASE_TOTAL_CMP) if s not in html], [])
+
+
+class SummaryPrefixTest(EngineCase):
+    """9번: 종합이 아닌 정렬이면 그 값을 행 요약 줄 맨 앞에('펀더 +18.4%' · '손절폭 3.2%' · '시총 07'). 등락률은 오른쪽에
+    이미 보여 붙이지 않는다. 손절폭 정렬의 20일 저점 이탈 행은 값 대신 '20일 저점 이탈'(한 줄에 두 번 쓰지 않는다).
+    검토제외·데이터대기 행은 어느 정렬에서도 지금 문구 그대로. 실적 기간은 요약 줄에 넣지 않는다(4번 — 상세 '펀더' 칸)."""
+
+    KEYS = ("total", "op_profit_yoy", "chg_pct", "stop_loss_pct", "rank")
+    B7 = _srow(7, op_profit_yoy=18.4, stop_loss_pct=4.1, recovery_condition_count=1)
+    B_SLP = _srow(12, stop_loss_pct=3.2, recovery_condition_count=2, recovery_signal_count=3, op_profit_yoy=5.0)
+    A7 = _srow(7, "A", gate="ok", total=72, stop_loss_pct=2.1, op_profit_yoy=-24.9)
+    C3 = _srow(3, "C", gate="setup", total=68, stop_loss_pct=2.43, op_profit_yoy=0.0)
+    B_BRK = _srow(21, broke_low_20d=True, stop_loss_pct=1.0, recovery_condition_count=0, recovery_signal_count=0,
+                  op_profit_yoy=45.0)
+    A_BRK = _srow(31, "A", gate="ok", total=76, broke_low_20d=True, stop_loss_pct=0.99)
+    X_BRK = _srow(41, "EXCLUDE", gate="exclude", total=0, broke_low_20d=True, exclude_reason="최근 20일 저점 이탈",
+                  stop_loss_pct=1.0, op_profit_yoy=30.0)
+    P1 = _srow(1, gate="pending", total=None, op_profit_yoy=None)
+    WANT = {   # 이름: {정렬 키: 요약 줄}. 빠진 키는 종합과 같은 줄(지금 문구).
+        "B7": {"total": "유형B · 회복 1/2 · 손절 4.1%", "op_profit_yoy": "펀더 +18.4% · 유형B · 회복 1/2 · 손절 4.1%",
+               "stop_loss_pct": "손절폭 4.1% · 유형B · 회복 1/2", "rank": "시총 07 · 유형B · 회복 1/2 · 손절 4.1%"},
+        "B_SLP": {"total": "유형B · 회복 2/2 · 손절 3.2%", "op_profit_yoy": "펀더 +5.0% · 유형B · 회복 2/2 · 손절 3.2%",
+                  "stop_loss_pct": "손절폭 3.2% · 유형B · 회복 2/2", "rank": "시총 12 · 유형B · 회복 2/2 · 손절 3.2%"},
+        "A7": {"total": "유형A · 이격도 15점 (1.2%)", "op_profit_yoy": "펀더 -24.9% · 유형A · 이격도 15점 (1.2%)",
+               "stop_loss_pct": "손절폭 2.1% · 유형A · 이격도 15점 (1.2%)", "rank": "시총 07 · 유형A · 이격도 15점 (1.2%)"},
+        "C3": {"total": "유형C 박스권 · 폭 7.61% · 위치 31.9%", "op_profit_yoy": "펀더 0.0% · 유형C 박스권 · 폭 7.61% · 위치 31.9%",
+               "stop_loss_pct": "손절폭 2.43% · 유형C 박스권 · 폭 7.61% · 위치 31.9%",
+               "rank": "시총 03 · 유형C 박스권 · 폭 7.61% · 위치 31.9%"},
+        "B_BRK": {"total": "유형B · 20일 저점 이탈 · 회복 0/2", "op_profit_yoy": "펀더 +45.0% · 유형B · 20일 저점 이탈 · 회복 0/2",
+                  "stop_loss_pct": "20일 저점 이탈 · 유형B · 회복 0/2", "rank": "시총 21 · 유형B · 20일 저점 이탈 · 회복 0/2"},
+        "A_BRK": {"total": "유형A · 이격도 15점 (1.2%)", "op_profit_yoy": "펀더 +10.0% · 유형A · 이격도 15점 (1.2%)",
+                  "stop_loss_pct": "20일 저점 이탈 · 유형A · 이격도 15점 (1.2%)", "rank": "시총 31 · 유형A · 이격도 15점 (1.2%)"},
+        "X_BRK": {"total": "검토제외 · 최근 20일 저점 이탈"},
+        "P1": {"total": "데이터대기"},
+    }
+    SUMMARY_JS = ("const KEYS = " + json.dumps(KEYS) + ";\nconst out = {};\n"
+                  "for (const [n, x] of Object.entries(DATA)) { out[n] = {}; for (const k of KEYS) out[n][k] = rowSummary(x, k); }\n"
+                  "process.stdout.write(JSON.stringify(out));\n")
+
+    def rows(self):
+        return {n: getattr(self, n) for n in self.WANT}
+
+    def test_prefix_formats(self):
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, self.rows(), self.SUMMARY_JS)
+                for n, want in self.WANT.items():
+                    full = {k: want.get(k, want["total"]) for k in self.KEYS}
+                    full["chg_pct"] = want["total"]                                     # 등락률: 앞 값 없음(지금 문구)
+                    self.assertEqual(got[n], full, n)
+
+    def test_plan_examples_and_break_text_once(self):
+        # 계획서 예시: 펀더 '펀더 +18.4% · 유형B · 회복 1/2'(앞부분), 손절폭 '손절폭 3.2% · 유형B · 회복 2/2',
+        # 시총순 '시총 07 · 유형A · 이격도 …'. 이탈일 B 행은 손절폭 정렬에서도 '20일 저점 이탈'이 한 번만.
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, self.rows(), self.SUMMARY_JS)
+                self.assertTrue(got["B7"]["op_profit_yoy"].startswith("펀더 +18.4% · 유형B · 회복 1/2"))
+                self.assertEqual(got["B_SLP"]["stop_loss_pct"], "손절폭 3.2% · 유형B · 회복 2/2")
+                self.assertTrue(got["A7"]["rank"].startswith("시총 07 · 유형A · 이격도 "))
+                for n in ("B_BRK", "A_BRK"):
+                    self.assertTrue(got[n]["stop_loss_pct"].startswith("20일 저점 이탈 · "), n)
+                    self.assertEqual([k for k in self.KEYS if got[n][k].count("20일 저점 이탈") > 1], [], n)
+                for n, line in ((n, got[n][k]) for n in got for k in self.KEYS):
+                    self.assertNotIn("분기", line, n)                                   # 실적 기간은 요약 줄에 없다
+
+    def test_total_and_change_sort_lines_match_old_summary_on_fixtures(self):
+        # 종합·등락률 정렬의 요약 줄은 9번 전 문구(drv) 그대로 — fixture 의 모든 행과 위 시험 행에서
+        data = []
+        for name in devlib.case_names("fixture"):
+            snap = json.loads((devlib.FIXTURES_DIR / name / "scores.json").read_bytes().decode("utf-8"))
+            data += [r for m in ("kr", "us") for r in (snap.get(m) or [])]
+        data += list(self.rows().values())
+        body = (OLD_DRV_JS + "process.stdout.write(JSON.stringify(DATA.map(x => [oldDrv(x), rowSummary(x, \"total\"), "
+                "rowSummary(x, \"chg_pct\")]).filter(([a, b, c]) => !(a === b && b === c))));\n")
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual(_run_score_tab(self, html, data, body), [])
+
+    def test_summary_is_wired(self):
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertTrue("const drv = rowSummary(x, sortKey);" in html, "행 요약 줄이 정렬 키를 받지 않는다")
+
+    def test_texts_pass_copy_checks(self):
+        # 만들어지는 줄 모두(시총 01·11·21·31·41 포함 — 순위 낱말 '1위'를 만들지 않는다)
+        rows = dict(self.rows())
+        rows.update({f"rank{r}": _srow(r) for r in (1, 11, 21, 31, 41)})
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, rows, self.SUMMARY_JS)
+                for line in sorted({v for d in got.values() for v in d.values()}):
+                    self.assertEqual(lint_copy.check_text(line), [], line)
+                    self.assertEqual(copy_guard.find_words(line), [], line)
+                    self.assertIsNone(RANK_WORD.search(line), line)
+                self.assertEqual(got["rank1"]["rank"], "시총 01 · 유형B · 회복 1/2 · 손절 5%")
+
+
 if __name__ == "__main__":
     unittest.main()

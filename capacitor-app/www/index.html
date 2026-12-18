@@ -159,7 +159,6 @@
   .kv .v{ font-size:13px; font-weight:700; color:var(--text); }
   .dnote{ color:#c4c9d2; line-height:1.55; }
   .dline{ color:var(--muted); margin-bottom:6px; }
-  .star{ color:var(--gold); font-size:12px; margin-right:1px; }
 
   /* ── v3.4 관심종목 · 알림 · 온보딩 ───────────────────────────── */
   .wbtn{ width:34px; height:34px; display:grid; place-items:center; border:0; background:transparent; color:var(--faint); cursor:pointer; flex-shrink:0; margin-left:-4px; border-radius:9px; }
@@ -711,6 +710,63 @@ const skippedLine = (d, m) => {
     + (s.reason ? " — " + String(s.reason).split(" — ")[0] : "");
   return "순위에서 빠진 종목: " + sk.slice(0, MAX).map(one).join(" · ") + (sk.length > MAX ? " 외 " + (sk.length - MAX) + "종목" : "");
 };
+// ── 9번 점수 탭 순수 함수: 정렬·행 요약 줄·상한 설명 줄(tools/dev/tests/test_dev_engine.py 가 이 구간을 node 로 돌린다) ──
+const tv3Of = x => x.type_v3_0 || x.type;
+const isAbcRow = x => x.total != null && ["A", "B", "C"].indexOf(tv3Of(x)) >= 0;   // 검토제외·데이터대기가 아닌 행
+// 행 요약 줄(종합 정렬 · 검토제외 · 데이터대기는 이 문구 그대로)
+const baseSummary = x => { const tv3 = tv3Of(x); return x.total == null ? `데이터대기` : tv3 === "A" ? `유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === "B" ? (x.broke_low_20d ? `유형B · 20일 저점 이탈 · 회복 ${recCount(x)}/2` : `유형B · 회복 ${recCount(x)}/2 · 손절 ${x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—"}`) : tv3 === "C" ? `유형C 박스권 · 폭 ${x.range20_pct ?? "—"}% · 위치 ${x.box_position_pct ?? "—"}%` : `검토제외 · ${x.exclude_reason || "조건 미달"}`; };
+const SORT_MENU = [["total", "종합"], ["op_profit_yoy", "펀더"], ["chg_pct", "등락률"], ["stop_loss_pct", "손절폭"], ["rank", "시총순"]];
+// 종합이 아닌 정렬: 값과 방향(-1 높은 순 · 1 낮은 순). 값이 없으면 맨 아래, 같은 값이면 시총순.
+const SORT_KEYS = {
+  // 펀더: 영업이익 증감률 높은 순. 검토제외·데이터대기는 요약 줄이 지금 문구 그대로라 값이 화면에 없다 → 맨 아래(손절폭과 같다)
+  op_profit_yoy: { dir: -1, val: x => isAbcRow(x) ? x.op_profit_yoy : null },
+  chg_pct: { dir: -1, val: x => x.chg_pct },                      // 등락률 높은 순
+  // 손절폭 좁은 순. 20일 저점 이탈일(오늘의 새 저가가 들어가 손절폭이 아주 작게 나온다)·검토제외·데이터대기는 맨 아래
+  stop_loss_pct: { dir: 1, val: x => isAbcRow(x) && !x.broke_low_20d ? x.stop_loss_pct : null },
+  rank: { dir: 1, val: x => x.rank }                              // 시총순
+};
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null;   // 자기 키만(내장 이름과 겹쳐도 엉뚱한 값을 집지 않게)
+const sortNum = v => typeof v === "number" && isFinite(v) ? v : null;
+const byRankAsc = (a, b) => (sortNum(a.rank) ?? 1e9) - (sortNum(b.rank) ?? 1e9);
+const rowCmp = k => {
+  const s = own(SORT_KEYS, k);
+  // 종합: 게이트 순서 → 총점 높은 순 → 시총순(같은 게이트·같은 점수를 입력 순서에 맡기지 않는다 — 시총순 입력이라 순서는 9번 전과 같다)
+  if (!s) return (a, b) => ((GATE_ORDER[gv(a)] ?? 9) - (GATE_ORDER[gv(b)] ?? 9)) || ((b.total ?? -1) - (a.total ?? -1)) || byRankAsc(a, b);
+  return (a, b) => {
+    const va = sortNum(s.val(a)), vb = sortNum(s.val(b));
+    if (va == null || vb == null) return ((va == null) - (vb == null)) || byRankAsc(a, b);
+    return ((va - vb) * s.dir) || byRankAsc(a, b);
+  };
+};
+const fmtPct1 = v => { const t = Math.abs(v).toFixed(1); return (t === "0.0" ? "" : v > 0 ? "+" : "-") + t + "%"; };
+// 종합이 아닌 정렬이면 그 값을 요약 줄 맨 앞에(등락률은 오른쪽에 이미 보여 붙이지 않는다). 순위는 '시총 07'처럼 두 자리.
+// 손절폭 정렬: 20일 저점 이탈 행은 값 대신 '20일 저점 이탈', B 는 뒤의 '손절 …'·'20일 저점 이탈'을 빼 한 줄에 두 번 쓰지 않는다.
+const rowSummary = (x, k) => {
+  const base = baseSummary(x);
+  if (!isAbcRow(x)) return base;                                  // 검토제외·데이터대기: 어느 정렬에서도 지금 문구
+  if (k === "op_profit_yoy") return "펀더 " + (sortNum(x.op_profit_yoy) != null ? fmtPct1(x.op_profit_yoy) : "—") + " · " + base;
+  if (k === "rank") return "시총 " + String(x.rank).padStart(2, "0") + " · " + base;
+  if (k === "stop_loss_pct") {
+    const head = x.broke_low_20d ? "20일 저점 이탈" : "손절폭 " + (x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—");
+    return head + " · " + (tv3Of(x) === "B" ? `유형B · 회복 ${recCount(x)}/2` : base);
+  }
+  return base;
+};
+// 상세의 상한·환율 설명 줄(항목 칸 아래). 항목 합 = total_before_cap − fx_penalty(상세 항목 칸의 합).
+// 상한이 실제로 깎았거나(total_before_cap ≠ total) 환율 페널티가 있는 A·B·C 행만. 검토제외(미국 검토제외에도 fx_penalty 가 실린다)·
+// 데이터대기·새 필드가 없는 옛 데이터는 줄을 그리지 않는다.
+const CAP_TEXT = { B_RECOVERY_1_59: "회복초기 상한 59점 적용", A_MARKET_WEAK_69: "시장약세 상한 69점 적용" };
+const capLine = x => {
+  if (!isAbcRow(x) || sortNum(x.total_before_cap) == null) return null;
+  const fx = sortNum(x.fx_penalty) ?? 0;
+  const cap = x.total_before_cap !== x.total ? own(CAP_TEXT, x.cap_applied) : null;
+  if (!cap && !fx) return null;
+  let s = "항목 합 " + (x.total_before_cap - fx) + "점";
+  if (fx) s += (fx < 0 ? " − 환율 " : " + 환율 ") + Math.abs(fx) + "점 = " + x.total_before_cap + "점";
+  if (cap) s += " → " + cap;
+  return s;
+};
+// ── 9번 점수 탭 순수 함수 끝 ──
 const Pill = ({
   gate,
   label
@@ -844,9 +900,7 @@ function App() {
   if (filter === "buy") scored = scored.filter(x => isBuyable(x.gate));
   if (filter === "hold") scored = scored.filter(x => !isBuyable(x.gate));
   if (filter === "watch") scored = scored.filter(x => E() && E().watch.has(x.ticker));
-  scored.sort((a, b) => sortKey === "total"
-    ? ((GATE_ORDER[gv(a)] ?? 9) - (GATE_ORDER[gv(b)] ?? 9)) || ((b.total ?? -1) - (a.total ?? -1))
-    : (b[sortKey] ?? -1) - (a[sortKey] ?? -1));
+  scored.sort(rowCmp(sortKey));
   const usFxPenalty = data ? (data.us || []).some(x => (x.fx_penalty || 0) < 0) : false;
   const skipLine = skippedLine(data, market);
   return /*#__PURE__*/React.createElement("div", {
@@ -1076,7 +1130,7 @@ function App() {
       fontSize: "11px",
       marginRight: "4px"
     }
-  }, "정렬"), [["total", "종합"], ["fundamental", "펀더"], ["disparity_score", "이격도"], ["alignment", "정배열"], ["volume", "거래량"], ["momentum", "모멘텀"], ["market_risk", "시장위험"], ["pos_52w", "52주위치"], ["drawdown", "낙폭"]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
+  }, "정렬"), SORT_MENU.map(([k, l]) => /*#__PURE__*/React.createElement("button", {
     key: k,
     className: `chip ${sortKey === k ? "on" : ""}`,
     onClick: () => setSortKey(k)
@@ -1087,9 +1141,9 @@ function App() {
   }, scored.map(x => {
     const id = x.ticker;
     const s = STATUS[x.gate_v3_0] || STATUS[x.gate] || STATUS.pending;
-    const star = x.disparity < -8;
     const tv3 = x.type_v3_0 || x.type;
-    const drv = x.total == null ? `데이터대기` : tv3 === "A" ? `유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === "B" ? (x.broke_low_20d ? `유형B · 20일 저점 이탈 · 회복 ${recCount(x)}/2` : `유형B · 회복 ${recCount(x)}/2 · 손절 ${x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—"}`) : tv3 === "C" ? `유형C 박스권 · 폭 ${x.range20_pct ?? "—"}% · 위치 ${x.box_position_pct ?? "—"}%` : `검토제외 · ${x.exclude_reason || "조건 미달"}`;
+    const drv = rowSummary(x, sortKey);
+    const capNote = capLine(x);
     const metrics = tv3 === "A" ? [["펀더", x.fundamental ?? "—", 20], ["시장추세", x.market_trend ?? "—", 15], ["정배열", x.alignment ?? "—", 15], ["이격도", x.disparity_score ?? "—", 15], ["거래량", x.volume ?? "—", 15], ["모멘텀", x.momentum ?? "—", 10], ["수급위험", x.market_risk ?? "—", 10]] : tv3 === "C" ? [["펀더", x.fundamental ?? "—", 15], ["가격안정", x.c_price_stability_score ?? "—", 20], ["박스안정", x.c_box_score ?? "—", 20], ["변동성수렴", x.c_contraction_score ?? "—", 15], ["거래량/돌파", x.c_volume_setup_score ?? "—", 15], ["시장안정", x.c_market_stability_score ?? "—", 10], ["손절", x.c_stop_risk_score ?? "—", 5]] : [["펀더", x.fundamental ?? "—", 20], ["가격매력", x.price_attraction ?? "—", 25], ["회복확인", x.recovery_score ?? "—", 25], ["수급반전", x.volume_flow ?? "—", 10], ["시장안정", x.market_stability ?? "—", 10], ["손절", x.stop_loss_score ?? "—", 10, tv3 === "B" && x.broke_low_20d ? "저점 이탈" : null]];
     return /*#__PURE__*/React.createElement("div", {
       key: id,
@@ -1111,9 +1165,7 @@ function App() {
       className: "mid"
     }, /*#__PURE__*/React.createElement("div", {
       className: "nm"
-    }, star && /*#__PURE__*/React.createElement("span", {
-      className: "star"
-    }, "★"), /*#__PURE__*/React.createElement("span", {
+    }, /*#__PURE__*/React.createElement("span", {
       className: "name"
     }, x.name), /*#__PURE__*/React.createElement("span", {
       className: `typetag ${tv3 === "A" ? "ta" : tv3 === "B" ? "tb" : "tc"}`
@@ -1154,7 +1206,9 @@ function App() {
       className: "k"
     }, "환율"), /*#__PURE__*/React.createElement("span", {
       className: "v"
-    }, x.fx_penalty))), tv3 === "B" && x.total != null && /*#__PURE__*/React.createElement("div", {
+    }, x.fx_penalty))), capNote && /*#__PURE__*/React.createElement("div", {
+      className: "dline"
+    }, capNote), tv3 === "B" && x.total != null && /*#__PURE__*/React.createElement("div", {
       className: "dline"
     }, recLine(x)), /*#__PURE__*/React.createElement("div", {
       className: "dnote"

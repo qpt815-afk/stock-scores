@@ -1085,9 +1085,15 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
 
     fxp = fx_penalty(fx) if market == "us" else 0
     if typ3 in ("A","B","C") and total is not None: total += fxp
-    if total is not None:                              # 보수적 상한
-        if typ3 == "B" and rec_n == 1: total = min(total, 59)
-        if typ3 == "A" and mkt_weak:   total = min(total, 69)
+    pre_cap = total                                    # 상한 전 합계(환율 페널티 포함) → 행의 total_before_cap
+    cap = (("B_RECOVERY_1_59", 59) if typ3 == "B" and rec_n == 1 else   # 보수적 상한: B 회복 1개(종가>5일선만) → 회복초기
+           ("A_MARKET_WEAK_69", 69) if typ3 == "A" and mkt_weak else None)   # A 시장지수 약세
+    if total is not None and cap: total = min(total, cap[1])
+    # 상한이 실제로 점수를 깎았을 때만 cap_applied — 저장하는 정수끼리(total_before_cap > 상한) 비교한다.
+    # 조건만 보고 넣으면 합이 상한 이하인 행에도 붙어 화면에 '항목 합 53점 → 회복초기 상한 59점 적용' 같은 틀린 줄이 뜬다.
+    # total_before_cap 은 total 과 같은 반올림. total 이 null 이면 null, 검토제외는 total 과 같은 0(아래에서 0으로 덮는 조건과 같다).
+    total_before_cap = round(pre_cap) if pre_cap is not None else None
+    cap_applied = cap[0] if cap and total_before_cap is not None and total_before_cap > cap[1] else None
 
     if typ3 == "EXCLUDE" and (f is not None or exc_code == "SHORT_HISTORY"):
         code, label, reason = "exclude", GATE_LABEL_V3["exclude"], exc_text
@@ -1129,6 +1135,8 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
         "foreign_flow": flow if market == "kr" else None,
         **comp,
         "total": round(total) if total is not None else None,
+        "total_before_cap": total_before_cap,        # 상한 전 합계(환율 페널티 포함, total 과 같은 반올림) — 화면 설명 줄용
+        "cap_applied": cap_applied,                  # 상한이 실제로 깎았을 때만 "B_RECOVERY_1_59" | "A_MARKET_WEAK_69", 아니면 null
         "gate": LEGACY_GATE_V3.get(code, "below"),   # 기존 프론트 호환(ok/below/hot/pending)
         # ── v2.9 호환 필드 (유지) ──
         "type_v2_9": type_v29,
