@@ -99,6 +99,7 @@
   .stat .l{ font-size:11px; color:var(--faint); margin-top:6px; }
 
   .ctx{ margin:2px 20px 12px; font-size:13px; line-height:1.65; color:var(--muted); }
+  .skipline{ font-size:12.5px; line-height:1.55; color:var(--muted); }
   .ctx b{ color:var(--text); font-weight:600; }
 
   /* Filter chips */
@@ -232,6 +233,7 @@
   .info{ font-size:14px; }
   .leg{ font-size:13px; }
   .ctx{ font-size:14px; }
+  .skipline{ font-size:13.5px; }
   .chip{ font-size:14px; }
   .name{ font-size:16.5px; }
   .drv{ font-size:13px; }
@@ -702,6 +704,16 @@ const recConds = x => Array.isArray(x.recovery_conditions)
   : { ma5: x.recovery_signal_count === 1 || x.recovery_signal_count === 3, r5: x.recovery_signal_count >= 2 };
 const recCount = x => x.recovery_condition_count ?? [0, 1, 1, 2][x.recovery_signal_count] ?? 0;
 const recLine = x => { const c = recConds(x); return "회복 조건: 종가>5일선 " + (c.ma5 ? "✓" : "✗") + " · 5일 등락률>0 " + (c.r5 ? "✓" : "✗"); };
+// 순위에서 빠진 종목(scores.json skipped — 시총 순위에 있었지만 행이 만들어지지 않은 종목) 한 줄. 필드가 없는 옛 데이터·빈 목록이면 null.
+// 순위는 '시총 07'처럼 두 자리로 적는다(시총 01이 빠져도 순위 낱말을 만들지 않는다). 사유는 앞부분만("상장 19거래일").
+const skippedLine = (d, m) => {
+  const sk = d && d.skipped && Array.isArray(d.skipped[m]) ? d.skipped[m].filter(s => s && (s.name || s.ticker)) : [];
+  if (!sk.length) return null;
+  const MAX = 5;                         // 더 많으면 앞의 5종목만 적고 '외 N종목'
+  const one = s => (s.name || s.ticker) + (typeof s.rank === "number" ? "(시총 " + String(s.rank).padStart(2, "0") + ")" : "")
+    + (s.reason ? " — " + String(s.reason).split(" — ")[0] : "");
+  return "순위에서 빠진 종목: " + sk.slice(0, MAX).map(one).join(" · ") + (sk.length > MAX ? " 외 " + (sk.length - MAX) + "종목" : "");
+};
 const Pill = ({
   gate,
   label
@@ -839,6 +851,7 @@ function App() {
     ? ((GATE_ORDER[gv(a)] ?? 9) - (GATE_ORDER[gv(b)] ?? 9)) || ((b.total ?? -1) - (a.total ?? -1))
     : (b[sortKey] ?? -1) - (a[sortKey] ?? -1));
   const usFxPenalty = data ? (data.us || []).some(x => (x.fx_penalty || 0) < 0) : false;
+  const skipLine = skippedLine(data, market);
   return /*#__PURE__*/React.createElement("div", {
     className: "app-page"
   }, /*#__PURE__*/React.createElement("div", {
@@ -966,7 +979,10 @@ function App() {
     key: x.rank
   }, x.name, " ", x.total)))), /*#__PURE__*/React.createElement("div", {
     className: "seclabel"
-  }, "시총 순위"), /*#__PURE__*/React.createElement("div", {
+  }, "시총 순위"), skipLine && /*#__PURE__*/React.createElement("div", {
+    className: "skipline",
+    style: { margin: "2px 20px 4px" }
+  }, skipLine), /*#__PURE__*/React.createElement("div", {
     style: {
       padding: "0 12px 16px"
     }
@@ -1015,7 +1031,7 @@ function App() {
     style: {
       marginTop: 6
     }
-  }, /*#__PURE__*/React.createElement("b", null, "기준충족"), " = 유형 A: 한국 60점·미국 70점 이상. 유형 B: 5일 등락률>0에 한국 70점·손절폭 10% 이내, 미국 65점·손절폭 15% 이내(v3.1부터 시장별 기준). 유형 C: 75점 이상이면서 거래량을 동반해 박스 상단을 돌파한 경우. A·B·C 어디에도 해당하지 않으면 검토제외. 회복 조건 미충족은 대기, 종가>5일선만이면 회복초기(상한 59점). 유형 A 고점 과열은 과열주의. 미국 종목은 환율이 1,490원 이상일 때 페널티 차감(원화 약세=감점). 외부 차감이라 총점은 100을 넘지 않아요. (참고용 정보이며 투자 권유가 아닙니다.)"), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("b", null, "기준충족"), " = 유형 A: 한국 60점·미국 70점 이상. 유형 B: 5일 등락률>0에 한국 70점·손절폭 10% 이내, 미국 65점·손절폭 15% 이내(v3.1부터 시장별 기준). 유형 C: 75점 이상이면서 거래량을 동반해 박스 상단을 돌파한 경우. A·B·C 어디에도 해당하지 않거나 상장 1년이 안 됐으면(52주 고저 기준 부족) 검토제외. 회복 조건 미충족은 대기, 종가>5일선만이면 회복초기(상한 59점). 유형 A 고점 과열은 과열주의. 미국 종목은 환율이 1,490원 이상일 때 페널티 차감(원화 약세=감점). 외부 차감이라 총점은 100을 넘지 않아요. (참고용 정보이며 투자 권유가 아닙니다.)"), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6
     }
@@ -1042,7 +1058,10 @@ function App() {
     className: "l"
   }, STATUS[g].label)))), /*#__PURE__*/React.createElement("div", {
     className: "ctx"
-  }, market === "kr" ? /*#__PURE__*/React.createElement(React.Fragment, null, "오늘 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 60 / B 70 / C 75점 이상). 투자 판단은 참고용으로만 활용하세요.") : /*#__PURE__*/React.createElement(React.Fragment, null, (usFxPenalty ? "환율 페널티 적용 중 (" : "환율 ("), fmt(data.fx_usdkrw), "원). 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 70 / B 65 / C 75점 이상).")), /*#__PURE__*/React.createElement("div", {
+  }, market === "kr" ? /*#__PURE__*/React.createElement(React.Fragment, null, "오늘 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 60 / B 70 / C 75점 이상). 투자 판단은 참고용으로만 활용하세요.") : /*#__PURE__*/React.createElement(React.Fragment, null, (usFxPenalty ? "환율 페널티 적용 중 (" : "환율 ("), fmt(data.fx_usdkrw), "원). 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 70 / B 65 / C 75점 이상)."), skipLine && /*#__PURE__*/React.createElement("div", {
+    className: "skipline",
+    style: { marginTop: 4 }
+  }, skipLine)), /*#__PURE__*/React.createElement("div", {
     className: "chips"
   }, [["all", "전체"], ["buy", "✅ 기준충족"], ["hold", "대기"], ["watch", "★ 관심" + (watchList.length ? " " + watchList.length : "")]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
     key: k,

@@ -20,15 +20,23 @@
   os.environ 이나 거기서 읽은 값을 assert 인자로 넘기지 않는다 — 실패 메시지에 환경 전체가 찍힌다.
 - setUpModule 에서 저장소 scores.json·candles.json·inputs.csv 의 해시를 재고, tearDownModule 에서 그대로인지 확인한다.
 """
+import ast
 import copy
 import datetime
+import inspect
+import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import _devpath  # noqa: F401
 import devlib
@@ -41,7 +49,7 @@ import lint_copy  # noqa: E402
 from screener import copy_guard  # noqa: E402
 
 PROTECTED = ("scores.json", "candles.json", "inputs.csv")
-ENGINE_GLOBALS = ("CONFIRMED", "INPUT_ISSUES")     # 시험마다 되돌릴 engine 모듈 전역
+ENGINE_GLOBALS = ("CONFIRMED", "INPUT_ISSUES", "HISTORY_SHORT")   # 시험마다 되돌릴 engine 모듈 전역
 READS_SCORES = ("_load_json", "main")              # 불리면 예외: scores.json·candles.json 을 읽는 함수
 _REAL_MAIN = engine.main                           # import 때의 진짜 main. 부르지 않고, 막기가 빠졌는지 볼 때만 쓴다
 _MODULE_PATCHES = []
@@ -180,6 +188,8 @@ class _Resp:
         self._payload = payload
 
     def json(self):
+        if isinstance(self._payload, BaseException):     # 예외를 등록한 주소: 야후 오류·시간 초과 대역
+            raise self._payload
         return copy.deepcopy(self._payload)
 
 
@@ -403,8 +413,10 @@ class HarnessTest(EngineCase):
         ids = {n: id(getattr(engine, n)) for n in ENGINE_GLOBALS}
         engine.CONFIRMED["kr"] = D_LAST                  # 제자리 변경
         engine.INPUT_ISSUES.append("시험")
+        engine.HISTORY_SHORT["000001.KS"] = {"bars": 3}
         engine.CONFIRMED = {"us": D_LAST}                # 다시 묶기
         engine.INPUT_ISSUES = ["다시 묶은 값"]
+        engine.HISTORY_SHORT = {"다시 묶은 값": {}}
         self.doCleanups()
         for n in ENGINE_GLOBALS:
             self.assertEqual(getattr(engine, n), before[n], n)
@@ -757,6 +769,499 @@ class BrokeLowTextTest(EngineCase):
             html = devlib.lf((devlib.REPO_ROOT / rel).read_bytes()).decode("utf-8")
             with self.subTest(screen=rel):
                 self.assertEqual([n for n in need if n not in html], [])
+
+
+# ── 3번 신규 상장 (결정 B 기본안: 상장 1년 미만은 검토제외 SHORT_HISTORY · 순위에서 빠진 종목은 skipped) ──────────────────
+NY = ZoneInfo("America/New_York")
+US_LAST = datetime.date(2026, 12, 16)                    # 미국 마지막 확정 세션(12/17 19:25 실행과 같다)
+NYSE_HOLIDAYS = frozenset({datetime.date(2026, 6, 19), datetime.date(2026, 7, 3), datetime.date(2026, 9, 7),
+                           datetime.date(2026, 11, 26)})
+# 가짜 한국 달력: 52주 창(2025-12-17~2026-12-15)의 평일 260개에서 20개를 빼 창 안 240봉 — 한국 정상 종목의 실제 최소값
+# (9/28~10/01)과 같은 수다. 뺀 날은 대부분 실제 휴장일이고 몇 개는 수를 맞추려고 뺐다(날짜 자체는 시험과 상관없다).
+KR_SKIP = frozenset(datetime.date(*t) for t in (
+    (2025, 12, 25), (2025, 12, 31), (2026, 1, 1), (2026, 2, 16), (2026, 2, 17), (2026, 2, 18), (2026, 3, 2),
+    (2026, 5, 1), (2026, 5, 5), (2026, 5, 25), (2026, 6, 3), (2026, 7, 17), (2026, 8, 17), (2026, 9, 24),
+    (2026, 9, 25), (2026, 9, 28), (2026, 10, 5), (2026, 10, 9), (2026, 12, 7), (2026, 12, 8)))
+KR_MISSING_BAR = datetime.date(2026, 9, 18)              # 이 봉을 하나 더 빼면 창 안 239봉(계획서 3번 시험 3 '한 봉 더 빠진 239봉')
+FTD_1962 = -252322200        # 야후 meta.firstTradeDate 1962-01-02 14:30 UTC — 저장 응답의 CAT·CVX·GE·IBM·JNJ·KO·MRK·PG·XOM
+FTD_RTX = -244546200         # 1962-04-02 14:30 UTC — RTX
+FTD_KR_OLD = 946857600       # 2000-01-03 00:00 UTC — 오래된 한국 종목
+YEAR_SEC = 365 * 86400       # 결정 B: 마지막 확정 봉 시각 − 상장 시각 ≥ 365일이면 '상장 1년 이상'(초끼리 비교)
+
+
+def weekdays(first, last, skip=()):
+    out, d = [], first
+    while d <= last:
+        if d.weekday() < 5 and d not in skip:
+            out.append(d)
+        d += datetime.timedelta(days=1)
+    return out
+
+
+def bar_ts(d, market):
+    """야후 일봉 시각: 한국은 그날 09:00 KST(00:00 UTC), 미국은 그날 09:30 뉴욕 시각(장 시작)."""
+    tz, hm = (datetime.timezone.utc, (0, 0)) if market == "kr" else (NY, (9, 30))
+    return int(datetime.datetime(d.year, d.month, d.day, *hm, tzinfo=tz).timestamp())
+
+
+def yahoo_chart_on(dates, closes, market, first_trade=None, lows=None):
+    """날짜를 정해 만드는 야후 chart 응답. first_trade 는 meta.firstTradeDate(에포크 초 — 1970년 전 상장은 음수),
+    None 이면 그 키가 없는 응답이다."""
+    assert len(dates) == len(closes), (len(dates), len(closes))
+    payload = yahoo_chart(closes, lows=lows)
+    res = payload["chart"]["result"][0]
+    res["timestamp"] = [bar_ts(d, market) for d in dates]
+    if first_trade is not None:
+        res["meta"]["firstTradeDate"] = first_trade
+    return payload
+
+
+# ANT형: 11-19 상장, 미국 확정 세션 12-16 까지 19봉(계획서 3번 '상장 19거래일').
+ANT_DATES = weekdays(datetime.date(2026, 11, 19), US_LAST, NYSE_HOLIDAYS)
+ANT_CLOSES = [round(150 + i * 0.5, 4) for i in range(len(ANT_DATES))]
+# 21~59봉(60일선 없음): 고점 근처라 지금 코드는 검토제외 '핵심 데이터 부족'(계획서 3번 판정 순서).
+NEW25_DATES = weekdays(datetime.date(2026, 11, 11), US_LAST, NYSE_HOLIDAYS)
+NEW25_CLOSES = [float(100 + i) for i in range(22)] + [121.0, 120.5, 120.0]
+# SPCX형: 06-12 상장 → 52주 창 130봉. 상장 직후 고점(223.4) 뒤 106 까지 빠졌다가 146 근처로 회복(유형 B 꼴).
+SPCX_DATES = weekdays(datetime.date(2026, 6, 12), US_LAST, NYSE_HOLIDAYS)
+SPCX_BODY = ([180.0, 205.0, 223.4] + [round(223.4 - i * 117.4 / 78, 4) for i in range(1, 79)]
+             + [round(106 + i * 40 / 43, 4) for i in range(1, 44)])
+SPCX_CLOSES = SPCX_BODY + [140.0, 141.0, 142.0, 143.0, 144.0, 145.0]   # 회복 조건 둘 다
+SPCX_BREAK = SPCX_BODY + [140.0, 135.0, 130.0, 126.0, 122.0, 115.0]    # 오늘 종가 115 < 직전 20봉 저가 최저 120.78: 저점 이탈일
+SPCX_FTD = bar_ts(datetime.date(2026, 6, 12), "us")
+# 한국 정상 종목: 창 앞 2봉 + 창 안 240봉(또는 한 봉 더 빠진 239봉), 오래된 상장일. 끝 126봉은 5번 kr3 과 같다(유형 B).
+KR240_DATES = weekdays(datetime.date(2025, 12, 15), D_LAST, KR_SKIP)
+KR239_DATES = [d for d in KR240_DATES if d != KR_MISSING_BAR]
+
+
+def kr_long(n):
+    return [100.0] * (n - len(BASE) - 6) + BASE + TAILS[3]
+
+
+# 이름: (티커, 시장, 응답, build 인자). build 인자 yoy=None 은 실적 없음(데이터대기였던 꼴).
+SHORT_CASES = {
+    "spcx": ("TSTS", "us", yahoo_chart_on(SPCX_DATES, SPCX_CLOSES, "us", SPCX_FTD), {}),
+    "spcx_break": ("TSTT", "us", yahoo_chart_on(SPCX_DATES, SPCX_BREAK, "us", SPCX_FTD), {}),
+    "spcx_noyoy": ("TSTU", "us", yahoo_chart_on(SPCX_DATES, SPCX_CLOSES, "us", SPCX_FTD), {"yoy": None}),
+    "new25": ("TSTN", "us", yahoo_chart_on(NEW25_DATES, NEW25_CLOSES, "us", bar_ts(NEW25_DATES[0], "us")), {}),
+    "new25_noyoy": ("TSTP", "us", yahoo_chart_on(NEW25_DATES, NEW25_CLOSES, "us", bar_ts(NEW25_DATES[0], "us")),
+                    {"yoy": None}),
+    "kr240": ("000031.KS", "kr", yahoo_chart_on(KR240_DATES, kr_long(len(KR240_DATES)), "kr", FTD_KR_OLD), {}),
+    "kr239": ("000032.KS", "kr", yahoo_chart_on(KR239_DATES, kr_long(len(KR239_DATES)), "kr", FTD_KR_OLD), {}),
+    # 상장일이 1970년 전(음수)·상장일 없음: SPCX형과 같은 130봉이지만 '상장 1년 미만'이 아니다(봉 수로 대신 세지 않는다).
+    "old_1962": ("TSTO", "us", yahoo_chart_on(SPCX_DATES, SPCX_CLOSES, "us", FTD_1962), {}),
+    "old_rtx": ("TSTR", "us", yahoo_chart_on(SPCX_DATES, SPCX_CLOSES, "us", FTD_RTX), {}),
+    "no_ftd": ("TSTM", "us", yahoo_chart_on(SPCX_DATES, SPCX_CLOSES, "us"), {}),
+}
+BARS_52W = {"spcx": 130, "spcx_break": 130, "spcx_noyoy": 130, "new25": 25, "new25_noyoy": 25, "kr240": 240,
+            "kr239": 239, "old_1962": 130, "old_rtx": 130, "no_ftd": 130}
+LISTED_DATE = {"spcx": "2026-06-12", "new25": "2026-11-11", "kr240": "2000-01-03", "old_1962": "1962-01-02",
+               "old_rtx": "1962-04-02", "no_ftd": None}
+
+# 수정 전 엔진(d609e80, 2번까지)이 위 입력에 낸 값. 상장일을 보지 않으므로 SPCX형·상장일 1962·상장일 없음이 같다.
+_SHORT_KEYS = ("type_v3_0", "total", "gate_v3_0", "gate", "gate_v2_9", "display_label", "gate_reason",
+               "exclude_reason_code", "exclude_reason", "raw_total_before_exclude", "broke_low_20d")
+_B_OK_82 = ("B", 82, "ok", "ok", "ok", "기준충족", "B유형 회복확인(5일 등락률>0)·점수(82)·손절폭 조건 충족", None, None, None, False)
+_B_OK_89 = ("B", 89, "ok", "ok", "ok", "기준충족", "B유형 회복확인(5일 등락률>0)·점수(89)·손절폭 조건 충족", None, None, None, False)
+SHORT_BEFORE = {n: dict(zip(_SHORT_KEYS, v)) for n, v in {
+    "spcx": _B_OK_82,
+    "spcx_break": ("B", 54, "below", "below", "below", "대기", WAIT_REASON + BROKE_LOW_SUFFIX, None, None, None, True),
+    "spcx_noyoy": ("B", None, "pending", "pending", "pending", "데이터대기", "영업이익 YoY 데이터 없음", None, None, None, False),
+    "new25": ("EXCLUDE", 0, "exclude", "below", "none", "검토제외", "핵심 데이터 부족", "DATA_INSUFFICIENT", "핵심 데이터 부족",
+              51, False),
+    "new25_noyoy": ("EXCLUDE", None, "pending", "pending", "pending", "데이터대기", "영업이익 YoY 데이터 없음",
+                    "DATA_INSUFFICIENT", "핵심 데이터 부족", None, False),
+    "kr240": _B_OK_89, "kr239": _B_OK_89,
+    "old_1962": _B_OK_82, "old_rtx": _B_OK_82, "no_ftd": _B_OK_82,
+}.items()}
+# 3번 뒤 바뀌는 값만(계획서 3번 '결정 B에 따른 분류', 8장 결정 B 기본안). 나머지는 SHORT_BEFORE 그대로여야 한다.
+SHORT_TEXT = "상장 1년 미만"
+SHORT_EXCLUDE = {"type_v3_0": "EXCLUDE", "total": 0, "gate_v3_0": "exclude", "gate": "below", "gate_v2_9": "none",
+                 "display_label": "검토제외", "gate_reason": SHORT_TEXT, "exclude_reason_code": "SHORT_HISTORY",
+                 "exclude_reason": SHORT_TEXT}
+SHORT_CHANGES = {
+    "spcx": {**SHORT_EXCLUDE, "raw_total_before_exclude": 82},          # 기준충족 B → 검토제외 0점. 감사용 원점수(B 공식)는 남긴다
+    "spcx_break": {**SHORT_EXCLUDE, "raw_total_before_exclude": 54},    # 사유는 BROKEN_LOW 가 아니라 SHORT_HISTORY(이탈 필드는 그대로)
+    "spcx_noyoy": SHORT_EXCLUDE,                                         # 데이터대기가 아니라 검토제외 0점(원점수는 실적이 없어 None)
+    "new25": SHORT_EXCLUDE,                                              # '핵심 데이터 부족'보다 먼저 본다
+    "new25_noyoy": SHORT_EXCLUDE,
+    "kr240": {}, "kr239": {}, "old_1962": {}, "old_rtx": {}, "no_ftd": {},   # 상장 1년 이상(또는 모름) — 그대로
+}
+SHORT_REASON_19 = "상장 19거래일 — 점수 계산에 21거래일 필요"   # 계획서 3번 skipped 예시 그대로
+FETCH_FAIL = "시세 수집 실패"
+ANT_SKIP = {"ticker": "ANT", "name": "ANT", "rank": 7, "bars": 19, "reason": SHORT_REASON_19}
+# 화면(index.html) 문구 — 계획서 3번의 문구 그대로
+SKIP_LINE_ANT = "순위에서 빠진 종목: ANT(시총 07) — 상장 19거래일"
+HELP_OLD = "A·B·C 어디에도 해당하지 않으면 검토제외"
+HELP_NEW = "A·B·C 어디에도 해당하지 않거나 상장 1년이 안 됐으면(52주 고저 기준 부족) 검토제외"
+RANK_WORD = re.compile(r"[0-9]\s*위")                     # '1위'·'11위' 같은 순위 낱말(금칙어 '1위'가 실행 중에 생기는 꼴)
+
+
+class _WindowsLikeDatetime(datetime.datetime):
+    """윈도우 Python 처럼 음수 에포크 초(1970년 전)에 fromtimestamp 가 OSError 를 낸다 — 리눅스 CI 에서도 같은 실패가 보이게."""
+
+    @classmethod
+    def fromtimestamp(cls, t, tz=None):
+        if t < 0:
+            raise OSError(22, "Invalid argument (윈도우 Python 처럼 음수 시각 거부)")
+        return datetime.datetime.fromtimestamp(t, tz)
+
+
+def windows_like_datetime():
+    """engine.datetime 자리에 넣는 datetime 모듈 대역(fromtimestamp 만 윈도우처럼)."""
+    ns = types.SimpleNamespace(**{k: getattr(datetime, k) for k in dir(datetime) if not k.startswith("__")})
+    ns.datetime = _WindowsLikeDatetime
+    return ns
+
+
+class ShortHistoryCase(EngineCase):
+    """가짜 야후 응답(날짜·상장일 지정)으로 fetch_history·build_row·build_market 을 돌린다."""
+
+    def setUp(self):
+        super().setUp()
+        engine.CONFIRMED = {"kr": D_LAST, "us": US_LAST}
+        self.patch(engine, "datetime", windows_like_datetime())          # 1970년 전 상장일도 윈도우처럼 다룬다
+
+    def serve(self, routes):
+        self.patch(engine.requests, "get", FakeHTTP(routes).get)
+
+    @staticmethod
+    def inp_for(sym, market, yoy=45.0):
+        fund = ({"fund_source": "dart", "fund_as_of": "2026-12-14", "fund_period": "2026 3분기보고서"} if market == "kr"
+                else {"fund_source": "yahoo", "fund_as_of": "2026-12-14", "fund_period": "2026-09-30 분기 영업이익"})
+        return {"op_profit_yoy": yoy, "foreign_flow": "buy" if market == "kr" else "neutral", **fund}
+
+    def build_payload(self, sym, market, payload, yoy=45.0):
+        self.serve({engine.YF.format(sym=sym): payload})
+        row = engine.build_row({"rank": 1, "name": "시험", "ticker": sym}, market, 1450.0,
+                               {sym: self.inp_for(sym, market, yoy)}, None, None)
+        self.assertIsNotNone(row, sym)
+        return row
+
+    def build_short(self, name):
+        sym, market, payload, kw = SHORT_CASES[name]
+        return self.build_payload(sym, market, payload, kw.get("yoy", 45.0))
+
+    def check_short(self, name):
+        row = self.build_short(name)
+        want = {**SHORT_BEFORE[name], **SHORT_CHANGES[name]}
+        self.assertEqual({k: row.get(k) for k in want}, want)
+        self.assertEqual(row.get("bars_52w"), BARS_52W[name])
+        return row
+
+    def history(self, name):
+        sym, market, payload, _ = SHORT_CASES[name]
+        self.serve({engine.YF.format(sym=sym): payload})
+        return engine.fetch_history(sym, market)
+
+    def market(self, market, stocks, routes, with_report=True):
+        """build_market(report=) 을 부른다. report 인자가 없으면(수정 전) 행이 없는 종목을 모을 곳이 없다고 실패로 알린다."""
+        self.serve(routes)
+        if with_report and "report" not in inspect.signature(engine.build_market).parameters:
+            self.fail("build_market 에 report 인자가 없다 — 행이 만들어지지 않은 종목을 모을 곳이 없다(계획서 3번)")
+        inp = {s["ticker"]: self.inp_for(s["ticker"], market) for s in stocks}
+        rep = {} if with_report else None
+        kw = {"report": rep} if with_report else {}
+        rows = engine.build_market(market, len(stocks), 1450.0, inp, stocks=stocks, candles={}, mkt=None, **kw)
+        return rows, rep
+
+
+class ShortHistoryFetchTest(ShortHistoryCase):
+    """fetch_history: 21개 미만은 None(반환 모양 유지) + HISTORY_SHORT 기록, 새 키 bars_52w·listed_date."""
+
+    def test_19_closes_return_none_and_record_reason(self):
+        # 계획서 3번 시험 1(앞부분): 종가 19개 → 행이 없다. 사유(봉 수, 첫 봉 날짜)는 모듈 기록 HISTORY_SHORT 에.
+        self.serve({engine.YF.format(sym="ANT"): yahoo_chart_on(ANT_DATES, ANT_CLOSES, "us", bar_ts(ANT_DATES[0], "us"))})
+        self.assertIsNone(engine.fetch_history("ANT", "us"))
+        rec = getattr(engine, "HISTORY_SHORT", {}).get("ANT") or {}
+        self.assertEqual({k: rec.get(k) for k in ("bars", "first_date")}, {"bars": 19, "first_date": "2026-11-19"})
+
+    def test_new_keys_bars_52w_and_listed_date(self):
+        # 상장일 문자열은 EPOCH + timedelta 로 만든다(1970년 전 상장도 윈도우에서 오류 없이). 상장일이 없으면 None.
+        for name, listed in LISTED_DATE.items():
+            with self.subTest(name=name):
+                h = self.history(name)
+                self.assertEqual((h.get("bars_52w"), h.get("listed_date")), (BARS_52W[name], listed))
+                self.assertIsInstance(h.get("bars_52w"), int)
+
+    def test_history_without_new_keys_is_not_short(self):
+        # 발굴 탭 시험의 가짜 히스토리에는 새 키가 없다 → '짧지 않음'(계획서 1장 '발굴 탭과의 호환'). 지금과 같은 분류.
+        sym = "000041.KQ"
+        h = gems_style_history(BASE + TAILS[3])
+        self.patch(engine, "fetch_history", lambda s, m, candle_days=120: h)
+        row = engine.build_row({"rank": 1, "name": "시험", "ticker": sym}, "kr", 1450.0,
+                               {sym: {"op_profit_yoy": 25.0, "foreign_flow": "buy"}}, None, None)
+        self.assertEqual((row["type_v3_0"], row["gate_v3_0"], row["exclude_reason_code"]), ("B", "ok", None))
+
+
+class ShortHistoryRowTest(ShortHistoryCase):
+    """결정 B 기본안: 상장 1년 미만(야후 firstTradeDate 가 마지막 확정 봉보다 365일 안쪽)은 검토제외 SHORT_HISTORY."""
+
+    def test_spcx_like_130_bars_is_short_history_exclude(self):
+        # 계획서 3번 시험 2: 52주 창 130봉(SPCX형, 상장일 06-12) → 검토제외·SHORT_HISTORY(기준충족 B 82 → 0점)
+        self.check_short("spcx")
+
+    def test_spcx_like_break_day_reason_is_short_history(self):
+        # 같은 종목의 저점 이탈일 → 사유는 BROKEN_LOW 가 아니라 SHORT_HISTORY(짧은 이력을 먼저 본다)
+        row = self.check_short("spcx_break")
+        self.assertIs(row["broke_low_20d"], True)
+
+    def test_spcx_like_without_yoy_is_exclude_not_pending(self):
+        # 실적 YoY 가 없어도 total 0·검토제외(데이터대기가 아니다)
+        row = self.check_short("spcx_noyoy")
+        self.assertIsNone(row["op_profit_yoy"])
+
+    def test_21_to_59_bars_judged_before_data_insufficient(self):
+        # 60일선이 없는 21~59봉(ANT가 21봉이 된 뒤)은 '핵심 데이터 부족'이 아니라 '상장 1년 미만'. 실적이 없어도 0점 검토제외.
+        for name in ("new25", "new25_noyoy"):
+            with self.subTest(name=name):
+                self.check_short(name)
+
+    def test_korean_normal_stock_240_and_239_bars_unchanged(self):
+        # 계획서 3번 시험 3: 오래된 상장일 + 52주 창 240봉(9/28~10/01 실제 최소값)·239봉 → 그대로. 봉 수로 세지 않는다.
+        for name in ("kr240", "kr239"):
+            with self.subTest(name=name):
+                self.check_short(name)
+
+    def test_negative_first_trade_date_is_listed_over_a_year(self):
+        # 계획서 3번 시험 4: firstTradeDate 가 음수(1962-01-02, RTX 1962-04-02) → 오류 없이 '1년 이상'. 130봉이어도 그대로다.
+        for name in ("old_1962", "old_rtx"):
+            with self.subTest(name=name):
+                self.check_short(name)
+
+    def test_missing_first_trade_date_is_not_short(self):
+        # firstTradeDate 가 없으면 '짧지 않음' — 52주 창 봉 수(240봉)로 대신 세지 않는다(130봉이어도 그대로)
+        self.check_short("no_ftd")
+
+    def test_365_days_in_seconds_is_the_boundary(self):
+        # '마지막 봉 시각 − firstTradeDate ≥ 365일'을 초끼리 비교한다: 정확히 365일이면 1년 이상, 1초 모자라면 1년 미만.
+        last = bar_ts(US_LAST, "us")
+        for label, ftd, short in (("정확히 365일", last - YEAR_SEC, False), ("1초 모자람", last - YEAR_SEC + 1, True)):
+            with self.subTest(case=label):
+                row = self.build_payload("TSTB", "us", yahoo_chart_on(SPCX_DATES, SPCX_CLOSES, "us", ftd))
+                self.assertEqual(row["exclude_reason_code"], "SHORT_HISTORY" if short else None)
+                self.assertEqual(row["type_v3_0"], "EXCLUDE" if short else "B")
+
+    def test_every_row_has_int_bars_52w(self):
+        # 새 행 필드 bars_52w(정수): 마지막 확정 봉 기준 52주(364일, 경계일 제외) 창의 봉 수
+        for name in CASES:
+            with self.subTest(name=name):
+                sym, market, closes, kw = CASES[name]
+                payload = case_payload(name)
+                ts = payload["chart"]["result"][0]["timestamp"]
+                row = self.build_payload(sym, market, payload, kw.get("yoy", 45.0))
+                self.assertEqual(row.get("bars_52w"), sum(1 for t in ts if t > ts[-1] - 364 * 86400))
+                self.assertIsInstance(row.get("bars_52w"), int)
+
+
+class SkippedMarketTest(ShortHistoryCase):
+    """build_market(report=): 행이 만들어지지 않은 종목을 report['skipped'] 에 (티커·이름·순위·봉 수·사유)."""
+
+    STOCKS = [{"rank": 6, "name": "SPCX형", "ticker": "TSTS"}, {"rank": 7, "name": "ANT", "ticker": "ANT"},
+              {"rank": 8, "name": "응답 오류", "ticker": "TSTF"}, {"rank": 9, "name": "빈 종가", "ticker": "TSTZ"},
+              {"rank": 10, "name": "오래된 상장 5봉", "ticker": "TSTQ"}]
+
+    def routes(self):
+        empty = yahoo_chart_on(ANT_DATES, ANT_CLOSES, "us", bar_ts(ANT_DATES[0], "us"))
+        empty["chart"]["result"][0]["indicators"]["quote"][0]["close"] = [None] * len(ANT_DATES)
+        return {engine.YF.format(sym="TSTS"): SHORT_CASES["spcx"][2],
+                engine.YF.format(sym="ANT"): yahoo_chart_on(ANT_DATES, ANT_CLOSES, "us", bar_ts(ANT_DATES[0], "us")),
+                engine.YF.format(sym="TSTF"): OSError("시험: 야후 응답 없음"),
+                engine.YF.format(sym="TSTZ"): empty,
+                engine.YF.format(sym="TSTQ"): yahoo_chart_on(ANT_DATES[-5:], ANT_CLOSES[-5:], "us", FTD_1962)}
+
+    def test_skipped_entries(self):
+        # 계획서 3번 시험 1: 종가 19개 → 행이 없고 skipped 에 티커·이름·순위·봉 수·사유. 시세 수집 실패도 사유 '시세 수집 실패'.
+        # 계획서 예시 밖(거짓 '상장 N거래일'을 막는다): 쓸 종가가 0개이거나 상장 1년이 넘은 종목의 짧은 응답도 '시세 수집 실패'.
+        rows, rep = self.market("us", self.STOCKS, self.routes())
+        self.assertEqual([r["ticker"] for r in rows], ["TSTS"])
+        self.assertEqual(rep.get("skipped"), [
+            ANT_SKIP,
+            {"ticker": "TSTF", "name": "응답 오류", "rank": 8, "bars": 0, "reason": FETCH_FAIL},
+            {"ticker": "TSTZ", "name": "빈 종가", "rank": 9, "bars": 0, "reason": FETCH_FAIL},
+            {"ticker": "TSTQ", "name": "오래된 상장 5봉", "rank": 10, "bars": 5, "reason": FETCH_FAIL}])
+
+    def test_report_is_optional_and_empty_when_nothing_skipped(self):
+        # report 없이 부르면(발굴 탭) 지금과 같다. 빠진 종목이 없으면 빈 목록.
+        rows, rep = self.market("us", self.STOCKS, self.routes(), with_report=False)
+        self.assertEqual(([r["ticker"] for r in rows], rep), (["TSTS"], None))
+        rows, rep = self.market("us", self.STOCKS[:1], self.routes())
+        self.assertEqual(([r["ticker"] for r in rows], rep.get("skipped")), (["TSTS"], []))
+
+    def test_stale_record_does_not_leak(self):
+        # 앞 실행의 HISTORY_SHORT 기록이 남아 있어도, 이번에 응답 오류로 빠진 종목의 사유는 '시세 수집 실패'다.
+        self.assertTrue(hasattr(engine, "HISTORY_SHORT"), "engine.HISTORY_SHORT(짧은 이력 기록)가 없다(계획서 3번)")
+        engine.HISTORY_SHORT["TSTF"] = {"bars": 19, "first_date": "2026-11-19", "reason": SHORT_REASON_19}
+        _, rep = self.market("us", self.STOCKS[2:3], self.routes())
+        self.assertEqual(rep.get("skipped"), [{"ticker": "TSTF", "name": "응답 오류", "rank": 8, "bars": 0, "reason": FETCH_FAIL}])
+
+    def test_main_wires_report_into_scores_json(self):
+        # main 은 부르지 않는다(저장소 파일을 덮어쓴다). 대신 소스에서 두 시장 build_market 에 report= 를 넘기고
+        # scores.json 최상위 skipped 를 쓰는지 본다.
+        tree = ast.parse(inspect.getsource(_REAL_MAIN))
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "build_market"]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([c for c in calls if "report" not in {k.arg for k in c.keywords}], [])
+        keys = {k.value for n in ast.walk(tree) if isinstance(n, ast.Dict) for k in n.keys if isinstance(k, ast.Constant)}
+        self.assertIn("skipped", keys)
+
+
+def _rows(market, d, n):
+    return [{"rank": i + 1, "ticker": f"{i:06d}.KS" if market == "kr" else f"T{i:03d}", "last_ts": bar_ts(d, market),
+             "total": 50, "stop_loss_pct": 5.0, "fund_source": "dart" if market == "kr" else "yahoo"} for i in range(n)]
+
+
+class SkippedRestoreTest(EngineCase):
+    """시장 복원(역행 가드·검증 실패) 때 skipped[mk] 도 직전 파일 값으로. 직전 파일에 skipped 가 없으면 빈 목록."""
+
+    KR_NEW = [{"ticker": "000099.KS", "name": "이번 실행", "rank": 11, "bars": 0, "reason": FETCH_FAIL}]
+    MT = {"score": 10, "weak": False, "above": True, "rising": False, "close": 1.0, "ma20": 1.0}
+
+    def setUp(self):
+        super().setUp()
+        engine.CONFIRMED = {"kr": D_LAST, "us": US_LAST}
+
+    def files(self, old_skipped, us_rows, us_failed):
+        fails = [{"ticker": f"T{i:03d}", "name": f"T{i:03d}", "rank": i + 1, "bars": 0, "reason": FETCH_FAIL}
+                 for i in range(us_failed)]
+        idx = {"kr": {"indices": [{"name": "코스피"}, {"name": "코스닥"}]},
+               "us": {"indices": [{"name": "S&P 500"}, {"name": "나스닥"}]}}
+        data = {"kr": _rows("kr", D_LAST, 50), "us": us_rows, "market": copy.deepcopy(idx),
+                "market_trend": {"kr": dict(self.MT), "us": dict(self.MT)},
+                "skipped": {"kr": copy.deepcopy(self.KR_NEW), "us": fails}}
+        old = {"kr": _rows("kr", D_LAST, 50), "us": _rows("us", US_LAST, 49), "market": copy.deepcopy(idx),
+               "market_trend": {"kr": dict(self.MT), "us": dict(self.MT)}}
+        if old_skipped is not None:
+            old["skipped"] = old_skipped
+        return data, {"stocks": {}, "indices": {}}, old, {"stocks": {}, "indices": {}}
+
+    def check(self, data, old, want_us):
+        self.assertEqual(len(data["us"]), 49)                           # 미국 행은 직전 파일 값으로 복원됐다
+        self.assertEqual(data["skipped"]["us"], want_us)
+        self.assertEqual(data["skipped"]["kr"], self.KR_NEW)            # 복원하지 않은 시장은 이번 실행 그대로
+
+    def test_regression_guard_restore(self):
+        # 12/08~12/11 미국 사고형: 50종목 전부 수집 실패 → 직전 49행으로 복원. 그 위에 '50종목 시세 수집 실패'가 남으면 안 된다.
+        for label, old_skipped, want in (("직전 파일에 skipped 있음", {"kr": [], "us": [ANT_SKIP]}, [ANT_SKIP]),
+                                         ("직전 파일에 skipped 없음(병합 뒤 첫 복원)", None, [])):
+            with self.subTest(case=label):
+                data, cd, old, oc = self.files(old_skipped, [], 50)
+                data, cd = engine.apply_regression_guard(data, cd, old, oc)
+                self.assertIn("us", data.get("stale_guard") or {})
+                self.check(data, old, want)
+
+    def test_validation_failure_restore(self):
+        # 출력 행 수 10/50 → 검증 실패로 미국 복원(DEGRADED). skipped 도 직전 파일 값(없으면 빈 목록).
+        for label, old_skipped, want in (("직전 파일에 skipped 있음", {"kr": [], "us": [ANT_SKIP]}, [ANT_SKIP]),
+                                         ("직전 파일에 skipped 없음(병합 뒤 첫 복원)", None, []),
+                                         ("직전 파일 skipped 에 그 시장 없음", {"kr": []}, [])):
+            with self.subTest(case=label):
+                data, cd, old, oc = self.files(old_skipped, _rows("us", US_LAST, 10), 40)
+                fresh = engine.fresh_summary(data, 50)
+                extra = {"ranking_source": {"kr": "live", "us": "live"}, "fx_source": "live", "foreign_flow_status": "ok",
+                         "dart_expected": False, "dart_filled": 0}
+                data, cd = engine.validate_output(data, cd, old, oc, 50, extra, fresh)
+                self.assertEqual(data["data_quality"]["us"]["status"], "DEGRADED")
+                self.assertEqual(data["data_quality"]["kr"]["status"], "OK")
+                self.check(data, old, want)
+
+
+def _skipped_line_js(html):
+    m = re.search(r"^const skippedLine = \(d, m\) => \{\n.*?^\};\n", html, re.S | re.M)
+    return m.group(0) if m else None
+
+
+class SkippedScreenTest(EngineCase):
+    """화면: 브리핑 '시총 순위' 아래·점수 탭 상단 안내 줄에 '순위에서 빠진 종목: ANT(시총 07) — 상장 19거래일'.
+    순위는 '시총 07' 형식(1위·11위 같은 낱말을 만들지 않는다). 필드가 없거나 비면 숨긴다. 도움말 기준충족 설명 끝 문장."""
+
+    DATA = {"skipped": {
+        "kr": [{"ticker": "005930.KS", "name": "삼성전자", "rank": 1, "bars": 19, "reason": SHORT_REASON_19},
+               {"ticker": "055550.KS", "name": "신한지주", "rank": 11, "bars": 0, "reason": FETCH_FAIL}],
+        "us": [ANT_SKIP]}}
+    WANT_KR = "순위에서 빠진 종목: 삼성전자(시총 01) — 상장 19거래일 · 신한지주(시총 11) — 시세 수집 실패"
+
+    def screens(self):
+        for rel in SCREENS:
+            yield rel, devlib.lf((devlib.REPO_ROOT / rel).read_bytes()).decode("utf-8")
+
+    def run_line(self, js, cases):
+        """index.html 의 skippedLine 을 node 로 돌린다(스크립트는 표준 입력으로 — 경로를 넘기지 않는다)."""
+        if shutil.which("node") is None:
+            self.skipTest("node 없음")
+        cwd = tempfile.gettempdir()
+        if not cwd.isascii():
+            self.skipTest("임시 폴더 경로가 ASCII 가 아니다(node 가 죽는 경로)")
+        prog = js + "\nconst CASES = " + json.dumps(cases, ensure_ascii=False) + ";\n" \
+            + "process.stdout.write(JSON.stringify(CASES.map(([d, m]) => skippedLine(d, m))));\n"
+        p = subprocess.run(["node", "-"], input=prog.encode("utf-8"), capture_output=True, cwd=cwd, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace")[-800:])
+        return json.loads(p.stdout.decode("utf-8"))
+
+    def test_help_sentence(self):
+        # 기본안이면 SPCX 는 B 조건에 맞는데도 검토제외가 되어 지금 문장이 틀린 말이 된다(계획서 3번 화면).
+        for rel, html in self.screens():
+            with self.subTest(screen=rel):
+                self.assertEqual((HELP_NEW + ". " in html, HELP_OLD in html), (True, False))
+
+    def test_skipped_line_has_no_rank_words(self):
+        # 계획서 3번 시험(화면): 시총 01과 11이 빠져도 '1위'라는 글자가 만들어지지 않아야 한다.
+        for rel, html in self.screens():
+            with self.subTest(screen=rel):
+                js = _skipped_line_js(html)
+                self.assertIsNotNone(js, "skippedLine 함수가 없다")
+                kr, us = self.run_line(js, [[self.DATA, "kr"], [self.DATA, "us"]])
+                self.assertEqual((kr, us), (self.WANT_KR, SKIP_LINE_ANT))
+                for line in (kr, us):
+                    self.assertIsNone(RANK_WORD.search(line), line)
+                    self.assertEqual(lint_copy.check_text(line), [])
+                    self.assertEqual(copy_guard.find_words(line), [])
+
+    def test_long_list_shows_first_five(self):
+        # 계획서 밖(긴 줄 방지): 6종목 이상이면 앞 5종목만 적고 '외 N종목'. 10종목 넘게 빠지면 검증 실패로 시장이 복원된다.
+        many = [{"ticker": f"T{i:03d}", "name": f"종목{i}", "rank": i, "bars": 0, "reason": FETCH_FAIL} for i in range(1, 8)]
+        want = ("순위에서 빠진 종목: " + " · ".join(f"종목{i}(시총 {i:02d}) — {FETCH_FAIL}" for i in range(1, 6)) + " 외 2종목")
+        for rel, html in self.screens():
+            with self.subTest(screen=rel):
+                js = _skipped_line_js(html)
+                self.assertIsNotNone(js, "skippedLine 함수가 없다")
+                line, = self.run_line(js, [[{"skipped": {"kr": many}}, "kr"]])
+                self.assertEqual(line, want)
+                self.assertEqual((lint_copy.check_text(line), copy_guard.find_words(line)), ([], []))
+
+    def test_skipped_line_hidden_for_old_or_empty_data(self):
+        # 필드가 없는 옛 데이터, 빈 목록, 그 시장 키가 없는 경우 → 줄을 그리지 않는다(null)
+        cases = [[{}, "kr"], [{"skipped": None}, "us"], [{"skipped": {}}, "us"], [{"skipped": {"kr": []}}, "kr"],
+                 [{"skipped": {"kr": [ANT_SKIP]}}, "us"], [None, "kr"]]
+        for rel, html in self.screens():
+            with self.subTest(screen=rel):
+                js = _skipped_line_js(html)
+                self.assertIsNotNone(js, "skippedLine 함수가 없다")
+                self.assertEqual(self.run_line(js, cases), [None] * len(cases))
+
+    def test_skipped_line_is_wired_under_rank_list_and_score_notice(self):
+        # 브리핑: '시총 순위' 제목과 순위 목록 사이. 점수 탭: 상단 안내 줄(ctx) 안. 순위는 두 자리 '시총 07'.
+        for rel, html in self.screens():
+            with self.subTest(screen=rel):
+                for need in ('"(시총 " + String(s.rank).padStart(2, "0") + ")"', "const skipLine = skippedLine(data, market);"):
+                    self.assertTrue(need in html, f"화면에 없다: {need}")       # 화면 전체를 실패 메시지에 쏟지 않는다
+                a = html.find('}, "시총 순위")')
+                b = html.find("byRank.map(", a)
+                self.assertTrue(0 <= a < b and "skipLine && " in html[a:b], "브리핑 '시총 순위' 아래에 없다")
+                c = html.find('className: "ctx"')
+                e = html.find('className: "chips"', c)
+                self.assertTrue(0 <= c < e and "skipLine && " in html[c:e], "점수 탭 상단 안내 줄(ctx)에 없다")
+
+    def test_new_texts_pass_copy_checks(self):
+        texts = (SKIP_LINE_ANT, self.WANT_KR, HELP_NEW, SHORT_TEXT, SHORT_REASON_19, FETCH_FAIL,
+                 "검토제외 · " + SHORT_TEXT)                                         # 점수 탭 요약 줄 '검토제외 · {사유}'
+        for t in texts:
+            with self.subTest(text=t):
+                self.assertEqual(lint_copy.check_text(t), [])
+                self.assertEqual(copy_guard.find_words(t), [])
+                self.assertIsNone(RANK_WORD.search(t))
+        self.assertNotIn("상승", HELP_NEW)                                   # 대칭 경고(상승/하락)를 늘리지 않는다
+        self.assertEqual(engine.EXCLUDE_TEXT.get("SHORT_HISTORY"), SHORT_TEXT)
 
 
 if __name__ == "__main__":

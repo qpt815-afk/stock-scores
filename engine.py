@@ -119,9 +119,47 @@ INPUT_ISSUES = []            # load_inputs가 발견한 inputs.csv 문제(헬스
 CARRY_YOY_MAX_AGE_DAYS = 120 # 직전 scores.json에서 이월하는 YoY의 유효기간
 KST = datetime.timezone(datetime.timedelta(hours=9))
 
+# ── 신규 상장(결정 B 기본안) ─────────────────────────────────
+# 상장 1년 미만이면 52주 고저가 상장 직후 값에 묶여 B 판정이 왜곡된다(SPCX: 06-12 상장, 52주 창 130봉) → 검토제외.
+# 판정은 야후 meta.firstTradeDate(에포크 초, 1970년 전 상장은 음수)와 마지막 확정 봉 시각을 초끼리 비교한다.
+# 날짜 문자열은 EPOCH + timedelta 로만 만든다 — 윈도우 Python 의 fromtimestamp 는 음수 초에 OSError 를 낸다.
+EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+LISTED_MIN_SEC = 365 * 86400   # 마지막 확정 봉 시각 − 상장 시각이 이보다 작으면 '상장 1년 미만'
+MIN_HISTORY_BARS = 21          # 점수 계산에 필요한 최소 확정 봉 수(20일선 · 오늘을 뺀 직전 20봉 저점)
+HISTORY_SHORT = {}             # 티커 → 확정 봉이 모자라 fetch_history 가 None 을 준 사유(봉 수 · 첫 봉 날짜 · 상장일 · 문구)
+SKIP_FETCH_FAIL = "시세 수집 실패"   # scores.json skipped 사유: 응답 오류 · 쓸 종가 없음 · 그 밖의 예외
+
 def _tz(market):
     from zoneinfo import ZoneInfo
     return ZoneInfo(MARKET_TZ[market])
+
+def _epoch_date(sec, market):
+    """에포크 초(음수 가능) → 그 시장 현지 날짜 'YYYY-MM-DD'. 범위를 벗어난 값은 None."""
+    try:
+        return (EPOCH + datetime.timedelta(seconds=sec)).astimezone(_tz(market)).date().isoformat()
+    except (OverflowError, ValueError, OSError):
+        return None
+
+def _first_trade_ts(meta):
+    """야후 meta.firstTradeDate → 에포크 초(int). 없거나 숫자가 아니면 None('상장 1년 미만 아님'으로 본다)."""
+    v = (meta or {}).get("firstTradeDate")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not -1e11 < v < 1e11:
+        return None
+    return int(v)
+
+def listed_under_1y(h):
+    """상장 1년 미만: 마지막 확정 봉 시각 − 상장 시각 < 365일(초끼리 비교). 상장 시각을 모르면(키 없음 — 발굴 탭의
+    가짜 히스토리 포함) '짧지 않음'. 52주 창 봉 수로 대신 세지 않는다(한국 정상 종목도 휴장·누락으로 239봉이 나온다)."""
+    lt, last = h.get("listed_ts"), h.get("last_ts")
+    return lt is not None and last is not None and last - lt < LISTED_MIN_SEC
+
+def _short_reason(n, listed_ts, last_ts):
+    """확정 봉이 MIN_HISTORY_BARS 보다 적을 때의 skipped 사유. 상장 1년 안쪽이면 '상장 N거래일 — …'.
+    쓸 종가가 없거나 상장일을 모르거나 상장 1년이 넘은 종목의 짧은 응답은 시세 문제라 '시세 수집 실패'
+    ('상장 0거래일' 같은 거짓 문구를 만들지 않는다)."""
+    if n > 0 and listed_ts is not None and last_ts - listed_ts < LISTED_MIN_SEC:
+        return f"상장 {n}거래일 — 점수 계산에 {MIN_HISTORY_BARS}거래일 필요"
+    return SKIP_FETCH_FAIL
 
 def _today_kst():
     return datetime.datetime.now(KST).date()
@@ -388,14 +426,23 @@ def normalize_kr(stocks, top):
     return out
 
 def fetch_history(sym, market, candle_days=120):
+    HISTORY_SHORT.pop(sym, None)                       # 앞선 호출의 사유가 남지 않게(응답 오류로 끝나도)
     res = requests.get(YF.format(sym=sym), headers=UA, timeout=20).json()["chart"]["result"][0]
     # 확정 일봉만 사용(_bars): close·timestamp를 쌍으로 거르고(가격은 전일·시각은 당일 어긋남 방지),
     # 0 이하 가격 봉과 장중 미확정 봉을 제거한다.
     bars = _bars(res, market)
     closes = [b[4] for b in bars]
-    if len(closes) < 21: return None
+    meta = res.get("meta") or {}
+    listed_ts = _first_trade_ts(meta)                  # 야후 상장 시각(에포크 초, 1970년 전은 음수) 또는 None
+    listed_date = _epoch_date(listed_ts, market) if listed_ts is not None else None
+    if len(closes) < MIN_HISTORY_BARS:
+        # 반환 모양은 그대로(None). 행이 없는 사유는 build_market 이 scores.json skipped 로 옮긴다.
+        HISTORY_SHORT[sym] = {"bars": len(closes),
+                              "first_date": _epoch_date(bars[0][0], market) if bars else None,
+                              "listed_date": listed_date,
+                              "reason": _short_reason(len(closes), listed_ts, bars[-1][0] if bars else None)}
+        return None
     vols = [b[5] for b in bars if b[5] is not None]
-    meta = res.get("meta", {})
     ma = lambda n: sum(closes[-n:])/n
     # 캔들차트용 OHLC (시·고·저·종 모두 있는 날만, 최근 candle_days개)
     ohlc = [[round(b[1], 2), round(b[2], 2), round(b[3], 2), round(b[4], 2)]
@@ -427,6 +474,9 @@ def fetch_history(sym, market, candle_days=120):
         "ohlc": ohlc[-candle_days:],
         "yahoo_name": (meta.get("shortName") or "").strip(),
         "last_ts": bars[-1][0],    # 마지막 '확정' 캔들 시각(역행 방지 가드용)
+        "bars_52w": len(yr),       # 52주 고저를 잰 창(위 cutoff)의 확정 봉 수 — 신규 상장은 240봉보다 훨씬 적다
+        "listed_ts": listed_ts,    # 야후 meta.firstTradeDate(초) — 상장 1년 미만 판정(listed_under_1y)용
+        "listed_date": listed_date,  # 그 날짜(시장 현지 'YYYY-MM-DD'), 없으면 None
     }
 
 def fetch_fx(old=None):
@@ -844,7 +894,10 @@ def box_vol_metrics(h):
     return o
 
 def classify_v3(h, m, slp):
-    """A / B / C / EXCLUDE. A·B는 v2.9와 동일, NONE을 C(후보)와 EXCLUDE로 분리."""
+    """A / B / C / EXCLUDE. A·B는 v2.9와 동일, NONE을 C(후보)와 EXCLUDE로 분리.
+    상장 1년 미만(결정 B 기본안)은 A·B·C 를 보기 전에 EXCLUDE — 52주 고저가 상장 직후 값에 묶여 있다."""
+    if listed_under_1y(h):
+        return "EXCLUDE"
     hi, lo, close, ma20, ma60 = h.get("hi52"), h.get("lo52"), h["close"], h["ma20"], h.get("ma60")
     if hi and close >= hi*0.80 and ma60 and ma20 > ma60 and close >= ma20*0.97:
         return "A"
@@ -899,8 +952,11 @@ V29_GATE = {"ok":"ok","below":"below","watch":"watch","hot":"hot","pending":"pen
 EXCLUDE_TEXT = {"NO_STRATEGY_MATCH":"A/B/C 조건 모두 불충족","WEAK_TREND":"추세·회복·수렴 조건 모두 약함",
                 "BROKEN_LOW":"최근 20일 저점 이탈","STOP_LOSS_TOO_WIDE":"손절폭 과대로 검토제외",
                 "VOLATILITY_TOO_HIGH":"변동성 과대로 검토제외","DATA_INSUFFICIENT":"핵심 데이터 부족",
-                "MARKET_WEAK_AND_NO_SETUP":"시장 약세 및 종목 조건 미달"}
+                "MARKET_WEAK_AND_NO_SETUP":"시장 약세 및 종목 조건 미달",
+                "SHORT_HISTORY":"상장 1년 미만"}       # 화면 요약 줄 '검토제외 · {문구}'가 360px 에서 잘리지 않게 짧게
 def exclude_reason(h, m, slp, mkt_weak):
+    # 상장 1년 미만이 가장 먼저: 21~59봉(60일선 없음)이 '핵심 데이터 부족', 이탈일이 '최근 20일 저점 이탈'로 나오지 않게
+    if listed_under_1y(h): return "SHORT_HISTORY", EXCLUDE_TEXT["SHORT_HISTORY"]
     if m.get("recent_low_20d") is None or m.get("range20_pct") is None or h.get("ma60") is None:
         return "DATA_INSUFFICIENT", EXCLUDE_TEXT["DATA_INSUFFICIENT"]
     if m.get("broke_low"): return "BROKEN_LOW", EXCLUDE_TEXT["BROKEN_LOW"]
@@ -1024,7 +1080,8 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
             raw_before = round(_raw)
         exc_code, exc_text = exclude_reason(h, m, slp, mkt_weak)
         comp = {"fundamental": f, "disparity_score": dsc, "recovery": rec_n, **legacy_b}
-        total = 0 if f is not None else None           # YoY 없으면 None→pending
+        # YoY 없으면 None→pending. 단 상장 1년 미만은 실적 유무와 관계없이 검토제외 0점(데이터대기로 두지 않는다)
+        total = 0 if (f is not None or exc_code == "SHORT_HISTORY") else None
 
     fxp = fx_penalty(fx) if market == "us" else 0
     if typ3 in ("A","B","C") and total is not None: total += fxp
@@ -1032,7 +1089,7 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
         if typ3 == "B" and rec_n == 1: total = min(total, 59)
         if typ3 == "A" and mkt_weak:   total = min(total, 69)
 
-    if typ3 == "EXCLUDE" and f is not None:
+    if typ3 == "EXCLUDE" and (f is not None or exc_code == "SHORT_HISTORY"):
         code, label, reason = "exclude", GATE_LABEL_V3["exclude"], exc_text
         total = 0                                       # EXCLUDE 최종 0점 덮어쓰기
     else:
@@ -1060,6 +1117,7 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
         "ma5": round(h["ma5"], 1) if h.get("ma5") else None,
         "ma20": round(h["ma20"], 1), "ma60": round(h["ma60"], 1) if h["ma60"] else None,
         "hi52": round(h["hi52"], 2), "lo52": round(h["lo52"], 2),
+        "bars_52w": h.get("bars_52w"),           # 52주 고저를 잰 창의 확정 봉 수(정수, 신규 상장 판단 감사용)
         "disparity": round(disp, 1), "fx_penalty": fxp,
         # 입력 출처(감사·재현용): 펀더 원값·출처(dart/yahoo/carry/csv/lock)·수집일·보고 기간, 수급 판정
         "op_profit_yoy": yoy,
@@ -1107,15 +1165,29 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
     }
     return row
 
-def build_market(market, top, fx, inp, stocks=None, candles=None, mkt=None):
-    rows = []
+def build_market(market, top, fx, inp, stocks=None, candles=None, mkt=None, report=None):
+    """report(dict)를 주면 행이 만들어지지 않은 종목을 report['skipped'] 에 모은다(main → scores.json skipped):
+    {ticker, name, rank, bars, reason}. 확정 봉이 모자라면 HISTORY_SHORT 의 사유, 응답 오류·예외는 '시세 수집 실패'.
+    화면에는 순위 결번(06 → 08)으로만 보이던 종목이다."""
+    rows, skipped = [], []
     for s in (stocks or fetch_ranking(market, top)):
+        HISTORY_SHORT.pop(s["ticker"], None)
+        rec = None
         try:
             r = build_row(s, market, fx, inp, candles, mkt)
-            if r: rows.append(r)
+            if not r: rec = HISTORY_SHORT.get(s["ticker"]) or {}
         except Exception as e:
             print(f"  ! {s['ticker']}: {e}")
+            r, rec = None, {}                           # 예외는 봉 수 사유와 상관없이 시세 수집 실패
+        if r:
+            rows.append(r)
+        else:
+            skipped.append({"ticker": s["ticker"], "name": s.get("name"), "rank": s.get("rank"),
+                            "bars": int(rec.get("bars") or 0), "reason": rec.get("reason") or SKIP_FETCH_FAIL})
+            print(f"  · 행 없음 {s['ticker']}(시총 {s.get('rank')}): {skipped[-1]['reason']}")
         time.sleep(0.4)
+    if report is not None:
+        report["skipped"] = skipped
     return rows
 
 INDICES = {
@@ -1187,6 +1259,13 @@ def _restore_market(data, candles_data, old, old_candles, mk):
     for sect in ("market", "market_trend"):
         if isinstance((old or {}).get(sect), dict) and old[sect].get(mk) is not None:
             data.setdefault(sect, {})[mk] = old[sect][mk]
+    # 행이 만들어지지 않은 종목 목록도 직전 파일 값으로 — 복원된 행 위에 이번 실행의 '시세 수집 실패' 목록이 남지 않게.
+    # 위 반복과 달리 직전 파일에 값이 없으면(skipped 가 생기기 전 파일) 이번 실행 목록을 두지 않고 빈 목록으로 둔다.
+    prev = (old or {}).get("skipped")
+    prev = prev.get(mk) if isinstance(prev, dict) else None
+    if not isinstance(data.get("skipped"), dict):
+        data["skipped"] = {}
+    data["skipped"][mk] = prev if isinstance(prev, list) else []
     stocks = candles_data.setdefault("stocks", {})
     for t in [t for t in stocks if g["is_mine"](t)]:
         del stocks[t]
@@ -1399,7 +1478,8 @@ def main():
 
     candles = {}  # 캔들차트용 종목 OHLC 모음 (candles.json)
     kr_mkt = index_trend("^KS11", "kr")   # v2.9: 시장지수 추세(코스피) — A 시장약세 게이트·B 시장안정 입력
-    kr_rows = build_market("kr", top, fx, inp, stocks=kr_stocks, candles=candles, mkt=kr_mkt)
+    kr_rep, us_rep = {}, {}               # 행이 만들어지지 않은 종목(scores.json skipped)
+    kr_rows = build_market("kr", top, fx, inp, stocks=kr_stocks, candles=candles, mkt=kr_mkt, report=kr_rep)
 
     # 미국 종목: 랭킹 → 영업이익 YoY(야후, CSV 수동값은 덮어씀) → 이월
     us_stocks = fetch_ranking("us", top)
@@ -1420,7 +1500,7 @@ def main():
         print(f"펀더 이월: 미국 {us_carry}종목 직전값 사용")
 
     us_mkt = index_trend("^GSPC", "us")   # v2.9: 시장지수 추세(S&P500)
-    us_rows = build_market("us", top, fx, inp, stocks=us_stocks, candles=candles, mkt=us_mkt)
+    us_rows = build_market("us", top, fx, inp, stocks=us_stocks, candles=candles, mkt=us_mkt, report=us_rep)
     print("시황 지수 수집 중…")
     idx_candles = {}  # 캔들차트용 지수 OHLC 모음
     market = {"kr": market_brief(kr_rows, "kr", idx_candles), "us": market_brief(us_rows, "us", idx_candles)}
@@ -1452,6 +1532,8 @@ def main():
         "market": market,
         "kr": kr_rows,
         "us": us_rows,
+        # 순위에 있었지만 행이 만들어지지 않은 종목 [{ticker, name, rank, bars, reason}] — 화면 '순위에서 빠진 종목' 줄
+        "skipped": {"kr": kr_rep.get("skipped", []), "us": us_rep.get("skipped", [])},
     }
     # 캔들차트용 데이터 — 지연 로드용 별도 파일(용량 절약 위해 압축 저장)
     candles_data = {"as_of": stamp, "stocks": candles, "indices": idx_candles}
