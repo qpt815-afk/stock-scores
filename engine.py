@@ -105,6 +105,7 @@ v3.1 매수타이밍 점수 엔진 (A 추세추종 / B 바닥회복 / C 박스�
                          영업이익=Yahoo fundamentals-timeseries API, 외국인 수급=네이버 증권 모바일
 """
 import requests, json, time, os, csv, datetime, re
+import fund_rules            # 실적 기간 종료일·다음 보고서 기한·낡음(4번, dart·us_earnings 와 같은 공용 규칙)
 
 # ── 장중(미확정) 봉 판정 ─────────────────────────────────────
 # 세션 마감 후 이 시간이 지나야 그날 봉을 '확정'으로 본다(Yahoo 종가 반영 지연 대비).
@@ -543,34 +544,129 @@ def _fund_origin(r):
         return (r or {}).get("fund_origin")
     return None
 
-def carry_fundamentals(stocks, inp, old_rows, today=None, origins=("dart", "yahoo")):
+# ── 실적 기간 낡음(4번, 결정 C 기본안: 점수 유지 + 낡음 표시) ──────────────────
+# 낡음 = 기준일 > 다음 보고서 기한 + 여유 7일(fund_rules). 기준일은 시계가 아니라 그 시장의 확정 세션(CONFIRMED) —
+# 모르면 판정하지 않는다. 유니버스(main 만 universe=True, 상장 1년 이상)는 한국 45/90 · 미국 40/60일, 그 밖은 늦은 쪽
+# 한국 60/90 · 미국 45/90일. 결산월은 한국 12월, 미국은 야후 연간 시계열(모르면 연간 기한). 점수·게이트·라벨은 낡음과 상관없다.
+FUND_STALE_TEXT = "실적 기간 오래됨"
+FUND_SKIP_TEXT = "확정 세션을 몰라 실적 기간 판정 생략"
+FUND_AUTO = ("dart", "yahoo", "carry")         # 기간·낡음을 보는 출처(수동 입력 csv·수동 고정 lock 은 판정에서 뺀다)
+
+def _ticker_market(t):
+    return "kr" if str(t or "").endswith((".KS", ".KQ")) else "us"
+
+def _confirmed_ref(market):
+    """낡음 기준일: 그 시장의 확정 세션(date). 모르면 None → 판정 생략."""
+    return fund_rules.to_date(CONFIRMED.get(market))
+
+def _fy_or_none(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 12 else None
+
+def _fund_end(c):
+    """값의 기간 종료일 'YYYY-MM-DD': fund_period_end, 없으면 fund_period 문자열에서(옛 행·발굴 탭 행에는 이 필드가 없다)."""
+    d = fund_rules.to_date((c or {}).get("fund_period_end"))
+    return d.isoformat() if d else fund_rules.period_end((c or {}).get("fund_period"))
+
+def _fund_fy(c, market):
+    """결산월: 기록값, 없으면 한국 12월(유니버스·발굴 전부 12월 결산), 미국은 None(연간 기한 — 틀려도 늦게 잡는 쪽)."""
+    fy = _fy_or_none((c or {}).get("fund_fy_month"))
+    return fy if fy is not None else (12 if market == "kr" else None)
+
+def fund_period_facts(c, market, late=True):
+    """(fund_period_end, fund_fy_month, fund_stale, fund_due). 자동 수집값(dart·yahoo·carry)만 — 수동 입력·고정·값 없음·
+    기간을 모르는 값은 (None, None, False, None). 기한은 확정 세션을 몰라도 구하고 낡음은 확정 세션이 있을 때만. 예외를 내지 않는다
+    (build_market 은 예외가 난 행을 버린다)."""
+    try:
+        if c.get("op_profit_yoy") in (None, "", "NA") or c.get("fund_source") not in FUND_AUTO:
+            return None, None, False, None
+        end = _fund_end(c)
+        if not end:
+            return None, None, False, None
+        fy = _fund_fy(c, market)
+        due = fund_rules.due_date(end, fy, market, late)
+        return end, fy, fund_rules.is_stale(due, _confirmed_ref(market)), due
+    except Exception:
+        return None, None, False, None
+
+def _carry_from(cur, t, o, origin):
+    """직전 행 o 의 자동 수집값을 이월값으로(fund_source 'carry', 수집일·기간은 직전 값의 것). 기간 종료일·결산월도 함께 —
+    그래야 이월 실행과 수집 실행의 낡음 판정이 엇갈리지 않는다(발굴 탭 직전 행에는 두 필드가 없어 기간은 fund_period 에서)."""
+    c = dict(cur)
+    c.update({"ticker": t, "op_profit_yoy": o["op_profit_yoy"], "fund_source": "carry", "fund_origin": origin,
+              "fund_as_of": o.get("fund_as_of"), "fund_period": o.get("fund_period"),
+              "fund_period_end": _fund_end(o), "fund_fy_month": _fy_or_none(o.get("fund_fy_month"))})
+    c.pop("fund_refetch", None)
+    return c
+
+def _regressed(cur, o, origin, origins, today):
+    """역행 방지(GS형): 오늘 새로 받은 값(dart·yahoo)의 기간 종료일이 직전 행보다 이르면 True. 정의가 같은 값끼리만 —
+    같은 출처끼리는 늘, 출처가 달라도 둘 다 '세전이익'(금융사 C-2)이면 비교하되 그것은 야후 단계 뒤 호출({dart, yahoo} ⊆ origins)
+    에서만(첫 호출에서 하면 야후가 새 값을 낼 기회도 없이 옛 야후 행이 이월된다). 되돌릴 값도 이월 한도(수집일 120일) 안이어야 한다."""
+    if o.get("op_profit_yoy") is None or origin not in origins:
+        return False
+    pretax = lambda p: "세전이익" in str(p or "")
+    if cur.get("fund_source") != origin and not (pretax(cur.get("fund_period")) and pretax(o.get("fund_period"))
+                                                 and {"dart", "yahoo"} <= set(origins)):
+        return False
+    age = _age_days(o.get("fund_as_of"), today)
+    if age is None or age > CARRY_YOY_MAX_AGE_DAYS:
+        return False
+    new_end, old_end = _fund_end(cur), _fund_end(o)
+    return bool(new_end and old_end and new_end < old_end)
+
+def _needs_refetch(c, t, universe):
+    """다시 받기 표시(us_earnings 가 읽는다): 낡은 자동 수집값(확정 세션을 알 때만), 그리고 원출처 DART 의 '세전이익' 값
+    (결정 C-2 권장 — 야후가 더 새 분기를 먼저 내는 경우를 놓치지 않게 날짜와 상관없이 늘)."""
+    if c.get("op_profit_yoy") in (None, "", "NA") or c.get("fund_source") not in FUND_AUTO:
+        return False
+    if _fund_origin(c) == "dart" and "세전이익" in str(c.get("fund_period") or ""):
+        return True
+    mk = _ticker_market(t)
+    end = _fund_end(c)
+    return bool(end) and fund_rules.is_stale(fund_rules.due_date(end, _fund_fy(c, mk), mk, not universe), _confirmed_ref(mk))
+
+def _mark_refetch(inp, t, universe):
+    c = inp.get(t)
+    if not isinstance(c, dict):
+        return
+    try:
+        need = _needs_refetch(c, t, universe)
+    except Exception:
+        need = False
+    if need and c.get("fund_refetch") is not True:
+        inp[t] = dict(c, fund_refetch=True)          # 받은 dict 를 제자리에서 바꾸지 않는다
+    elif not need and "fund_refetch" in c:
+        c = dict(c)
+        c.pop("fund_refetch")
+        inp[t] = c
+
+def carry_fundamentals(stocks, inp, old_rows, today=None, origins=("dart", "yahoo"), universe=False):
     """자동 수집이 실패한 종목에 직전 scores.json의 자동 수집값을 이월(CARRY_YOY_MAX_AGE_DAYS 이내).
     origins: 이월할 원출처. 한국은 DART 직후 origins=('dart',)로 먼저 불러, DART가 일시 실패해도
     정의가 다른 Yahoo 값으로 갈아타지 않게 한다(실행마다 펀더·게이트가 깜빡이던 문제).
     fund_as_of는 원래 수집일을 유지하므로 이월이 유효기간을 넘어 연장되지 않는다.
-    CSV 수동값이 이월값보다 최근이면 CSV를 유지한다. 반환: 이월한 종목 수."""
+    CSV 수동값이 이월값보다 최근이면 CSV를 유지한다. 반환: 이월한 종목 수(역행 방지로 되돌린 종목 포함).
+    종목마다 순서(4번): ① 역행 방지(오늘 받은 값의 기간이 직전 행보다 이르면 직전 값을 이월로) ② 지금의 이월(기간 종료일·결산월도)
+    ③ 다시 받기 표시(fund_refetch) — ①·②를 거쳐 inp 에 남은 값마다. universe=True 는 main 만(시총 상위 유니버스 기한)."""
     today = today or _today_kst()
     prev = {r.get("ticker"): r for r in (old_rows or []) if isinstance(r, dict)}
     n = 0
     for s in stocks:
         t = s["ticker"]
         cur = inp.get(t, {})
-        if cur.get("fund_source") in ("dart", "yahoo", "lock", "carry"):
-            continue
         o = prev.get(t) or {}
         origin = _fund_origin(o)
-        if o.get("op_profit_yoy") is None or origin not in origins:
-            continue
-        age = _age_days(o.get("fund_as_of"), today)
-        if age is None or age > CARRY_YOY_MAX_AGE_DAYS:
-            continue
-        if cur.get("fund_source") == "csv" and str(cur.get("fund_as_of") or "") >= str(o.get("fund_as_of") or ""):
-            continue                               # CSV가 더 최근이면 CSV 유지
-        cur = dict(cur)
-        cur.update({"ticker": t, "op_profit_yoy": o["op_profit_yoy"], "fund_source": "carry",
-                    "fund_origin": origin, "fund_as_of": o.get("fund_as_of"), "fund_period": o.get("fund_period")})
-        inp[t] = cur
-        n += 1
+        if cur.get("fund_source") in ("dart", "yahoo"):
+            if _regressed(cur, o, origin, origins, today):
+                inp[t] = _carry_from(cur, t, o, origin)
+                n += 1
+        elif cur.get("fund_source") not in ("lock", "carry") and o.get("op_profit_yoy") is not None and origin in origins:
+            age = _age_days(o.get("fund_as_of"), today)
+            csv_newer = cur.get("fund_source") == "csv" and str(cur.get("fund_as_of") or "") >= str(o.get("fund_as_of") or "")
+            if age is not None and age <= CARRY_YOY_MAX_AGE_DAYS and not csv_newer:   # CSV가 더 최근이면 CSV 유지
+                inp[t] = _carry_from(cur, t, o, origin)
+                n += 1
+        _mark_refetch(inp, t, universe)
     return n
 
 def foreign_flow_fallback(kr_stocks, inp, filled):
@@ -1044,13 +1140,16 @@ def final_gate_v3(typ3, total, h, m, rec, slp, mkt_weak, up, disp, market="kr"):
     return "below", GATE_LABEL_V3["below"], "기준 미달"
 
 # ── 한 종목 ─────────────────────────────────────────────────
-def build_row(stock, market, fx, inp, candles=None, mkt=None):
+def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False):
     h = fetch_history(stock["ticker"], market)
     if not h: return None
     if candles is not None and h.get("ohlc"):
         candles[stock["ticker"]] = h["ohlc"]
     c = inp.get(stock["ticker"], {})
     yoy = float(c["op_profit_yoy"]) if c.get("op_profit_yoy") not in (None, "", "NA") else None
+    # 실적 기간·다음 보고서 기한·낡음(4번): 유니버스(main)이면서 상장 1년 이상만 유니버스 기한, 그 밖은 늦은 쪽. 점수와 상관없다.
+    fpe, ffy, fstale, fdue = (fund_period_facts(c, market, (not universe) or listed_under_1y(h)) if yoy is not None
+                              else (None, None, False, None))
     flow = c.get("foreign_flow", "neutral") or "neutral"
     flag = lambda k: str(c.get(k, "0")).strip() in ("1","true","True")
     bonus = int(c.get("bonus", 0) or 0)
@@ -1170,6 +1269,9 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
                        if yoy is not None else None,
         "fund_as_of": c.get("fund_as_of") if yoy is not None else None,
         "fund_period": c.get("fund_period") if yoy is not None else None,
+        # 실적 기간(4번, 점수는 그대로): 기간 종료일 · 결산월(한국 12, 미국은 야후 연간 시계열, 모르면 null) · 낡음(늘 bool —
+        # 확정 세션 > 다음 보고서 기한 + 7일) · 다음 보고서 기한. 수동 입력·고정·값 없음은 null·false
+        "fund_period_end": fpe, "fund_fy_month": ffy, "fund_stale": fstale, "fund_due": fdue,
         "foreign_flow": flow if market == "kr" else None,
         # 수급위험의 근거와 실제 가감(8번, 점수는 그대로): 이번 실행의 외국인 수급 신호가 있었나('foreign_flow' | 'no_flow_data' —
         # 미국은 늘 no_flow_data) · 가감 목록(고정 순서 high_vol -3 · defensive +2 · import_heavy -2, 없으면 [])
@@ -1215,16 +1317,16 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None):
     }
     return row
 
-def build_market(market, top, fx, inp, stocks=None, candles=None, mkt=None, report=None):
+def build_market(market, top, fx, inp, stocks=None, candles=None, mkt=None, report=None, universe=False):
     """report(dict)를 주면 행이 만들어지지 않은 종목을 report['skipped'] 에 모은다(main → scores.json skipped):
     {ticker, name, rank, bars, reason}. 확정 봉이 모자라면 HISTORY_SHORT 의 사유, 응답 오류·예외는 '시세 수집 실패'.
-    화면에는 순위 결번(06 → 08)으로만 보이던 종목이다."""
+    화면에는 순위 결번(06 → 08)으로만 보이던 종목이다. universe=True(main 만)는 실적 기간 낡음에 유니버스 기한을 쓴다."""
     rows, skipped = [], []
     for s in (stocks or fetch_ranking(market, top)):
         HISTORY_SHORT.pop(s["ticker"], None)
         rec = None
         try:
-            r = build_row(s, market, fx, inp, candles, mkt)
+            r = build_row(s, market, fx, inp, candles, mkt, universe=universe)
             if not r: rec = HISTORY_SHORT.get(s["ticker"]) or {}
         except Exception as e:
             print(f"  ! {s['ticker']}: {e}")
@@ -1387,7 +1489,7 @@ def _repair_indices(data, candles_data, old, old_candles, mk):
     return missing
 
 def validate_output(data, candles_data, old, old_candles, top, extra, fresh):
-    quality, critical = {}, []
+    quality, critical, warnings = {}, [], []
     for mk, g in _GUARD.items():
         rows = data.get(mk) or []
         n = len(rows)
@@ -1432,6 +1534,14 @@ def validate_output(data, candles_data, old, old_candles, top, extra, fresh):
             soft.append((f"데이터 {behind}세션 지연(확정 {CONFIRMED.get(mk)})", True))
         if (data.get("stale_guard") or {}).get(mk):
             soft.append(("역행 가드 발동 — 직전 데이터 유지", False))
+        # ⑤ 실적 기간 낡음(4번) — 비치명 경고만(실패 메일·critical 에 넣지 않는다). 최종 행(복원 반영)으로 센다.
+        stale = [str(r.get("ticker")) for r in (data.get(mk) or []) if isinstance(r, dict) and r.get("fund_stale") is True]
+        if stale:
+            w = f"{g['label']} {FUND_STALE_TEXT} {len(stale)}종목: {'·'.join(stale)}"
+            soft.append((w, False))
+            warnings.append(w)
+        if _confirmed_ref(mk) is None:
+            soft.append((FUND_SKIP_TEXT, False))
         status = "DEGRADED" if hard else ("WARN" if soft else "OK")
         quality[mk] = {"status": status, "reasons": hard + [m for m, _ in soft]}
         critical += [f"{g['label']}: {m}" for m in hard] + [f"{g['label']}: {m}" for m, c in soft if c]
@@ -1444,7 +1554,8 @@ def validate_output(data, candles_data, old, old_candles, top, extra, fresh):
     data["data_quality"] = quality
     prev = ((old or {}).get("health") or {}).get("streak", 0) or 0
     data["health"] = {"status": "CRITICAL" if critical else "OK", "critical": critical,
-                      "streak": (prev + 1) if critical else 0}
+                      "streak": (prev + 1) if critical else 0,
+                      "warnings": warnings}   # 비치명 경고(시장마다 한 줄, 티커만) — healthcheck.py 가 출력만 한다
     return data, candles_data
 
 def _carry_universe(old, mk, top):
@@ -1495,8 +1606,9 @@ def main():
             print(f"::warning::DART 건너뜀(Yahoo·이월·CSV로 폴백): {e}")
 
     # DART가 일시 실패한 종목은 정의가 다른 Yahoo로 갈아타지 말고 직전 DART 값을 먼저 이월
-    kr_carry = carry_fundamentals(kr_stocks, inp, old.get("kr"), today, origins=("dart",))
-    # DART 이력도 없는 한국 종목(ADR·우선주·보험사 등)은 야후로 폴백(DART·이월 값은 덮어쓰지 않음).
+    kr_carry = carry_fundamentals(kr_stocks, inp, old.get("kr"), today, origins=("dart",), universe=True)
+    # DART 이력도 없는 한국 종목(ADR·우선주·보험사 등)은 야후로 폴백(DART·이월 값은 덮어쓰지 않음 — 다시 받기 표시가 있는
+    # 낡은 값·금융사 DART 세전이익 값만 야후로 다시 받아, 야후 기간이 더 늦을 때 바꾼다).
     kr_yahoo = 0
     try:
         import us_earnings
@@ -1505,7 +1617,7 @@ def main():
             print(f"Yahoo 폴백: 한국 {kr_yahoo}종목 추가 반영")
     except Exception as e:
         print(f"  ! 한국 Yahoo 폴백 건너뜀: {e}")
-    kr_carry += carry_fundamentals(kr_stocks, inp, old.get("kr"), today)
+    kr_carry += carry_fundamentals(kr_stocks, inp, old.get("kr"), today, universe=True)
     if kr_carry:
         print(f"펀더 이월: 한국 {kr_carry}종목 직전값 사용")
 
@@ -1522,7 +1634,7 @@ def main():
     candles = {}  # 캔들차트용 종목 OHLC 모음 (candles.json)
     kr_mkt = index_trend("^KS11", "kr")   # v2.9: 시장지수 추세(코스피) — A 시장약세 게이트·B 시장안정 입력
     kr_rep, us_rep = {}, {}               # 행이 만들어지지 않은 종목(scores.json skipped)
-    kr_rows = build_market("kr", top, fx, inp, stocks=kr_stocks, candles=candles, mkt=kr_mkt, report=kr_rep)
+    kr_rows = build_market("kr", top, fx, inp, stocks=kr_stocks, candles=candles, mkt=kr_mkt, report=kr_rep, universe=True)
 
     # 미국 종목: 랭킹 → 영업이익 YoY(야후, CSV 수동값은 덮어씀) → 이월
     us_stocks = fetch_ranking("us", top)
@@ -1538,12 +1650,12 @@ def main():
         print(f"US earnings: 미국 {us_filled}종목 영업이익 자동 반영")
     except Exception as e:
         print(f"::warning::US earnings 건너뜀(이월·CSV로 폴백): {e}")
-    us_carry = carry_fundamentals(us_stocks, inp, old.get("us"), today)
+    us_carry = carry_fundamentals(us_stocks, inp, old.get("us"), today, universe=True)
     if us_carry:
         print(f"펀더 이월: 미국 {us_carry}종목 직전값 사용")
 
     us_mkt = index_trend("^GSPC", "us")   # v2.9: 시장지수 추세(S&P500)
-    us_rows = build_market("us", top, fx, inp, stocks=us_stocks, candles=candles, mkt=us_mkt, report=us_rep)
+    us_rows = build_market("us", top, fx, inp, stocks=us_stocks, candles=candles, mkt=us_mkt, report=us_rep, universe=True)
     print("시황 지수 수집 중…")
     idx_candles = {}  # 캔들차트용 지수 OHLC 모음
     market = {"kr": market_brief(kr_rows, "kr", idx_candles), "us": market_brief(us_rows, "us", idx_candles)}

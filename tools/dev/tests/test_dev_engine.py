@@ -21,9 +21,11 @@
 - setUpModule 에서 저장소 scores.json·candles.json·inputs.csv 의 해시를 재고, tearDownModule 에서 그대로인지 확인한다.
 """
 import ast
+import contextlib
 import copy
 import datetime
 import inspect
+import io
 import itertools
 import json
 import os
@@ -47,6 +49,10 @@ if str(devlib.REPO_ROOT) not in sys.path:
 import engine  # noqa: E402  소켓을 막기 전에 먼저 import 한다
 import foreign_flow  # noqa: E402  8번: 외국인 수급 수집(가짜 네이버 응답으로 돌린다)
 import us_earnings  # noqa: E402  8번: 야후 실적 폴백(가짜 야후 재무 응답으로 돌린다)
+import dart  # noqa: E402  4번: DART 영업이익(가짜 DART 응답으로 돌린다 — 진짜 키는 쓰지 않는다)
+import fund_rules  # noqa: E402  4번: 실적 기간 종료일·다음 보고서 기한·낡음(공용 규칙)
+import gems_timing as gt  # noqa: E402  4번: 발굴 탭 흐름(gt.run·gt._fundamentals)을 그대로 부른다(발굴 파일은 고치지 않는다)
+import healthcheck  # noqa: E402  4번: health.warnings 출력(임시 파일로 돌린다)
 
 import lint_copy  # noqa: E402
 from screener import copy_guard  # noqa: E402
@@ -2437,6 +2443,1201 @@ class RiskNoteScreenTest(MarketRiskCase):
                 self.assertIsNone(RANK_WORD.search(t))
                 self.assertEqual([w for w in sym_words if w in t], [])
                 self.assertEqual([w for w in ("최고", "상승", "−") if w in t], [])
+
+
+# ── 4번 낡은 실적 (결정 C 기본안 · C-2 권장 · C-4 권장) ───────────────────────────────────────────────────
+# 낡음 = 기준일 > 기한 + 여유 7일. 기한 = 다음 분기 끝 N(기간 종료일 E + 3개월의 말일) + (N 이 결산월이면 연간, 아니면 분기) 일수.
+# 기준일은 시계가 아니라 그 시장의 확정 세션(engine.CONFIRMED). 유니버스(main 만 universe=True, 상장 1년 이상)는 한국 45/90 ·
+# 미국 40/60일, 그 밖(발굴·신규 상장·universe 없음)은 한국 60/90 · 미국 45/90일. 결산월을 모르면 연간(긴 쪽), 한국은 12월.
+# 점수·게이트·라벨은 낡음과 상관없다(결정 C 기본안: 점수 유지 + fund_stale 표시 + 화면 메모 + health.warnings).
+DART_URL = f"{dart.BASE}/fnlttSinglAcnt.json"     # 단일회사 주요계정 — 보고서마다 주소가 같고 params(연도·보고서 코드)만 다르다
+DART_NONE = {"status": "013", "message": "조회된 데이타가 없습니다."}     # 그 보고서 없음(실제 응답 그대로, 'list' 없음)
+DART_SLOTS = [(y, rc) for y in (2026, 2025) for rc in ("11011", "11014", "11012", "11013")]   # dart 가 보는 순서(올해 → 작년)
+DART_TODAY = datetime.date(2026, 12, 17)          # dart 의 '올해'(dart.date.today)를 고정한다
+FUND_TODAY = datetime.date(2026, 12, 17)          # 이월 120일을 재는 날(carry_fundamentals 의 today)
+US_STALE_DAY = datetime.date(2026, 12, 18)        # 미국 12/18 세션 확정(12/19 오전 KST 실행) — NVDA형 07-31 값이 낡는 첫 기준일
+FAKE_KEY = "TEST-NOT-A-KEY"                       # 가짜 DART 키(진짜 키는 쓰지 않는다)
+CORP = {"138040": "00138040", "000810": "00000810", "055550": "00055550", "005930": "00005930", "000121": "00000121",
+        "000091": "00000091", "000092": "00000092", "000093": "00000093"}
+FUND_KEYS = ("fund_period_end", "fund_fy_month", "fund_stale", "fund_due")
+STALE_NOTE = "실적 기간 오래됨"                    # 계획서 4번 화면 문구 그대로
+FUND_SKIP = "확정 세션을 몰라 실적 기간 판정 생략"   # 계획서 4번 data_quality 사유 그대로
+US_STALE_WARN = "미국 실적 기간 오래됨 3종목: NVDA·WMT·CRWD"   # health.warnings 예(결정 D7)
+FUND_NOTE_JS = "process.stdout.write(JSON.stringify(DATA.map(fundNote)));\n"
+FUND_CELLS = ('["펀더", x.fundamental ?? "—", 20, fundNote(x)]', '["펀더", x.fundamental ?? "—", 15, fundNote(x)]')
+# inp 의 실적 값(엔진이 만드는 모양). 기간 종료일·결산월이 함께 실린다.
+DART3Q = {"fund_source": "dart", "fund_as_of": "2026-12-14", "fund_period": "2026 3분기보고서", "fund_period_end": "2026-09-30",
+          "fund_fy_month": 12}
+DART3Q_PRETAX = dict(DART3Q, fund_period="2026 3분기보고서 세전이익")
+DART_H1 = {"fund_source": "dart", "fund_as_of": "2026-12-14", "fund_period": "2026 반기보고서", "fund_period_end": "2026-06-30",
+           "fund_fy_month": 12}
+NVDA_FRESH = {"ticker": "NVDA", "op_profit_yoy": 50, "fund_source": "yahoo", "fund_as_of": "2026-12-17",
+              "fund_period": "2026-07-31 분기 영업이익", "fund_period_end": "2026-07-31", "fund_fy_month": 1, "foreign_flow": "neutral"}
+
+
+def stk(*tickers):
+    return [{"rank": i + 1, "name": t, "ticker": t} for i, t in enumerate(tickers)]
+
+
+def ts_url(sym):
+    return us_earnings.TS.format(sym=sym)
+
+
+def fixed_date_class(d):
+    """today() 가 d 인 date 대역(dart 의 '올해'를 고정한다)."""
+    class _FixedDate(datetime.date):
+        @classmethod
+        def today(cls):
+            return datetime.date(d.year, d.month, d.day)
+    return _FixedDate
+
+
+def dart_is(fs, name, cur, prev, end, add=None, dt=True):
+    """DART 손익계산서(IS) 한 행(실제 응답의 키). 분기 보고서의 thstrm_dt 는 누적 범위('2026.01.01 ~ 2026.09.30')지만 금액은 그
+    3개월 값이다. add=(당기 누적, 전기 누적)은 thstrm_add_amount·frmtrm_add_amount — 쓰면 메리츠 -2.4 처럼 틀린 값이 나온다."""
+    y = end[:4]
+    r = {"rcept_no": "20261116000001", "bsns_year": y, "corp_code": "00000000", "fs_div": fs,
+         "fs_nm": "연결재무제표" if fs == "CFS" else "재무제표", "sj_div": "IS", "sj_nm": "손익계산서", "account_nm": name,
+         "thstrm_nm": "제 10 기", "thstrm_amount": cur, "frmtrm_nm": "제 9 기", "frmtrm_amount": prev, "ord": "1", "currency": "KRW"}
+    if dt:
+        r["thstrm_dt"] = f"{y}.01.01 ~ {end}"
+    if add:
+        r["thstrm_add_amount"], r["frmtrm_add_amount"] = add
+    return r
+
+
+def dart_bs(fs, end):
+    """재무상태표(BS) 행: thstrm_dt 가 '2026.09.30 현재'('~' 없음)."""
+    return {"fs_div": fs, "sj_div": "BS", "sj_nm": "재무상태표", "account_nm": "자산총계", "thstrm_dt": f"{end} 현재",
+            "thstrm_amount": "1,000,000", "frmtrm_amount": "900,000", "currency": "KRW"}
+
+
+def dart_ok(*rows):
+    return {"status": "000", "message": "정상", "list": list(rows)}
+
+
+def dart_reports(code6, by_slot):
+    """{(연도, 보고서 코드): 응답} → FakeFundHTTP 의 DART 표 {(corp_code, 연도, 보고서 코드): 응답}."""
+    return {(CORP[code6], y, rc): v for (y, rc), v in by_slot.items()}
+
+
+# 메리츠금융지주 2026 3분기(실제 금액): 정확한 '영업이익'이 없고 '영업이익(손실)'·'법인세차감전 순이익'만 있다.
+# C-2 권장 = 연결 세전이익 3개월 YoY -24.9('영업이익(손실)'이면 -39.7, 누적 금액이면 -2.4 — 둘 다 쓰지 않는다).
+MERITZ_Q3 = dart_ok(
+    dart_is("CFS", "영업이익(손실)", "519,945,603,420", "862,313,205,452", "2026.09.30",
+            add=("1,522,000,000,000", "1,700,000,000,000")),
+    dart_is("CFS", "법인세차감전 순이익", "669,797,929,942", "892,334,955,572", "2026.09.30",
+            add=("2,000,000,000,000", "2,049,180,327,869")),
+    dart_is("CFS", "당기순이익(손실)", "497,000,000,000", "662,000,000,000", "2026.09.30"),
+    dart_bs("CFS", "2026.09.30"),
+    dart_is("OFS", "영업이익(손실)", "24,856,000,000", "-46,715,000,000", "2026.09.30"),
+    dart_is("OFS", "법인세차감전 순이익", "24,682,000,000", "-47,075,000,000", "2026.09.30"))
+MERITZ_H1 = dart_ok(   # 반기도 '영업이익(손실)'(옛 코드는 여기서도 못 찾고 1분기로 내려갔다)
+    dart_is("CFS", "영업이익(손실)", "1,000,000,000,000", "900,000,000,000", "2026.06.30"),
+    dart_is("CFS", "법인세차감전 순이익", "1,100,000,000,000", "1,000,000,000,000", "2026.06.30"))
+MERITZ_Q1 = dart_ok(   # 1분기 정정본: 연결 '영업이익'(YoY 18.4) · 별도 '영업이익(손실)'(섞인 이름)
+    dart_is("CFS", "영업이익", "854,828,696,134", "721,743,012,746", "2026.03.31"),
+    dart_is("CFS", "법인세차감전 순이익", "900,000,000,000", "800,000,000,000", "2026.03.31"),
+    dart_is("OFS", "영업이익(손실)", "10,000,000,000", "9,000,000,000", "2026.03.31"))
+FIRE_Q3 = dart_ok(     # 삼성화재 2026 3분기: 연결 세전이익 YoY -7.8('영업이익(손실)'이면 -13.0)
+    dart_is("CFS", "영업이익(손실)", "600,000,000,000", "690,000,000,000", "2026.09.30"),
+    dart_is("CFS", "법인세차감전 순이익", "652,197,948,388", "707,573,978,835", "2026.09.30"))
+OP_Q3 = dart_ok(       # 비금융(삼성전자형): 연결·별도 모두 정확한 '영업이익' — 지금처럼 연결 '영업이익'(YoY 32.5)
+    dart_is("CFS", "영업이익", "12,166,000,000,000", "9,183,000,000,000", "2026.09.30"),
+    dart_is("CFS", "법인세차감전 순이익", "13,000,000,000,000", "9,000,000,000,000", "2026.09.30"),
+    dart_is("OFS", "영업이익", "9,000,000,000,000", "8,000,000,000,000", "2026.09.30"))
+OP_H1 = dart_ok(dart_is("CFS", "영업이익", "1,200", "1,000", "2026.06.30"))
+OP_Q1 = dart_ok(dart_is("CFS", "영업이익", "1,100", "1,000", "2026.03.31"))
+NO_ACCOUNT_Q3 = dart_ok(dart_is("CFS", "영업이익(손실)", "1,000", "900", "2026.09.30"),   # 두 계정 모두 없다
+                        dart_is("CFS", "당기순이익(손실)", "800", "700", "2026.09.30"))
+BLANK_OP_Q3 = dart_ok(dart_is("CFS", "영업이익", "-", "-", "2026.09.30"),               # '영업이익'은 있는데 금액이 비었다
+                      dart_is("CFS", "법인세차감전 순이익", "1,100", "1,000", "2026.09.30"))
+
+
+def yahoo_ts(sym, series, ccy="USD"):
+    """야후 재무 타임시리즈 응답(us_earnings.TS 모양). series = {형식: [(asOfDate, 값), …]}, 빈 목록은 값이 없는 형식(meta 만).
+    결과 순서는 요청과 상관없이 오므로(meta.type 으로 읽어야 한다) 여기서는 거꾸로 넣는다."""
+    out = []
+    for ty, pts in series.items():
+        r = {"meta": {"symbol": [sym], "type": [ty]}}
+        if pts:
+            r["timestamp"] = [int(datetime.datetime.strptime(d, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc).timestamp())
+                              for d, _ in pts]
+            r[ty] = [{"dataId": 20100, "asOfDate": d, "periodType": "12M" if ty.startswith("annual") else "3M",
+                      "currencyCode": ccy, "reportedValue": {"raw": float(v), "fmt": f"{v}"}} for d, v in pts]
+        out.append(r)
+    return {"timeseries": {"result": out[::-1], "error": None}}
+
+
+Q_0731 = ["2025-07-31", "2025-10-31", "2026-01-31", "2026-04-30", "2026-07-31"]
+Q_0930 = ["2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"]
+Q_0630 = ["2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30"]
+ANNUAL_DEC = [("2024-12-31", 1.0), ("2025-12-31", 2.0)]
+
+
+def ts_series(dates, first, last):
+    """마지막 점만 last, 나머지(전년 동분기 포함)는 first."""
+    return [(d, first) for d in dates[:-1]] + [(dates[-1], last)]
+
+
+def kr_pretax_ts(sym, dates, first, last):
+    """금융사 꼴 야후 응답: 영업이익 형식은 값 없음(meta 만), 세전이익만, 12월 결산(annual)."""
+    return yahoo_ts(sym, {"quarterlyOperatingIncome": [], "quarterlyPretaxIncome": ts_series(dates, first, last),
+                          "annualNetIncome": ANNUAL_DEC}, "KRW")
+
+
+NVDA_TS = yahoo_ts("NVDA", {"quarterlyOperatingIncome": ts_series(Q_0731, 100, 150), "quarterlyPretaxIncome": ts_series(Q_0731, 100, 140),
+                            "quarterlyNetIncome": ts_series(Q_0731, 100, 130),
+                            "annualNetIncome": [("2025-01-31", 1000.0), ("2026-01-31", 2000.0)]})   # 1월 결산
+AVGO_TS = yahoo_ts("AVGO", {"quarterlyOperatingIncome": ts_series(Q_0731, 100, 120),
+                            "annualNetIncome": [("2024-10-31", 10.0), ("2025-10-31", 20.0)]})       # 10월 결산
+SHINHAN_TS_Q3 = kr_pretax_ts("055550.KS", Q_0930, 1950.623, 2111.207)                              # 세전이익 3분기 8.2 → 8
+FIRE_TS_H1 = kr_pretax_ts("000810.KS", Q_0630, 100.0, 117.9)                                       # 세전이익 반기에서 멈춤 17.9 → 18
+MERITZ_TS_Q3 = kr_pretax_ts("138040.KS", Q_0930, 892.334955572, 669.797929942)                     # 세전이익 3분기 -24.9 → -25
+OP_TS_Q3 = yahoo_ts("000121.KS", {"quarterlyOperatingIncome": ts_series(Q_0930, 100, 110), "annualNetIncome": ANNUAL_DEC}, "KRW")
+
+
+def gems_row(ticker, **kw):
+    """gems_timing.json 한 행 모양(FIELDS 의 저장 이름만 — fund_period_end·fund_fy_month 없음) + ticker(gt.run 이 붙인다)."""
+    r = dict.fromkeys(name for name, _ in gt.FIELDS)
+    r.update(kw)
+    r["ticker"] = ticker
+    return r
+
+
+class FakeFundHTTP:
+    """requests.get 대역(dart·us_earnings·engine 은 같은 requests 를 쓴다). DART 주요계정은 params 의 (corp_code, 연도, 보고서 코드)로
+    찾고(등록하지 않은 보고서는 dart_default — 기본 '013'), 야후 재무·일봉은 주소로 찾는다(모르는 주소는 시험 실패).
+    예외를 등록하면 그 요청이 실패한다(네트워크 오류 대역)."""
+
+    def __init__(self, dart_reports=None, routes=None, dart_default=None):
+        self.dart = dict(dart_reports or {})
+        self.routes = dict(routes or {})
+        self.dart_default = DART_NONE if dart_default is None else dart_default
+        self.calls = []                      # ("dart", corp, 연도, 코드) 또는 (주소, params)
+
+    def get(self, url, headers=None, timeout=None, params=None, **_kwargs):
+        p = dict(params or {})
+        if url == DART_URL:
+            key = (p.get("corp_code"), int(p.get("bsns_year")), p.get("reprt_code"))
+            self.calls.append(("dart",) + key)
+            return _FlowResp(self.dart.get(key, self.dart_default))
+        self.calls.append((url, p))
+        if url not in self.routes:
+            raise AssertionError(f"test_dev_engine: 가짜 응답이 없는 요청: {url}")
+        return _FlowResp(self.routes[url])
+
+    def dart_slots(self, corp):
+        return [(c[2], c[3]) for c in self.calls if c[0] == "dart" and c[1] == corp]
+
+    def count(self, url):
+        return sum(1 for c in self.calls if c[0] == url)
+
+    def params(self, url):
+        return [c[1] for c in self.calls if c[0] == url]
+
+
+class FundCase(EngineCase):
+    """4번 시험 공통: 가짜 DART·야후 응답, dart 의 '올해' 고정, us_earnings 결산월 기록 되돌리기, 확정 세션."""
+
+    def setUp(self):
+        super().setUp()
+        engine.CONFIRMED = {"kr": D_LAST, "us": US_LAST}
+        self.patch(dart, "date", fixed_date_class(DART_TODAY))
+        self.patch(dart, "load_corp_map", lambda key: dict(CORP))
+        rec = getattr(us_earnings, "FY_MONTH", None)          # 결산월 모듈 기록(티커 → 월) — 시험 뒤 되돌린다
+        if isinstance(rec, dict):
+            snap = dict(rec)
+            self.addCleanup(lambda: (rec.clear(), rec.update(snap)))
+
+    def serve(self, dart_reports=None, routes=None, dart_default=None):
+        http = FakeFundHTTP(dart_reports, routes, dart_default)
+        self.patch(engine.requests, "get", http.get)
+        return http
+
+    def need_kw(self, fn, name):
+        if name not in inspect.signature(fn).parameters:
+            self.fail(f"engine.{fn.__name__} 에 {name} 키워드가 없다(계획서 4번 — main 만 universe=True, 기본 False)")
+
+    def carry(self, stocks, inp, old, origins=("dart", "yahoo"), universe=None, today=FUND_TODAY):
+        kw = {"origins": origins}
+        if universe is not None:
+            self.need_kw(engine.carry_fundamentals, "universe")
+            kw["universe"] = universe
+        return engine.carry_fundamentals(stocks, inp, old, today, **kw)
+
+    def row(self, sym, market, inp, universe=None, mkt=None):
+        kw = {}
+        if universe is not None:
+            self.need_kw(engine.build_row, "universe")
+            kw["universe"] = universe
+        r = engine.build_row({"rank": 1, "name": "시험", "ticker": sym}, market, 1450.0, inp, None, mkt, **kw)
+        self.assertIsNotNone(r, sym)
+        return r
+
+
+class FundRulesTest(EngineCase):
+    """fund_rules(공용 모듈): 기간 종료일 파싱(두 형식) · 다음 보고서 기한 · 낡음(여유 7일)."""
+
+    def fn(self, name):
+        f = getattr(fund_rules, name, None)
+        self.assertTrue(callable(f), f"fund_rules.{name} 이 없다(4번 공용 함수)")
+        return f
+
+    def test_period_end_parses_both_formats(self):
+        # DART '2026 3분기보고서'(+ ' 세전이익') → 보고서 기간 끝, 야후 '2026-09-30 분기 영업이익'(세전이익·순이익) → 그 날짜.
+        # 수동 입력·수동 고정·모르는 문자열은 None(예외 없음).
+        pe = self.fn("period_end")
+        cases = {"2026 3분기보고서": "2026-09-30", "2026 3분기보고서 세전이익": "2026-09-30", "2026 반기보고서": "2026-06-30",
+                 "2026 1분기보고서": "2026-03-31", "2025 사업보고서": "2025-12-31", "2025 사업보고서 세전이익": "2025-12-31",
+                 "2026-07-31 분기 영업이익": "2026-07-31", "2026-09-30 분기 세전이익": "2026-09-30",
+                 "2026-06-30 분기 순이익": "2026-06-30", "수동 입력": None, "수동 고정": None, "": None, None: None,
+                 "분기": None, "2026 4분기보고서": None, "2026-13-45 분기 영업이익": None, 20260930: None}
+        self.assertEqual({k: pe(k) for k in cases}, cases)
+
+    def test_due_dates(self):
+        due = self.fn("due_date")
+        cases = [   # (기간 종료일, 결산월, 시장, 늦은 쪽?, 기한)
+            ("2026-06-30", 12, "kr", False, "2026-11-14"),    # 한국 반기 → 다음 분기 끝 09-30 + 45일 = 11-14(토) — 영업일로 미루지 않는다
+            ("2026-06-30", 12, "kr", True, "2026-11-29"),     # 발굴·신규 상장: 60일
+            ("2026-09-30", 12, "kr", False, "2027-03-31"),    # 다음 분기 끝 12-31 이 결산월 → 사업보고서 90일
+            ("2026-07-31", 1, "us", False, "2026-12-10"),     # NVDA형(1월 결산): 10-31 은 분기 끝 → 10-Q 40일
+            ("2026-07-31", 10, "us", False, "2026-12-30"),    # AVGO형(10월 결산): 10-31 이 회계연도 말 → 10-K 60일
+            ("2026-07-31", None, "us", False, "2026-12-30"),  # 결산월 모름 → 연간(긴 쪽) — 틀려도 늦게 잡는다
+            ("2026-07-31", 1, "us", True, "2026-12-15"),      # 발굴: 10-Q 45일
+            ("2026-07-31", None, "us", True, "2027-01-29"),   # 발굴: 10-K 90일
+            ("2026-08-31", 5, "us", False, "2027-01-09"),     # ORCL형(5월 결산)
+            ("2026-11-30", None, "us", False, "2027-04-29"),  # 다음 분기 끝 = 2월 말일(2027-02-28)
+            # 연간 일수는 다음 분기 끝 N 의 달이 결산월일 때만 — 기간 종료일 E 의 달은 상관없다. E 가 회계연도 말인 값의 다음 보고서는 분기 보고서다.
+            ("2026-06-30", 6, "us", False, "2026-11-09"),     # MSFT형(6월 결산): N 09-30 → 10-Q 40일(연간 60일이면 11-29)
+            ("2025-12-31", 12, "kr", False, "2026-05-15"),    # DART 2025 사업보고서 값: N 03-31 → 1분기보고서 45일
+        ]
+        self.assertEqual([due(e, fy, mk, late) for e, fy, mk, late, _ in cases], [w for *_, w in cases])
+        self.assertIsNone(due(None, 12, "kr", False))
+        self.assertIsNone(due("수동 입력", 12, "kr", False))
+
+    def test_stale_after_seven_days_of_grace(self):
+        stale = self.fn("is_stale")
+        self.assertEqual(datetime.date(2026, 11, 14).weekday(), 5)                         # 한국 반기 값 기한 11-14 는 토요일
+        self.assertEqual([stale("2026-11-14", datetime.date(2026, 11, d)) for d in (14, 21, 22)], [False, False, True])
+        self.assertEqual([stale("2026-12-10", d) for d in (datetime.date(2026, 12, 17), US_STALE_DAY)], [False, True])
+        self.assertFalse(stale(None, D_LAST))                                              # 기한 모름
+        self.assertFalse(stale("2026-11-14", None))                                        # 기준일(확정 세션) 모름 → 판정 생략
+
+
+class DartPickTest(FundCase):
+    """dart: C-2 권장(정확한 '영업이익'이 없으면 같은 보고서의 '법인세차감전 순이익' + ' 세전이익') · C-4 권장(최신 보고서에서
+    값을 못 찾으면 옛 보고서로 내려가지 않고 None — 옛 보고서에 값이 있을 때만 실행마다 경고 1줄) · 기간 종료일 · 결산월 12."""
+
+    def info(self, code6, by_slot):
+        fn = getattr(dart, "latest_op_profit_info", None)
+        self.assertTrue(callable(fn), "dart.latest_op_profit_info(값·기간명·기간 종료일·결산월)가 없다")
+        http = self.serve(dart_reports(code6, by_slot))
+        got = fn(FAKE_KEY, CORP[code6]) or {}
+        return {k: got.get(k) for k in ("yoy", "period", "period_end", "fy_month")}, http
+
+    def enrich(self, stocks, inp):
+        buf = io.StringIO()
+        # 표준 오류도 함께 잡는다 — traceback.print_exc·logging 으로 예외 문구(인증키가 든 요청 주소)가 새는 것도 시험이 보아야 한다
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            filled = dart.enrich(stocks, FAKE_KEY, inp)
+        return filled, buf.getvalue()
+
+    def test_financial_report_uses_pretax_income(self):
+        # 메리츠 3분기: '영업이익(손실)'·법인세차감전 순이익 → 연결 세전이익 3개월 YoY -24.9, 기간명 '… 세전이익'. 최신 보고서에서 끝난다.
+        got, http = self.info("138040", {(2026, "11014"): MERITZ_Q3, (2026, "11012"): MERITZ_H1, (2026, "11013"): MERITZ_Q1})
+        self.assertEqual(got, {"yoy": -24.9, "period": "2026 3분기보고서 세전이익", "period_end": "2026-09-30", "fy_month": 12})
+        self.assertEqual(http.dart_slots(CORP["138040"]), DART_SLOTS[:2])
+        # 반환 모양을 지킨 옛 함수(발굴 탭도 dart 를 쓴다): (값, 기간명) 2-튜플
+        self.assertEqual(dart.latest_op_profit(FAKE_KEY, CORP["138040"]), (-24.9, "2026 3분기보고서 세전이익"))
+        got, _ = self.info("000810", {(2026, "11014"): FIRE_Q3})
+        self.assertEqual(got, {"yoy": -7.8, "period": "2026 3분기보고서 세전이익", "period_end": "2026-09-30", "fy_month": 12})
+
+    def test_exact_operating_income_is_used_as_before(self):
+        # 비금융(정확한 '영업이익'): 지금과 같은 값(연결 우선)·기간명. 섞인 이름(연결 '영업이익' · 별도 '영업이익(손실)')도 연결 '영업이익'.
+        got, _ = self.info("005930", {(2026, "11014"): OP_Q3})
+        self.assertEqual(got, {"yoy": 32.5, "period": "2026 3분기보고서", "period_end": "2026-09-30", "fy_month": 12})
+        got, _ = self.info("138040", {(2026, "11013"): MERITZ_Q1})
+        self.assertEqual(got, {"yoy": 18.4, "period": "2026 1분기보고서", "period_end": "2026-03-31", "fy_month": 12})
+        # 이름은 공백을 모두 지우고 정확히 같을 때만: '법인세차감전순이익'(붙여 씀)도 세전이익, '영업이익(손실)'은 영업이익이 아니다
+        joined = dart_ok(dart_is("CFS", "영업이익(손실)", "500", "400", "2026.09.30"),
+                         dart_is("CFS", "법인세차감전순이익", "1,100", "1,000", "2026.09.30"))
+        got, _ = self.info("000091", {(2026, "11014"): joined})
+        self.assertEqual(got, {"yoy": 10.0, "period": "2026 3분기보고서 세전이익", "period_end": "2026-09-30", "fy_month": 12})
+        # 기간 종료일은 고른 행의 thstrm_dt '~' 뒤 날짜, 없으면 보고서 코드의 기간 끝(반기 06-30). 작년 사업보고서는 12-31.
+        got, _ = self.info("000092", {(2026, "11012"): dart_ok(dart_is("CFS", "영업이익", "1,200", "1,000", "2026.06.30", dt=False))})
+        self.assertEqual(got, {"yoy": 20.0, "period": "2026 반기보고서", "period_end": "2026-06-30", "fy_month": 12})
+        got, _ = self.info("000093", {(2025, "11011"): dart_ok(dart_is("CFS", "영업이익", "1,100", "1,000", "2025.12.31"))})
+        self.assertEqual(got, {"yoy": 10.0, "period": "2025 사업보고서", "period_end": "2025-12-31", "fy_month": 12})
+
+    def test_period_end_prefers_the_row_dates(self):
+        # 기간 종료일은 고른 행의 thstrm_dt '~' 뒤 날짜가 먼저고, 없거나 못 읽을 때만 보고서 코드의 기간 끝이다. 12월 결산 종목은 둘이 늘
+        # 같아 실데이터로는 가를 수 없으므로 다른 날짜(05-31)를 넣은 가짜 행으로 본다. 못 읽는 날짜(13월)는 반기 기간 끝 06-30.
+        for end, want in (("2026.05.31", "2026-05-31"), ("2026.13.45", "2026-06-30")):
+            with self.subTest(thstrm_end=end):
+                got, _ = self.info("000092", {(2026, "11012"): dart_ok(dart_is("CFS", "영업이익", "1,200", "1,000", end))})
+                self.assertEqual(got, {"yoy": 20.0, "period": "2026 반기보고서", "period_end": want, "fy_month": 12})
+
+    def test_latest_report_without_a_value_does_not_fall_back(self):
+        # C-4 권장: 최신 보고서(2026 3분기)에 두 계정이 다 없거나(000091) 정확한 '영업이익'의 금액이 비었고(000092), 옛 보고서에는
+        # '영업이익'이 있다 → 값 없음(옛 값을 dart 로 쓰지 않는다) + 실행마다 경고 1줄(티커만 — 금액·주소·예외 문구 없음).
+        http = self.serve({**dart_reports("000091", {(2026, "11014"): NO_ACCOUNT_Q3, (2026, "11012"): OP_H1}),
+                           **dart_reports("000092", {(2026, "11014"): BLANK_OP_Q3, (2026, "11013"): OP_Q1})})
+        inp = {}
+        filled, out = self.enrich(stk("000091.KS", "000092.KS"), inp)
+        self.assertEqual(filled, 0)
+        self.assertEqual({t: (inp.get(t) or {}).get("op_profit_yoy") for t in ("000091.KS", "000092.KS")},
+                         {"000091.KS": None, "000092.KS": None})
+        warns = [ln for ln in out.splitlines() if ln.startswith("::warning::")]
+        self.assertEqual(len(warns), 1, out)
+        self.assertIn("000091.KS", warns[0])
+        self.assertIn("000092.KS", warns[0])
+        self.assertIsNone(re.search(r"[0-9]", warns[0].replace("000091.KS", "").replace("000092.KS", "")), warns[0])
+        self.assertFalse(FAKE_KEY in out or "http" in out)
+        # 옛 보고서는 값이 있는지만 본다 — 값을 찾으면 거기서 멈춘다
+        self.assertEqual(http.dart_slots(CORP["000091"]), DART_SLOTS[:3])
+        self.assertEqual(http.dart_slots(CORP["000092"]), DART_SLOTS[:4])
+
+    def test_no_account_in_any_report_is_a_plain_log_line(self):
+        # 삼성화재형(두 계정 모두 어느 보고서에도 없음): 경고가 아니라 평범한 로그 한 줄(금융사 7~8종목이 실행마다 경고하지 않게)
+        http = self.serve(dart_reports("000093", {s: NO_ACCOUNT_Q3 for s in DART_SLOTS[1:]}))
+        inp = {}
+        filled, out = self.enrich(stk("000093.KS"), inp)
+        self.assertEqual((filled, inp.get("000093.KS")), (0, None))
+        self.assertEqual([ln for ln in out.splitlines() if ln.startswith("::warning::")], [])
+        self.assertEqual(len([ln for ln in out.splitlines() if "000093.KS" in ln]), 1, out)
+        self.assertEqual(http.dart_slots(CORP["000093"]), DART_SLOTS)
+
+    @staticmethod
+    def errors():
+        """요청 오류 대역: 네트워크 오류(예외 문구에 요청 주소·키가 들어간다) · 한도 초과(020) · 점검(800)."""
+        return (("네트워크 오류", OSError(f"{DART_URL}?crtfc_key={FAKE_KEY}")),
+                ("한도 초과", {"status": "020", "message": "요청 제한을 초과하였습니다."}),
+                ("점검", {"status": "800", "message": "시스템 점검으로 인한 서비스가 중지 중입니다."}))
+
+    def test_request_errors_return_none_at_once(self):
+        # 네트워크 오류·한도 초과(020)·점검(800)은 지금처럼 바로 None(옛 보고서로 내려가지 않고 이월에 맡긴다). 예외 문구·주소를 찍지 않는다.
+        for label, payload in self.errors():
+            with self.subTest(case=label):
+                got, http = self.info("000091", {(2026, "11011"): payload, (2026, "11014"): OP_Q3})
+                self.assertIsNone(got["yoy"])
+                self.assertEqual(http.dart_slots(CORP["000091"]), DART_SLOTS[:1])
+                http = self.serve(dart_reports("000091", {(2026, "11011"): payload, (2026, "11014"): OP_Q3}))
+                inp = {}
+                filled, out = self.enrich(stk("000091.KS"), inp)
+                self.assertEqual(filled, 0)
+                self.assertFalse(FAKE_KEY in out or "http" in out or "crtfc" in out)
+
+    def test_request_errors_while_probing_older_reports_stop_quietly(self):
+        # 최신 보고서(3분기)에 값이 없어 옛 보고서에 값이 있는지 보던 중 오류가 나면 거기서 멈춘다: 값 없음(옛 값은 어차피 쓰지 않는다 —
+        # C-4 권장), 옛 보고서에 값이 있는지 모르므로 경고도 로그도 없다(지금처럼 오류는 조용히 이월에 맡긴다). 예외 문구·주소를 찍지 않는다.
+        for label, payload in self.errors():
+            with self.subTest(case=label):
+                http = self.serve(dart_reports("000091", {(2026, "11014"): NO_ACCOUNT_Q3, (2026, "11012"): payload,
+                                                          (2026, "11013"): OP_Q1}))
+                inp = {}
+                filled, out = self.enrich(stk("000091.KS"), inp)
+                self.assertEqual((filled, inp.get("000091.KS")), (0, None))
+                self.assertEqual([ln for ln in out.splitlines() if "000091" in ln or ln.startswith("::warning::")], [], out)
+                self.assertFalse(FAKE_KEY in out or "http" in out or "crtfc" in out)
+                self.assertEqual(http.dart_slots(CORP["000091"]), DART_SLOTS[:3])          # 오류 난 반기에서 멈춘다(1분기는 안 본다)
+
+    def test_separate_statements_when_consolidated_lacks_the_account(self):
+        # 연결(CFS)에 그 계정이 없으면 별도(OFS) 행(지금의 연결 → 별도 순서). 정확한 '영업이익'은 연결·별도 어디에 있든 세전이익보다 먼저다
+        # (결정 D2: 보고서에 정확한 '영업이익'이 있으면 그것, 없을 때만 같은 보고서의 '법인세차감전 순이익' — 연결 우선, 없으면 별도).
+        ofs_op = dart_ok(dart_is("CFS", "영업이익(손실)", "500", "400", "2026.09.30"),
+                         dart_is("CFS", "법인세차감전 순이익", "1,300", "1,000", "2026.09.30"),
+                         dart_is("OFS", "영업이익", "1,200", "1,000", "2026.09.30"))
+        got, _ = self.info("000091", {(2026, "11014"): ofs_op})
+        self.assertEqual(got, {"yoy": 20.0, "period": "2026 3분기보고서", "period_end": "2026-09-30", "fy_month": 12})
+        ofs_pretax = dart_ok(dart_is("CFS", "영업이익(손실)", "500", "400", "2026.09.30"),
+                             dart_is("CFS", "당기순이익(손실)", "450", "400", "2026.09.30"),
+                             dart_is("OFS", "영업이익(손실)", "300", "200", "2026.09.30"),
+                             dart_is("OFS", "법인세차감전 순이익", "1,150", "1,000", "2026.09.30"))
+        got, _ = self.info("000092", {(2026, "11014"): ofs_pretax})
+        self.assertEqual(got, {"yoy": 15.0, "period": "2026 3분기보고서 세전이익", "period_end": "2026-09-30", "fy_month": 12})
+
+    def test_enrich_writes_period_end_and_fiscal_month(self):
+        self.serve(dart_reports("138040", {(2026, "11014"): MERITZ_Q3}))
+        inp = {}
+        filled, _ = self.enrich(stk("138040.KS"), inp)
+        self.assertEqual(filled, 1)
+        got = inp["138040.KS"]
+        self.assertEqual({k: got.get(k) for k in ("op_profit_yoy", "fund_source", "fund_period", "fund_period_end", "fund_fy_month")},
+                         {"op_profit_yoy": -24.9, "fund_source": "dart", "fund_period": "2026 3분기보고서 세전이익",
+                          "fund_period_end": "2026-09-30", "fund_fy_month": 12})
+
+    def test_pretax_is_used_without_any_operating_income_row(self):
+        # 결정 D2: 세전이익은 정확한 '영업이익' 행이 '없을 때' 쓴다 — '영업이익(손실)' 행이 있는지는 상관없다. 그 이름도 없는 보고서
+        # (세전이익·당기순이익만)는 같은 보고서의 법인세차감전 순이익 YoY 25.0, 기간명 '… 세전이익'. 최신 보고서에서 끝난다.
+        no_op = dart_ok(dart_is("CFS", "법인세차감전 순이익", "1,250", "1,000", "2026.09.30"),
+                        dart_is("CFS", "당기순이익(손실)", "900", "800", "2026.09.30"))
+        got, http = self.info("000091", {(2026, "11014"): no_op, (2026, "11012"): OP_H1})
+        self.assertEqual(got, {"yoy": 25.0, "period": "2026 3분기보고서 세전이익", "period_end": "2026-09-30", "fy_month": 12})
+        self.assertEqual(http.dart_slots(CORP["000091"]), DART_SLOTS[:2])
+
+    def test_financial_annual_report_uses_pretax_income(self):
+        # 금융사 사업보고서에도 정확한 '영업이익'이 없으면 세전이익 — 기간명 '… 사업보고서 세전이익'(결정 D2 는 보고서 종류와 상관없다)
+        annual = dart_ok(dart_is("CFS", "영업이익(손실)", "1,000", "900", "2025.12.31"),
+                         dart_is("CFS", "법인세차감전 순이익", "1,100", "1,000", "2025.12.31"))
+        got, _ = self.info("000091", {(2025, "11011"): annual})
+        self.assertEqual(got, {"yoy": 10.0, "period": "2025 사업보고서 세전이익", "period_end": "2025-12-31", "fy_month": 12})
+
+    def test_unexpected_error_prints_only_the_type_name(self):
+        # 결정 D9: DART 경로의 로그는 예외 종류 이름만 찍는다. 예외 문구에는 인증키가 든 요청 주소가 들어갈 수 있다(가짜 주소·키).
+        url = "https://opendart.fss.or.kr/api/fnlttSinglAcnt.json?crtfc_key=FAKEKEY"
+
+        def boom(key, corp_code):
+            raise ConnectionError(f"Max retries exceeded with url: {url}")
+        self.patch(dart, "latest_op_profit_info", boom)
+        inp = {}
+        filled, out = self.enrich(stk("000091.KS"), inp)
+        self.assertEqual((filled, inp.get("000091.KS")), (0, None))
+        lines = [ln for ln in out.splitlines() if "000091.KS" in ln]
+        self.assertEqual(len(lines), 1, out)
+        self.assertIn("ConnectionError", lines[0])
+        self.assertEqual([s for s in ("FAKEKEY", "http", "crtfc", "Max retries") if s in out], [], out)
+
+
+class UsEarningsFundTest(FundCase):
+    """us_earnings: 요청 목록(REQUEST_TYPES)과 YoY 목록(YOY_TYPES)을 나누고 annual 1개로 결산월을 모듈 기록(FY_MONTH)에 남긴다
+    (_fetch_yoy 의 2-튜플은 그대로 — 발굴 시험이 바꿔치기한다). fund_refetch 표시가 있으면 자동 수집값도 다시 받고 더 새 기간만 바꾼다."""
+
+    def test_request_adds_one_annual_type_and_records_fiscal_month(self):
+        self.assertEqual(getattr(us_earnings, "YOY_TYPES", None),
+                         ["quarterlyOperatingIncome", "quarterlyPretaxIncome", "quarterlyNetIncome"])
+        self.assertEqual(getattr(us_earnings, "REQUEST_TYPES", None),
+                         ["quarterlyOperatingIncome", "quarterlyPretaxIncome", "quarterlyNetIncome", "annualNetIncome"])
+        http = self.serve(routes={ts_url("NVDA"): NVDA_TS, ts_url("AVGO"): AVGO_TS})
+        self.assertEqual(us_earnings._fetch_yoy("NVDA"), (50.0, "2026-07-31 분기 영업이익"))      # 2-튜플·YoY 그대로
+        self.assertEqual(us_earnings._fetch_yoy("AVGO"), (20.0, "2026-07-31 분기 영업이익"))
+        self.assertEqual({t: getattr(us_earnings, "FY_MONTH", {}).get(t) for t in ("NVDA", "AVGO")}, {"NVDA": 1, "AVGO": 10})
+        self.assertEqual(http.params(ts_url("NVDA"))[0]["type"].split(","), us_earnings.REQUEST_TYPES)
+
+    def test_annual_only_response_is_none_without_keyerror(self):
+        # 분기 형식이 모두 비고 annual 만 있으면 KeyError 없이 None(연간 YoY 로 대신하지 않는다). 결산월은 남는다.
+        ts = yahoo_ts("TSTAN", {"quarterlyOperatingIncome": [], "quarterlyPretaxIncome": [], "quarterlyNetIncome": [],
+                                "annualNetIncome": ANNUAL_DEC})
+        self.serve(routes={ts_url("TSTAN"): ts})
+        self.assertEqual(us_earnings._fetch_yoy("TSTAN"), (None, None))
+        self.assertEqual(getattr(us_earnings, "FY_MONTH", {}).get("TSTAN"), 12)
+
+    def test_enrich_moves_fiscal_month_and_period_end_into_inp(self):
+        self.serve(routes={ts_url("NVDA"): NVDA_TS})
+        inp = {}
+        self.assertEqual(us_earnings.enrich(stk("NVDA"), inp), 1)
+        keys = ("op_profit_yoy", "fund_source", "fund_period", "fund_period_end", "fund_fy_month")
+        self.assertEqual({k: inp["NVDA"].get(k) for k in keys},
+                         {"op_profit_yoy": 50, "fund_source": "yahoo", "fund_period": "2026-07-31 분기 영업이익",
+                          "fund_period_end": "2026-07-31", "fund_fy_month": 1})
+        self.assertNotIn("NVDA", getattr(us_earnings, "FY_MONTH", {}))            # 옮겼다(다음 종목·다음 실행에 남지 않는다)
+        # 발굴 시험처럼 _fetch_yoy 를 바꿔치기하면 결산월 기록이 없다 → None(연간 기한). 기간 종료일은 기간명에서.
+        self.patch(us_earnings, "_fetch_yoy", lambda t: (25.0, "2026-09-30 분기 영업이익"))
+        inp = {}
+        us_earnings.enrich(stk("NVDA"), inp)
+        self.assertEqual({k: inp["NVDA"].get(k) for k in keys},
+                         {"op_profit_yoy": 25, "fund_source": "yahoo", "fund_period": "2026-09-30 분기 영업이익",
+                          "fund_period_end": "2026-09-30", "fund_fy_month": None})
+
+    def test_refetch_mark_replaces_only_a_newer_period(self):
+        # 표시가 있으면 dart·carry 값도 야후로 다시 받고, 야후 기간 종료일이 더 늦을 때만 바꾼다(값으로 판단하지 않는다).
+        # 바꾸면 출처에 딸린 값을 모두 야후 것으로 덮고 fund_origin·fund_refetch 를 지운다. 안 바꿔도(같은 기간·옛 기간·실패) 표시는 지운다.
+        h1_pretax = {"op_profit_yoy": 21.4, "fund_source": "carry", "fund_origin": "dart", "fund_as_of": "2026-12-10",
+                     "fund_period": "2026 반기보고서 세전이익", "fund_period_end": "2026-06-30", "fund_fy_month": 12, "fund_refetch": True}
+        q3_pretax = dict(DART3Q_PRETAX, op_profit_yoy=8.2, fund_as_of="2026-12-17", fund_refetch=True)
+        inp = {"000101.KS": dict(h1_pretax, ticker="000101.KS", foreign_flow="buy"),   # 야후 3분기 → 바꾼다
+               "000102.KS": dict(q3_pretax),                                          # 야후도 3분기 → DART 그대로
+               "000103.KS": dict(q3_pretax),                                          # 야후는 반기(더 옛 기간) → 그대로
+               "000104.KS": dict(h1_pretax),                                          # 야후 실패 → 그대로
+               "000105.KS": dict(DART3Q, op_profit_yoy=32.5),                         # 표시 없는 DART → 지금처럼 건너뛴다
+               "000106.KS": dict(DART_H1, op_profit_yoy=21.4, fund_period="2026 반기보고서 세전이익",
+                                 fund_as_of="2026-12-17", fund_refetch=True)}               # 오늘 받은 DART 반기 세전이익 + 야후 3분기 → 바꾼다
+        before = copy.deepcopy(inp)
+        http = self.serve(routes={ts_url("000101.KS"): kr_pretax_ts("000101.KS", Q_0930, 1950.623, 2111.207),
+                                  ts_url("000102.KS"): kr_pretax_ts("000102.KS", Q_0930, 1950.623, 2111.207),
+                                  ts_url("000103.KS"): kr_pretax_ts("000103.KS", Q_0630, 100.0, 117.9),
+                                  ts_url("000104.KS"): OSError("시험: 야후 응답 없음"),
+                                  ts_url("000106.KS"): kr_pretax_ts("000106.KS", Q_0930, 1950.623, 2111.207),
+                                  engine.YF.format(sym="000101.KS"): yahoo_chart(UPTREND)})
+        with contextlib.redirect_stdout(io.StringIO()):
+            filled = us_earnings.enrich(stk(*inp), inp)
+        self.assertEqual(filled, 2)
+        self.assertEqual({t: http.count(ts_url(t)) for t in inp},
+                         {"000101.KS": 1, "000102.KS": 1, "000103.KS": 1, "000104.KS": 1, "000105.KS": 0, "000106.KS": 1})
+        for t, flow in (("000101.KS", "buy"), ("000106.KS", "neutral")):
+            got = inp[t]
+            self.assertEqual({k: got.get(k) for k in ("op_profit_yoy", "fund_source", "fund_period", "fund_period_end", "fund_fy_month",
+                                                      "foreign_flow")},
+                             {"op_profit_yoy": 8, "fund_source": "yahoo", "fund_period": "2026-09-30 분기 세전이익",
+                              "fund_period_end": "2026-09-30", "fund_fy_month": 12, "foreign_flow": flow}, t)
+            self.assertEqual([k for k in ("fund_origin", "fund_refetch") if k in got], [], t)
+        self.assertNotEqual(inp["000101.KS"].get("fund_as_of"), "2026-12-10")          # 수집일도 야후 것(오늘)
+        for t in ("000102.KS", "000103.KS", "000104.KS"):
+            self.assertEqual(inp[t], {k: v for k, v in before[t].items() if k != "fund_refetch"}, t)
+        self.assertEqual(inp["000105.KS"], before["000105.KS"])
+        row = self.row("000101.KS", "kr", inp)                                         # 원출처가 'dart' 로 남지 않는다
+        self.assertEqual((row["fund_source"], row["fund_origin"]), ("yahoo", "yahoo"))
+
+    def test_collectors_do_not_import_engine(self):
+        # 낡음 판정은 engine 안에서만(us_earnings 는 engine 이 남긴 표시만 읽는다) — __main__ 사본 문제가 생길 수 없다.
+        for mod in (us_earnings, dart, foreign_flow):
+            tree = ast.parse(inspect.getsource(mod))
+            names = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names]
+            names += [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+            self.assertNotIn("engine", names, mod.__name__)
+
+
+class CarryFundTest(FundCase):
+    """carry_fundamentals: 종목마다 1) 역행 방지(GS형) 2) 지금의 이월(+기간 종료일·결산월) 3) 다시 받기 표시(fund_refetch)."""
+
+    MARK_STOCKS = stk("000111.KS", "000112.KS", "000113.KS", "000114.KS", "000115.KS", "000116.KS", "000117.KS", "NVDA")
+
+    def mark_inputs(self):
+        fresh = {"000111.KS": dict(DART3Q, op_profit_yoy=32.5),        # 비금융 DART 3분기(낡지 않음) → 표시 없음(야후 요청이 늘지 않음)
+                 "000112.KS": dict(DART3Q_PRETAX, op_profit_yoy=-24.9),  # 금융사 DART 세전이익 → 늘 표시(C-2 권장, 날짜 불필요)
+                 "000113.KS": dict(DART_H1, op_profit_yoy=5.0),          # DART 반기(06-30) → 12/15 기준 낡음 → 표시
+                 "000116.KS": {"op_profit_yoy": "7", "fund_source": "lock", "fund_as_of": None, "fund_period": "수동 고정"},
+                 "000117.KS": {"op_profit_yoy": "9", "fund_source": "csv", "fund_as_of": "2026-12-01", "fund_period": "수동 입력"},
+                 "NVDA": dict(NVDA_FRESH)}                                # 07-31·1월 결산: 유니버스 기한 12-10, 늦은 쪽 12-15
+        old = [{"ticker": "000114.KS", "op_profit_yoy": 21.4, "fund_source": "dart", "fund_as_of": "2026-12-10",
+                "fund_period": "2026 반기보고서 세전이익"},              # 이번에 DART 실패 → 이월 → 금융사 표시
+               {"ticker": "000115.KS", "op_profit_yoy": 5.0, "fund_source": "dart", "fund_as_of": "2026-12-10",
+                "fund_period": "2026 반기보고서"}]                         # 이번에 DART 실패 → 이월 → 낡음 표시
+        return fresh, old
+
+    def test_refetch_marks(self):
+        all_t = [s["ticker"] for s in self.MARK_STOCKS]
+        on = lambda *ts: {t: t in ts for t in all_t}  # noqa: E731
+        for label, universe, conf, want in (
+                ("유니버스", True, {"kr": D_LAST, "us": US_STALE_DAY},
+                 on("000112.KS", "000113.KS", "000114.KS", "000115.KS", "NVDA")),
+                ("발굴(늦은 쪽 기한)", False, {"kr": D_LAST, "us": US_STALE_DAY},
+                 on("000112.KS", "000113.KS", "000114.KS", "000115.KS")),
+                ("확정 세션 모름", True, {"kr": None, "us": None}, on("000112.KS", "000114.KS"))):
+            with self.subTest(case=label):
+                engine.CONFIRMED = conf
+                fresh, old = self.mark_inputs()
+                inp = copy.deepcopy(fresh)
+                self.assertEqual(self.carry(self.MARK_STOCKS, inp, old, origins=("dart",), universe=universe), 2)
+                self.assertEqual({t: bool((inp.get(t) or {}).get("fund_refetch")) for t in all_t}, want)
+                self.assertEqual((inp["000114.KS"]["fund_source"], inp["000115.KS"]["fund_source"]), ("carry", "carry"))
+
+    def test_carry_brings_period_end_and_fiscal_month(self):
+        # 이월할 때 직전 행의 fund_period_end·fund_fy_month 도 가져온다. 발굴 탭 직전 행(FIELDS 만)은 기간 종료일을 fund_period 에서
+        # 다시 구하고 결산월은 모른다(None).
+        old = [{"ticker": "NVDA", "op_profit_yoy": 50.0, "fund_source": "yahoo", "fund_as_of": "2026-12-10",
+                "fund_period": "2026-07-31 분기 영업이익", "fund_period_end": "2026-07-31", "fund_fy_month": 1},
+               gems_row("AAON", total=50, op_profit_yoy=18.0, fund_source="yahoo", fund_origin="yahoo", fund_as_of="2026-12-10",
+                        fund_period="2026-09-30 분기 영업이익")]
+        inp = {}
+        self.assertEqual(self.carry(stk("NVDA", "AAON"), inp, old), 2)
+        keys = ("op_profit_yoy", "fund_source", "fund_origin", "fund_as_of", "fund_period", "fund_period_end", "fund_fy_month")
+        self.assertEqual({k: inp["NVDA"].get(k) for k in keys},
+                         {"op_profit_yoy": 50.0, "fund_source": "carry", "fund_origin": "yahoo", "fund_as_of": "2026-12-10",
+                          "fund_period": "2026-07-31 분기 영업이익", "fund_period_end": "2026-07-31", "fund_fy_month": 1})
+        self.assertEqual({k: inp["AAON"].get(k) for k in ("fund_period_end", "fund_fy_month")},
+                         {"fund_period_end": "2026-09-30", "fund_fy_month": None})
+
+    def test_regression_guard_same_source(self):
+        keys = ("op_profit_yoy", "fund_source", "fund_origin", "fund_as_of", "fund_period", "fund_period_end", "fund_fy_month")
+        prev = [{"ticker": "TSTGS", "op_profit_yoy": 30.0, "fund_source": "yahoo", "fund_as_of": "2026-12-10",
+                 "fund_period": "2026-06-30 분기 영업이익", "fund_period_end": "2026-06-30", "fund_fy_month": 12}]
+        today_v = {"ticker": "TSTGS", "op_profit_yoy": 10, "fund_source": "yahoo", "fund_as_of": "2026-12-17",
+                   "fund_period": "2026-03-31 분기 영업이익", "fund_period_end": "2026-03-31", "fund_fy_month": 12, "foreign_flow": "neutral"}
+        # (1) 야후끼리 오늘 03-31 < 직전 06-30 → 직전 값을 이월로(fund_source 'carry', 수집일·기간은 직전 값). 다른 입력 필드는 그대로.
+        inp = {"TSTGS": dict(today_v)}
+        self.assertEqual(self.carry(stk("TSTGS"), inp, prev), 1)
+        self.assertEqual({k: inp["TSTGS"].get(k) for k in keys},
+                         {"op_profit_yoy": 30.0, "fund_source": "carry", "fund_origin": "yahoo", "fund_as_of": "2026-12-10",
+                          "fund_period": "2026-06-30 분기 영업이익", "fund_period_end": "2026-06-30", "fund_fy_month": 12})
+        self.assertEqual(inp["TSTGS"].get("foreign_flow"), "neutral")
+        # (2) 되돌릴 직전 값이 수집일 기준 120일을 넘었으면(138일) 오늘 값
+        inp = {"TSTGS": dict(today_v)}
+        self.assertEqual(self.carry(stk("TSTGS"), inp, [dict(prev[0], fund_as_of="2026-08-01")]), 0)
+        self.assertEqual((inp["TSTGS"]["fund_source"], inp["TSTGS"]["fund_period"]), ("yahoo", "2026-03-31 분기 영업이익"))
+        # (3) DART끼리: 오늘 반기 < 직전 3분기(옛 코드 행 — 기간 종료일 없음) → 직전 DART 이월. 같은 출처라 첫 호출에서도 본다.
+        prev_d = [{"ticker": "000161.KS", "op_profit_yoy": 32.5, "fund_source": "dart", "fund_as_of": "2026-12-16",
+                   "fund_period": "2026 3분기보고서"}]
+        inp = {"000161.KS": dict(DART_H1, op_profit_yoy=20.0, fund_as_of="2026-12-17")}
+        self.assertEqual(self.carry(stk("000161.KS"), inp, prev_d, origins=("dart",)), 1)
+        self.assertEqual({k: inp["000161.KS"].get(k) for k in keys[:6]},
+                         {"op_profit_yoy": 32.5, "fund_source": "carry", "fund_origin": "dart", "fund_as_of": "2026-12-16",
+                          "fund_period": "2026 3분기보고서", "fund_period_end": "2026-09-30"})
+
+    def test_regression_guard_compares_same_definitions_only(self):
+        # (1) 비금융: 오늘 DART 영업이익 반기 vs 직전 야후 영업이익 3분기 → 정의가 달라 비교하지 않는다(야후 단계 뒤 호출에서도)
+        prev = [{"ticker": "000162.KS", "op_profit_yoy": 15, "fund_source": "yahoo", "fund_as_of": "2026-12-16",
+                 "fund_period": "2026-09-30 분기 영업이익", "fund_period_end": "2026-09-30", "fund_fy_month": 12}]
+        inp = {"000162.KS": dict(DART_H1, op_profit_yoy=20.0, fund_as_of="2026-12-17")}
+        self.assertEqual(self.carry(stk("000162.KS"), inp, prev), 0)
+        self.assertEqual((inp["000162.KS"]["fund_source"], inp["000162.KS"]["fund_period"]), ("dart", "2026 반기보고서"))
+        # (2) 금융사 세전이익끼리(신한형): 오늘 DART 반기 세전이익 vs 직전 야후 3분기 세전이익. 첫 호출(origins=('dart',))에서는 출처가
+        #     다른 비교를 하지 않고(야후가 새 값을 낼 기회를 남긴다), 야후 단계 뒤 두 번째 호출에서 직전 야후 3분기를 이월한다.
+        prev = [{"ticker": "055550.KS", "op_profit_yoy": 8, "fund_source": "yahoo", "fund_as_of": "2026-12-16",
+                 "fund_period": "2026-09-30 분기 세전이익", "fund_period_end": "2026-09-30", "fund_fy_month": 12}]
+        inp = {"055550.KS": dict(DART_H1, op_profit_yoy=21.4, fund_as_of="2026-12-17", fund_period="2026 반기보고서 세전이익")}
+        self.assertEqual(self.carry(stk("055550.KS"), inp, prev, origins=("dart",)), 0)
+        self.assertEqual(inp["055550.KS"]["fund_source"], "dart")
+        self.assertEqual(self.carry(stk("055550.KS"), inp, prev), 1)
+        self.assertEqual({k: inp["055550.KS"].get(k) for k in ("op_profit_yoy", "fund_source", "fund_origin", "fund_period")},
+                         {"op_profit_yoy": 8, "fund_source": "carry", "fund_origin": "yahoo", "fund_period": "2026-09-30 분기 세전이익"})
+
+    def test_first_call_never_compares_pretax_across_sources(self):
+        # 첫 호출(origins=('dart',))은 DART 세전이익과 야후 세전이익을 견주지 않는다 — 위 시험 (2)와 반대 방향(지금 값이 야후 반기, 직전
+        # 행이 DART 3분기)도 그대로 둔다. 야후 단계 뒤 호출에서만 견주어 직전 DART 3분기를 이월한다. main·발굴의 첫 호출 때는 야후 값이 아직
+        # 없으므로 이 시험은 함수의 약속을 잠근다.
+        prev = [{"ticker": "055550.KS", "op_profit_yoy": 8.2, "fund_source": "dart", "fund_as_of": "2026-12-16",
+                 "fund_period": "2026 3분기보고서 세전이익", "fund_period_end": "2026-09-30", "fund_fy_month": 12}]
+        inp = {"055550.KS": {"ticker": "055550.KS", "op_profit_yoy": 18, "fund_source": "yahoo", "fund_as_of": "2026-12-17",
+                             "fund_period": "2026-06-30 분기 세전이익", "fund_period_end": "2026-06-30", "fund_fy_month": 12}}
+        keys = ("op_profit_yoy", "fund_source", "fund_origin", "fund_period")
+        self.assertEqual(self.carry(stk("055550.KS"), inp, prev, origins=("dart",)), 0)
+        self.assertEqual({k: inp["055550.KS"].get(k) for k in keys},
+                         {"op_profit_yoy": 18, "fund_source": "yahoo", "fund_origin": None, "fund_period": "2026-06-30 분기 세전이익"})
+        self.assertEqual(self.carry(stk("055550.KS"), inp, prev), 1)
+        self.assertEqual({k: inp["055550.KS"].get(k) for k in keys},
+                         {"op_profit_yoy": 8.2, "fund_source": "carry", "fund_origin": "dart", "fund_period": "2026 3분기보고서 세전이익"})
+
+    def test_regression_guard_in_gems_style_call(self):
+        # 발굴 탭은 carry_fundamentals 만 부른다(위치 인자, universe 없음). 직전 행은 gems_timing.json 모양(기간 종료일 없음).
+        prev = [gems_row("AAON", total=50, op_profit_yoy=18.0, fund_source="yahoo", fund_origin="yahoo", fund_as_of="2026-12-10",
+                         fund_period="2026-09-30 분기 영업이익")]
+        inp = {"AAON": {"ticker": "AAON", "op_profit_yoy": 5, "fund_source": "yahoo", "fund_as_of": "2026-12-17",
+                        "fund_period": "2026-06-30 분기 영업이익", "fund_period_end": "2026-06-30", "fund_fy_month": None}}
+        engine.carry_fundamentals(stk("AAON"), inp, prev, FUND_TODAY)
+        self.assertEqual({k: inp["AAON"].get(k) for k in ("op_profit_yoy", "fund_source", "fund_origin", "fund_period", "fund_period_end")},
+                         {"op_profit_yoy": 18.0, "fund_source": "carry", "fund_origin": "yahoo",
+                          "fund_period": "2026-09-30 분기 영업이익", "fund_period_end": "2026-09-30"})
+
+    def test_gs_history_replay_keeps_the_newer_quarter(self):
+        # GS형: 야후가 06-30 과 03-31 을 오락가락. 실행마다 us_earnings → carry → build_row, 그 행을 다음 실행의 직전 행으로 쓴다.
+        q2 = [("2025-03-31", 100), ("2025-06-30", 100), ("2025-09-30", 100), ("2025-12-31", 100), ("2026-03-31", 110), ("2026-06-30", 130)]
+        ts = {"06-30": yahoo_ts("TSTGS", {"quarterlyOperatingIncome": q2, "annualNetIncome": ANNUAL_DEC}),
+              "03-31": yahoo_ts("TSTGS", {"quarterlyOperatingIncome": q2[:-1], "annualNetIncome": ANNUAL_DEC})}
+        st, prev, got = stk("TSTGS"), None, []
+        for run in ("06-30", "03-31", "06-30", "03-31"):
+            self.serve(routes={ts_url("TSTGS"): ts[run], engine.YF.format(sym="TSTGS"): yahoo_chart(UPTREND)})
+            inp = {}
+            us_earnings.enrich(st, inp)
+            self.carry(st, inp, prev, universe=True)
+            r = self.row("TSTGS", "us", inp, universe=True)
+            got.append((r["fund_period"], r["fund_source"], r["op_profit_yoy"], r.get("fund_period_end")))
+            prev = [r]
+        q2_row = ("2026-06-30 분기 영업이익", "yahoo", 30.0, "2026-06-30")
+        self.assertEqual(got, [q2_row, q2_row[:1] + ("carry",) + q2_row[2:], q2_row, q2_row[:1] + ("carry",) + q2_row[2:]])
+
+
+class FundRowTest(FundCase):
+    """build_row 새 필드(모든 행 유형): fund_period_end · fund_fy_month · fund_stale(늘 bool) · fund_due. 예외를 내지 않는다."""
+
+    def test_new_fields_on_every_row_type(self):
+        yahoo09 = {"fund_source": "yahoo", "fund_as_of": "2026-12-14", "fund_period": "2026-09-30 분기 영업이익"}
+        kr_want, us_want = ("2026-09-30", 12, False, "2027-03-31"), ("2026-09-30", None, False, "2027-03-31")
+        specs = {   # 이름: (티커, 시장, 응답, 실적(None 이면 데이터대기), 유형, 기대(기간 종료일, 결산월, 낡음, 기한))
+            "A": ("000141.KS", "kr", yahoo_chart(UPTREND), DART3Q, "A", kr_want),
+            "B": ("TSTFB", "us", yahoo_chart(BASE + TAILS[3]), yahoo09, "B", us_want),
+            "C": ("000143.KS", "kr", yahoo_chart(BOX, lows={len(BOX) - 1: 96.5}, last_vol=1_000_000), DART3Q, "C", kr_want),
+            "EXCLUDE": ("000144.KS", "kr", yahoo_chart(DECLINE), DART3Q, "EXCLUDE", kr_want),
+            "pending": ("000145.KS", "kr", yahoo_chart(BASE + TAILS[3]), None, "B", (None, None, False, None)),
+        }
+        self.serve(routes={engine.YF.format(sym=s[0]): s[2] for s in specs.values()})
+        for name, (sym, market, _payload, fund, typ, want) in specs.items():
+            with self.subTest(row=name):
+                c = {"op_profit_yoy": 45.0 if fund else None, "foreign_flow": "buy" if market == "kr" else "neutral", **(fund or {})}
+                r = self.row(sym, market, {sym: c})
+                self.assertEqual(r["type_v3_0"], typ)
+                self.assertEqual([k for k in FUND_KEYS if k not in r], [])
+                self.assertEqual(tuple(r.get(k) for k in FUND_KEYS), want)
+                self.assertIsInstance(r["fund_stale"], bool)
+                self.assertEqual(r["total"] is None, fund is None)
+
+    def test_odd_fund_data_never_drops_the_row(self):
+        # 낡음 판정은 예외를 내지 않는다(예외가 난 행은 build_market 이 '시세 수집 실패'로 버린다 — 시장 복원까지 갈 수 있다).
+        odd = {"000151.KS": {"op_profit_yoy": "12.5", "fund_source": "csv", "fund_as_of": "2026-12-01", "fund_period": "수동 입력"},
+               "000152.KS": {"op_profit_yoy": "7", "fund_source": "lock", "fund_as_of": None, "fund_period": "수동 고정"},
+               "000153.KS": {"op_profit_yoy": 10.0, "fund_source": "dart", "fund_as_of": "2026-12-14", "fund_period": "알 수 없는 기간"},
+               "000154.KS": {"op_profit_yoy": 10.0, "fund_source": "dart", "fund_as_of": "2026-12-14"},
+               "000155.KS": {"op_profit_yoy": 10.0, "fund_source": "yahoo", "fund_as_of": "2026-12-14",
+                             "fund_period": "2026-09-30 분기 영업이익", "fund_period_end": "날짜 아님", "fund_fy_month": "1월"},
+               "000156.KS": {"op_profit_yoy": None, "fund_source": "dart", "fund_period": "2026 3분기보고서"},
+               "000157.KS": {"op_profit_yoy": 10.0, "fund_source": "carry", "fund_origin": "dart", "fund_as_of": "2026-12-10",
+                             "fund_period": "2026 반기보고서", "fund_period_end": None, "fund_fy_month": 13}}
+        ends = {"000151.KS": None, "000152.KS": None, "000153.KS": None, "000154.KS": None, "000155.KS": "2026-09-30",
+                "000156.KS": None, "000157.KS": "2026-06-30"}
+        stocks = stk(*odd)
+        for label, conf, stale in (("확정 세션 키 없음", {}, []), ("확정 세션 None", {"kr": None, "us": None}, []),
+                                   ("정상", {"kr": D_LAST, "us": US_LAST}, ["000157.KS"])):
+            with self.subTest(case=label):
+                engine.CONFIRMED = conf
+                self.serve(routes={engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in odd})
+                rep = {}
+                rows = engine.build_market("kr", len(stocks), 1450.0, copy.deepcopy(odd), stocks=stocks, candles={}, mkt=None,
+                                           report=rep)
+                self.assertEqual(rep.get("skipped"), [])
+                self.assertEqual([r["ticker"] for r in rows], list(odd))
+                self.assertEqual({r["ticker"]: [k for k in FUND_KEYS if k not in r] for r in rows}, {t: [] for t in odd})
+                self.assertEqual({r["ticker"]: r.get("fund_period_end") for r in rows}, ends)
+                self.assertEqual([r["ticker"] for r in rows if r.get("fund_stale") is True], stale)
+                self.assertEqual([r["ticker"] for r in rows if not isinstance(r.get("fund_stale"), bool)], [])
+
+    def test_yahoo_series_ending_06_30_is_stale_at_12_17(self):
+        # 가짜 야후 시계열(마지막 분기 06-30, 12월 결산): 기한 = 09-30 + 45일(universe 아님) = 11-14 → 여유 7일 뒤 11-22 부터 낡음.
+        # 점수·게이트·라벨은 낡음과 상관없다(결정 C 기본안).
+        sym = "TSTJN"
+        ts = yahoo_ts(sym, {"quarterlyOperatingIncome": ts_series(Q_0630, 100, 120), "annualNetIncome": ANNUAL_DEC})
+        self.serve(routes={engine.YF.format(sym=sym): yahoo_chart(UPTREND), ts_url(sym): ts})
+        inp = {}
+        us_earnings.enrich(stk(sym), inp)
+        rows = []
+        for ref in (datetime.date(2026, 11, 21), datetime.date(2026, 11, 22), datetime.date(2026, 12, 17)):
+            engine.CONFIRMED = {"kr": D_LAST, "us": ref}
+            rows.append(self.row(sym, "us", inp))
+        self.assertEqual([r.get("fund_stale") for r in rows], [False, True, True])
+        self.assertEqual([r.get("fund_due") for r in rows], ["2026-11-14"] * 3)
+        keys = ("total", "type_v3_0", "gate_v3_0", "display_label", "gate_reason", "op_profit_yoy")
+        self.assertEqual({tuple(r[k] for k in keys) for r in rows}, {tuple(rows[0][k] for k in keys)})
+
+    def test_nvda_type_stale_flag_is_the_same_on_collection_and_carry_runs(self):
+        # NVDA형(1월 결산, 기간 07-31): 다음 분기 끝 10-31 은 회계연도 말이 아니라 10-Q 40일 → 기한 12-10 → 미국 12/18 세션부터 낡음.
+        # 야후가 한 번 실패해 이월해도 결산월이 따라와 같은 기한·같은 표시(따라오지 않으면 연간 기한 12-30 으로 깜빡인다). 점수 그대로.
+        st, ts = stk("NVDA"), ts_url("NVDA")
+        chart = {engine.YF.format(sym="NVDA"): yahoo_chart(UPTREND)}
+        for ref, stale in ((datetime.date(2026, 12, 17), False), (US_STALE_DAY, True)):
+            with self.subTest(confirmed=ref.isoformat()):
+                engine.CONFIRMED = {"kr": D_LAST, "us": ref}
+                self.serve(routes={**chart, ts: NVDA_TS})
+                inp = {}
+                us_earnings.enrich(st, inp)
+                self.carry(st, inp, None, universe=True)
+                got = self.row("NVDA", "us", inp, universe=True)
+                self.serve(routes={**chart, ts: OSError("시험: 야후 응답 없음")})
+                inp = {}
+                with contextlib.redirect_stdout(io.StringIO()):
+                    us_earnings.enrich(st, inp)
+                self.carry(st, inp, [got], universe=True)
+                carried = self.row("NVDA", "us", inp, universe=True)
+                want = {"fund_period_end": "2026-07-31", "fund_fy_month": 1, "fund_stale": stale, "fund_due": "2026-12-10"}
+                self.assertEqual({k: got.get(k) for k in FUND_KEYS}, want)
+                self.assertEqual({k: carried.get(k) for k in FUND_KEYS}, want)
+                self.assertEqual((got["fund_source"], carried["fund_source"], carried["fund_origin"]), ("yahoo", "carry", "yahoo"))
+                self.assertEqual((carried["op_profit_yoy"], carried["total"], carried["gate_v3_0"]),
+                                 (got["op_profit_yoy"], got["total"], got["gate_v3_0"]))
+
+    def test_universe_deadlines_need_a_year_of_listing(self):
+        # main(universe=True)의 상장 1년 이상 종목만 유니버스 기한(미국 10-Q 40일 → 12-10). 신규 상장(SPCX형)·universe 없음은 45일.
+        self.patch(engine, "datetime", windows_like_datetime())          # 1962년 상장일(음수 에포크)도 윈도우처럼 다룬다
+        fund = dict(NVDA_FRESH)
+        got = {}
+        for name in ("spcx", "old_1962"):
+            sym, market, payload, _ = SHORT_CASES[name]
+            self.serve(routes={engine.YF.format(sym=sym): payload})
+            for uni in (True, False):
+                got[(name, uni)] = self.row(sym, market, {sym: dict(fund, ticker=sym)}, universe=uni).get("fund_due")
+        self.assertEqual(got, {("spcx", True): "2026-12-15", ("spcx", False): "2026-12-15",
+                               ("old_1962", True): "2026-12-10", ("old_1962", False): "2026-12-15"})
+
+    def test_build_market_passes_universe_on_to_build_row(self):
+        # main 은 build_market(universe=True)만 부른다 — 그 표시가 build_row 까지 가야 유니버스 기한(한국 45 · 미국 40일)이 쓰인다.
+        # 빠지면 유니버스 종목이 모두 늦은 쪽 기한(60 · 45일)을 받아 NVDA형(07-31)이 미국 12/18 세션에도 낡음이 아니게 된다.
+        self.need_kw(engine.build_market, "universe")
+        engine.CONFIRMED = {"kr": D_LAST, "us": US_STALE_DAY}
+        inp = {"000131.KS": dict(DART_H1, op_profit_yoy=5.0, foreign_flow="buy"), "NVDA": dict(NVDA_FRESH)}
+        self.serve(routes={engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in inp})
+        got = {}
+        for uni in (True, False):
+            for market, t in (("kr", "000131.KS"), ("us", "NVDA")):
+                rep = {}
+                rows = engine.build_market(market, 1, 1450.0, inp, stocks=stk(t), candles={}, mkt=None, report=rep, universe=uni)
+                self.assertEqual(([r["ticker"] for r in rows], rep["skipped"]), ([t], []))
+                got[(t, uni)] = (rows[0]["fund_due"], rows[0]["fund_stale"])
+        self.assertEqual(got, {("000131.KS", True): ("2026-11-14", True), ("000131.KS", False): ("2026-11-29", True),
+                               ("NVDA", True): ("2026-12-10", True), ("NVDA", False): ("2026-12-15", False)})
+
+
+class FundOrderTest(FundCase):
+    """한국 전체 순서(main·발굴 탭 모두): DART → 첫 이월(origins=('dart',)) → 야후(표시가 있으면 다시 받기) → 둘째 이월."""
+
+    def kr_main_order(self, stocks, inp, old):
+        """main 의 한국 순서 그대로(main 은 부르지 않는다). 첫 이월 뒤 표시와 야후 단계 뒤 남은 표시를 돌려준다."""
+        tick = [s["ticker"] for s in stocks]
+        with contextlib.redirect_stdout(io.StringIO()):
+            dart.enrich(stocks, FAKE_KEY, inp)
+            self.carry(stocks, inp, old, origins=("dart",), universe=True)
+            marks = {t: bool((inp.get(t) or {}).get("fund_refetch")) for t in tick}
+            us_earnings.enrich(stocks, inp)
+            left = {t: "fund_refetch" in (inp.get(t) or {}) for t in tick}
+            self.carry(stocks, inp, old, universe=True)
+        return marks, left
+
+    def test_dart_failure_run_refetches_carried_values(self):
+        # DART 가 그 실행에서 실패(요청마다 네트워크 오류). 직전 행이 금융사 DART 세전이익이거나 낡은 DART 값이면 첫 이월 뒤 표시가 있고,
+        # 야후가 더 새 분기면 야후 값, 같거나 옛 분기면 이월한 DART 값이 남는다. 야후 요청은 종목당 1번.
+        st = stk("055550.KS", "138040.KS", "000810.KS", "000121.KS")
+        old = [{"ticker": "055550.KS", "op_profit_yoy": 21.4, "fund_source": "dart", "fund_as_of": "2026-12-10",
+                "fund_period": "2026 반기보고서 세전이익", "fund_period_end": "2026-06-30", "fund_fy_month": 12},
+               {"ticker": "138040.KS", "op_profit_yoy": -24.9, "fund_source": "dart", "fund_as_of": "2026-12-10",
+                "fund_period": "2026 3분기보고서 세전이익", "fund_period_end": "2026-09-30", "fund_fy_month": 12},
+               {"ticker": "000810.KS", "op_profit_yoy": -7.8, "fund_source": "dart", "fund_as_of": "2026-12-10",
+                "fund_period": "2026 3분기보고서 세전이익", "fund_period_end": "2026-09-30", "fund_fy_month": 12},
+               {"ticker": "000121.KS", "op_profit_yoy": 5.0, "fund_source": "dart", "fund_as_of": "2026-12-10",
+                "fund_period": "2026 반기보고서", "fund_period_end": "2026-06-30", "fund_fy_month": 12}]
+        http = self.serve(routes={ts_url("055550.KS"): SHINHAN_TS_Q3, ts_url("138040.KS"): MERITZ_TS_Q3,
+                                  ts_url("000810.KS"): FIRE_TS_H1, ts_url("000121.KS"): OP_TS_Q3,
+                                  engine.YF.format(sym="055550.KS"): yahoo_chart(UPTREND)},
+                          dart_default=OSError(f"시험: DART 응답 없음 {DART_URL}?crtfc_key={FAKE_KEY}"))
+        inp = {}
+        marks, left = self.kr_main_order(st, inp, old)
+        self.assertEqual(marks, dict.fromkeys(("055550.KS", "138040.KS", "000810.KS", "000121.KS"), True))
+        self.assertEqual(left, dict.fromkeys(marks, False))
+        self.assertEqual({t: http.count(ts_url(t)) for t in marks}, dict.fromkeys(marks, 1))
+        self.assertEqual({t: len(http.dart_slots(CORP[t[:6]])) for t in marks}, dict.fromkeys(marks, 1))   # 오류면 바로 멈춘다
+        facts = {t: (inp[t]["op_profit_yoy"], inp[t]["fund_source"], inp[t].get("fund_origin"), inp[t]["fund_period"]) for t in marks}
+        self.assertEqual(facts, {"055550.KS": (8, "yahoo", None, "2026-09-30 분기 세전이익"),        # 야후가 더 새 분기 → 야후
+                                 "138040.KS": (-24.9, "carry", "dart", "2026 3분기보고서 세전이익"),  # 야후도 3분기(같은 분기, -25) → DART 이월
+                                 "000810.KS": (-7.8, "carry", "dart", "2026 3분기보고서 세전이익"),   # 야후는 반기(옛 분기) → DART 이월
+                                 "000121.KS": (10, "yahoo", None, "2026-09-30 분기 영업이익")})      # 낡은 DART 반기 → 야후 3분기
+        row = self.row("055550.KS", "kr", inp, universe=True)
+        self.assertEqual((row["fund_source"], row["fund_origin"]), ("yahoo", "yahoo"))
+
+    def test_meritz_type_in_main_and_gems_order(self):
+        # 메리츠형: 직전 행은 옛 코드가 저장한 DART '2026 1분기보고서' 영업이익 18.4(fund_period_end 없음). 최신 3분기 보고서에는
+        # 정확한 '영업이익'이 없고 '영업이익(손실)'·법인세차감전 순이익만, 야후에도 3분기. C-2 권장 → DART '2026 3분기보고서 세전이익'
+        # -24.9. 금융사 표시로 야후를 1번 받지만 같은 분기라 DART 를 둔다.
+        st = stk("138040.KS")
+        reports = dart_reports("138040", {(2026, "11014"): MERITZ_Q3, (2026, "11012"): MERITZ_H1, (2026, "11013"): MERITZ_Q1})
+        routes = {ts_url("138040.KS"): MERITZ_TS_Q3, engine.YF.format(sym="138040.KS"): yahoo_chart(UPTREND)}
+        want = {"op_profit_yoy": -24.9, "fund_source": "dart", "fund_period": "2026 3분기보고서 세전이익",
+                "fund_period_end": "2026-09-30", "fund_fy_month": 12}
+        # main 순서
+        http = self.serve(reports, routes)
+        inp = {}
+        marks, left = self.kr_main_order(st, inp, [{"ticker": "138040.KS", "op_profit_yoy": 18.4, "fund_source": "dart",
+                                                    "fund_origin": "dart", "fund_as_of": "2026-12-17", "fund_period": "2026 1분기보고서"}])
+        self.assertEqual((marks, left), ({"138040.KS": True}, {"138040.KS": False}))
+        self.assertEqual({k: inp["138040.KS"].get(k) for k in want}, want)
+        self.assertEqual((http.count(ts_url("138040.KS")), http.dart_slots(CORP["138040"])), (1, DART_SLOTS[:2]))
+        row = self.row("138040.KS", "kr", inp, universe=True)
+        self.assertEqual((row["op_profit_yoy"], row["fund_source"], row["fund_origin"], row["fund_period"], row["fund_stale"]),
+                         (-24.9, "dart", "dart", "2026 3분기보고서 세전이익", False))
+        self.assertNotIn("fund_refetch", row)                                           # 표시는 행에 나가지 않는다
+        # 발굴 탭 순서(gems_timing._fundamentals 그대로), 직전 행은 gems_timing.json 모양
+        os.environ["DART_API_KEY"] = FAKE_KEY                                          # 가짜 키 — EngineCase 가 환경을 되돌린다
+        http = self.serve(reports, routes)
+        inp = {}
+        prev = {"kr": [gems_row("138040.KS", total=72, op_profit_yoy=18.4, fund_source="dart", fund_origin="dart",
+                                fund_as_of="2026-12-17", fund_period="2026 1분기보고서")], "us": []}
+        with contextlib.redirect_stdout(io.StringIO()):
+            gt._fundamentals({"kr": st, "us": []}, inp, prev, FUND_TODAY)
+        self.assertEqual({k: inp["138040.KS"].get(k) for k in want}, want)
+        self.assertEqual((http.count(ts_url("138040.KS")), http.dart_slots(CORP["138040"])), (1, DART_SLOTS[:2]))
+
+    def test_only_main_passes_universe(self):
+        for fn in (engine.carry_fundamentals, engine.build_market, engine.build_row):
+            p = inspect.signature(fn).parameters.get("universe")
+            self.assertIsNotNone(p, f"engine.{fn.__name__} 에 universe 키워드가 없다")
+            self.assertIs(p.default, False)
+        tree = ast.parse(inspect.getsource(_REAL_MAIN))
+        calls = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) in ("carry_fundamentals", "build_market"):
+                calls.setdefault(n.func.id, []).append({k.arg: getattr(k.value, "value", None) for k in n.keywords})
+        self.assertEqual({k: len(v) for k, v in calls.items()}, {"carry_fundamentals": 3, "build_market": 2})
+        self.assertEqual([kw.get("universe") for v in calls.values() for kw in v], [True] * 5)
+        self.assertNotIn("universe", inspect.getsource(gt))                            # 발굴 탭은 넘기지 않는다(늦은 쪽 기한)
+
+
+class FundConfirmedNoneTest(FundCase):
+    """CONFIRMED = {"kr": None, "us": None}(세션 판정 실패): 행이 버려지지 않고 fund_stale false, 낡음으로 인한 표시 없음
+    (금융사 세전이익 표시는 남는다), data_quality 에 비치명 사유 '확정 세션을 몰라 실적 기간 판정 생략'."""
+
+    def test_unknown_confirmed_session_skips_only_the_judgement(self):
+        engine.CONFIRMED = {"kr": None, "us": None}
+        kr, us = stk("000131.KS", "000132.KS"), stk("NVDA")
+        inp = {"000131.KS": dict(DART_H1, op_profit_yoy=5.0, foreign_flow="buy"),
+               "000132.KS": dict(DART3Q_PRETAX, op_profit_yoy=-24.9, foreign_flow="buy"), "NVDA": dict(NVDA_FRESH)}
+        self.carry(kr, inp, None, origins=("dart",), universe=True)
+        self.carry(us, inp, None, universe=True)
+        self.assertEqual({t: bool(inp[t].get("fund_refetch")) for t in inp}, {"000131.KS": False, "000132.KS": True, "NVDA": False})
+        self.serve(routes={engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in inp})
+        self.need_kw(engine.build_market, "universe")
+        rep_k, rep_u = {}, {}
+        kr_rows = engine.build_market("kr", 2, 1450.0, inp, stocks=kr, candles={}, mkt=None, report=rep_k, universe=True)
+        us_rows = engine.build_market("us", 1, 1450.0, inp, stocks=us, candles={}, mkt=None, report=rep_u, universe=True)
+        self.assertEqual((len(kr_rows), len(us_rows), rep_k["skipped"], rep_u["skipped"]), (2, 1, [], []))
+        # 기한은 확정 세션과 상관없이 구하고(universe=True → 유니버스 기한) 낡음 판정만 건너뛴다
+        self.assertEqual([(r["fund_period_end"], r["fund_due"], r["fund_stale"]) for r in kr_rows + us_rows],
+                         [("2026-06-30", "2026-11-14", False), ("2026-09-30", "2027-03-31", False), ("2026-07-31", "2026-12-10", False)])
+        mt = {"score": 10, "weak": False, "above": True, "rising": False, "close": 1.0, "ma20": 1.0}
+        data = {"kr": kr_rows, "us": us_rows, "market_trend": {"kr": dict(mt), "us": dict(mt)},
+                "market": {"kr": {"indices": [{"name": "코스피"}, {"name": "코스닥"}]},
+                           "us": {"indices": [{"name": "S&P 500"}, {"name": "나스닥"}]}}}
+        extra = {"ranking_source": {"kr": "live", "us": "live"}, "fx_source": "live", "foreign_flow_status": "ok",
+                 "dart_expected": False, "dart_filled": 0}
+        data, _ = engine.validate_output(data, {"stocks": {}, "indices": {}}, None, None, 1, extra, engine.fresh_summary(data, 1))
+        for mk in ("kr", "us"):
+            self.assertIn(FUND_SKIP, data["data_quality"][mk]["reasons"], mk)
+        self.assertEqual([c for c in data["health"]["critical"] if "실적 기간" in c], [])
+        self.assertEqual(data["health"].get("warnings"), [])
+
+
+class FundHealthTest(EngineCase):
+    """validate_output: 낡은 종목 목록을 비치명 경고로(data_quality 사유 + health.warnings, 시장마다 1줄, 티커만). 실패 메일(FAIL_STREAK)과
+    critical 에는 넣지 않는다. 최종 행(복원 반영)으로 센다. healthcheck.py 는 출력만 하고 실패 조건은 그대로."""
+
+    MT = {"score": 10, "weak": False, "above": True, "rising": False, "close": 1.0, "ma20": 1.0}
+
+    def setUp(self):
+        super().setUp()
+        engine.CONFIRMED = {"kr": D_LAST, "us": US_LAST}
+
+    def validate(self, kr_rows, us_rows):
+        idx = {"kr": {"indices": [{"name": "코스피"}, {"name": "코스닥"}]}, "us": {"indices": [{"name": "S&P 500"}, {"name": "나스닥"}]}}
+        data = {"kr": kr_rows, "us": us_rows, "market": copy.deepcopy(idx), "market_trend": {"kr": dict(self.MT), "us": dict(self.MT)},
+                "skipped": {"kr": [], "us": []}}
+        old = {"kr": _rows("kr", D_LAST, 50), "us": _rows("us", US_LAST, 50), "market": copy.deepcopy(idx),
+               "market_trend": {"kr": dict(self.MT), "us": dict(self.MT)}}
+        extra = {"ranking_source": {"kr": "live", "us": "live"}, "fx_source": "live", "foreign_flow_status": "ok",
+                 "dart_expected": False, "dart_filled": 0}
+        cd, oc = {"stocks": {}, "indices": {}}, {"stocks": {}, "indices": {}}
+        data, _ = engine.validate_output(data, cd, old, oc, 50, extra, engine.fresh_summary(data, 50))
+        return data
+
+    @staticmethod
+    def stale_rows(market, d, n, stale):
+        rows = _rows(market, d, n)
+        for r in rows:
+            r["fund_stale"] = False
+        for r, t in zip(rows, stale):
+            r.update(ticker=t, fund_stale=True)
+        return rows
+
+    def test_stale_rows_make_one_warning_per_market(self):
+        data = self.validate(self.stale_rows("kr", D_LAST, 50, ["000000.KS"]), self.stale_rows("us", US_LAST, 50, ["NVDA", "WMT", "CRWD"]))
+        kr_w = "한국 실적 기간 오래됨 1종목: 000000.KS"
+        self.assertEqual(data["health"].get("warnings"), [kr_w, US_STALE_WARN])
+        self.assertEqual(data["data_quality"], {"kr": {"status": "WARN", "reasons": [kr_w]},
+                                                "us": {"status": "WARN", "reasons": [US_STALE_WARN]}})
+        self.assertEqual((data["health"]["status"], data["health"]["critical"], data["health"]["streak"]), ("OK", [], 0))
+
+    def test_no_stale_rows_give_an_empty_list(self):
+        data = self.validate(self.stale_rows("kr", D_LAST, 50, []), _rows("us", US_LAST, 50))   # 새 필드가 없는 행도 낡음 아님
+        self.assertEqual(data["health"].get("warnings"), [])
+        self.assertEqual({mk: q["status"] for mk, q in data["data_quality"].items()}, {"kr": "OK", "us": "OK"})
+
+    def test_restored_market_counts_the_restored_rows(self):
+        # 새 미국 행 10개(모두 낡음 표시)는 출력 검증 실패로 버려지고 직전 50행(낡음 없음)이 나간다 → 경고 없음
+        data = self.validate(_rows("kr", D_LAST, 50), self.stale_rows("us", US_LAST, 10, [f"T{i:03d}" for i in range(10)]))
+        self.assertEqual(data["data_quality"]["us"]["status"], "DEGRADED")
+        self.assertEqual(data["health"].get("warnings"), [])
+
+    def test_healthcheck_prints_warnings_and_keeps_its_exit_rule(self):
+        for streak, critical, code in ((0, [], 0), (1, ["미국: 시험 치명"], 0), (2, ["미국: 시험 치명"], 1)):
+            with self.subTest(streak=streak):
+                doc = {"as_of": "2026-12-19 08:00", "trade_date": {"kr": "2026-12-18", "us": "2026-12-18"}, "session": {},
+                       "data_quality": {"us": {"status": "WARN", "reasons": [US_STALE_WARN]}},
+                       "health": {"status": "CRITICAL" if critical else "OK", "critical": critical, "streak": streak,
+                                  "warnings": [US_STALE_WARN]}}
+                with tempfile.TemporaryDirectory() as td:
+                    p = Path(td) / "scores.json"
+                    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        got = healthcheck.main(str(p))
+                self.assertEqual(got, code)
+                self.assertIn("::warning::" + US_STALE_WARN, buf.getvalue().splitlines())
+
+
+# 발굴 테스트(tests/test_gems_timing.py)의 가짜 데이터를 옮겨 적는다 — 그 파일은 pytest 를 import 해서 여기서 import 하지 않는다.
+G_D15 = datetime.date(2026, 12, 15)
+G_DOWN_THEN_UP = [100 - i * 0.27 for i in range(150)] + [59.5 + i * 0.7 for i in range(10)]   # 크게 빠진 뒤 반등(B)
+G_UPTREND = [50 + i * 0.3 for i in range(200)]                                                # 꾸준한 오름 추세(A)
+G_MKT = {"score": 10, "weak": False, "above": True, "rising": False, "close": 1.0, "ma20": 1.0}
+FROZEN_NOW = datetime.datetime(2027, 6, 1, 3, 0, tzinfo=datetime.timezone.utc)                # 시계 2027-06-01 12:00 KST
+
+
+def g_gems():
+    return {"generated_at": "2026-12-15T12:01:01+00:00",
+            "kr": {"A": [{"ticker": "265520.KQ", "name": "AP시스템"}, {"ticker": "036930.KQ", "name": "주성엔지니어링"}],
+                   "B": [{"ticker": "265520.KQ", "name": "AP시스템"}, {"ticker": "bad ticker", "name": "깨진값"}]},
+            "us": {"A": [{"ticker": "AAON", "name": "AAON Inc."}], "B": [{"ticker": "BELFB", "name": "Bel Fuse"}]}}
+
+
+def g_hist(closes, last_day=G_D15, vol=1_000_000):
+    ma = lambda n: sum(closes[-n:]) / n  # noqa: E731
+    return {"close": closes[-1], "prev": closes[-2], "chg_pct": (closes[-1] - closes[-2]) / closes[-2] * 100,
+            "ma20": ma(20), "ma60": ma(60), "ma5": ma(5), "ma5_prev": sum(closes[-6:-1]) / 5,
+            "ret5": (closes[-1] - closes[-6]) / closes[-6] * 100,
+            "hi52": max(closes) * 1.01, "lo52": min(closes) * 0.99,
+            "vol": vol * 1.3, "avg_vol5": vol, "avg_vol20": vol,
+            "ohlc": [[c, c * 1.01, c * 0.99, c] for c in closes][-120:], "yahoo_name": "", "last_ts": close_ts(last_day)}
+
+
+class _FrozenDatetime(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return FROZEN_NOW.astimezone(tz) if tz is not None else FROZEN_NOW.replace(tzinfo=None)
+
+    @classmethod
+    def today(cls):
+        return FROZEN_NOW.replace(tzinfo=None)
+
+    @classmethod
+    def utcnow(cls):
+        return FROZEN_NOW.replace(tzinfo=None)
+
+
+class _FrozenDate(datetime.date):
+    @classmethod
+    def today(cls):
+        return FROZEN_NOW.date()
+
+
+@contextlib.contextmanager
+def frozen_clock():
+    """시계를 FROZEN_NOW 로: engine·gems_timing 의 datetime 모듈, us_earnings·dart 의 datetime·date 클래스를 바꿔치기한다
+    (fund_rules 는 시계를 읽지 않으므로 그대로 둔다)."""
+    ns = types.SimpleNamespace(**{k: getattr(datetime, k) for k in dir(datetime) if not k.startswith("__")})
+    ns.datetime, ns.date = _FrozenDatetime, _FrozenDate
+    with mock.patch.object(engine, "datetime", ns), mock.patch.object(gt, "datetime", ns), \
+            mock.patch.object(us_earnings, "datetime", _FrozenDatetime), mock.patch.object(us_earnings, "date", _FrozenDate), \
+            mock.patch.object(dart, "datetime", _FrozenDatetime), mock.patch.object(dart, "date", _FrozenDate):
+        yield
+
+
+class FundClockTest(EngineCase):
+    """기준일 = 확정 세션(계획서 4번 '기준일'): 시계를 2027-06-01 로 바꿔도 발굴 테스트 흐름(gt.run, 확정 세션 2026-12-15, today 직접
+    넘김)의 결과가 같다. 비교는 total·type·gate·label·reason(fund_as_of·as_of·generated_at 은 수집 시각이라 뺀다) + 엔진 행의 기간·기한·낡음.
+    새로 받은 값만 있는 흐름과 직전 값을 이월하는 흐름(발굴 이월 시험의 AAON) 둘 다 돌린다."""
+
+    def offline(self):
+        hist = {"265520.KQ": g_hist(G_DOWN_THEN_UP), "036930.KQ": g_hist(G_UPTREND),
+                "AAON": g_hist(G_UPTREND), "BELFB": g_hist(G_DOWN_THEN_UP)}
+        self.patch(engine, "confirmed_session", lambda mk, now=None: (G_D15, False))
+        self.patch(engine, "fetch_fx", lambda old=None: (1450.0, "live"))
+        self.patch(engine, "index_trend", lambda sym, mk: dict(G_MKT))
+        self.patch(engine, "load_inputs", lambda path="inputs.csv", today=None: {})
+        self.patch(engine, "fetch_history", lambda sym, market, candle_days=120: hist[sym])
+        self.patch(us_earnings, "_fetch_yoy", lambda t: (25.0, "2026-09-30 분기 영업이익"))
+        self.patch(foreign_flow, "_signal", lambda code, max_date=None: ("buy", 1000, "2026-12-15"))
+        rows, real = [], engine.build_row
+
+        def spy(*a, **kw):
+            r = real(*a, **kw)
+            rows.append(r)
+            return r
+        self.patch(engine, "build_row", spy)
+        return rows
+
+    @staticmethod
+    def run_gems(rows, old=None):
+        """gt.run 한 번(직전 gems_timing.json = old) → ((발굴 저장 필드 비교값, 엔진 행의 기간·기한·낡음), 미국 행의 (YoY, 출처, 원출처))."""
+        rows.clear()
+        old = dict(copy.deepcopy(old or {}), fx_usdkrw=1450.0)                         # 환율 폴백으로 scores.json 을 읽지 않게
+        out = gt.run(g_gems(), old, today=datetime.date(2026, 12, 16))
+        gems = {mk: {t: tuple(r.get(k) for k in ("total", "type", "gate", "label", "reason")) for t, r in out[mk].items()}
+                for mk in ("kr", "us")}
+        eng = {r["ticker"]: tuple(r.get(k) for k in ("fund_period_end", "fund_due", "fund_stale")) for r in rows if r}
+        fund = {t: (r.get("op_profit_yoy"), r.get("fund_source"), r.get("fund_origin")) for t, r in out["us"].items()}
+        return (gems, eng), fund
+
+    def test_later_clock_gives_the_same_result(self):
+        rows = self.offline()
+        before, _ = self.run_gems(rows)
+        with frozen_clock():
+            self.assertEqual(engine._today_kst(), datetime.date(2027, 6, 1))           # 바꿔치기가 실제로 먹었다
+            after, _ = self.run_gems(rows)
+        self.assertEqual(after, before)
+        self.assertEqual({mk: set(v) for mk, v in before[0].items()}, {"kr": {"265520.KQ", "036930.KQ"}, "us": {"AAON", "BELFB"}})
+        # 엔진 행에는 기간·기한·낡음이 실린다(발굴 탭 저장 필드에는 없다). 발굴 = 늦은 쪽 기한, 결산월 모름(미국)·12월(한국) → 연간
+        # 90일 → 기한 2027-03-31. 시계 2027-06-01 기준이면 이미 지났다 — 기준일이 시계였다면 위 비교가 갈린다.
+        self.assertEqual(before[1], dict.fromkeys(("265520.KQ", "036930.KQ", "AAON", "BELFB"), ("2026-09-30", "2027-03-31", False)))
+
+    def test_later_clock_keeps_the_carried_values(self):
+        # 계획서: today 를 직접 넘기지 않으면 120일 이월 검사가 바뀐 시계를 써서 AAON 이월값(수집일 2026-12-10)이 빠진다.
+        # 발굴 이월 시험처럼 야후 수집이 실패해 AAON 은 직전 값을 이월하고, BELFB 는 오늘 야후가 직전 행(09-30)보다 옛 분기(06-30)를
+        # 내서 역행 방지가 직전 값을 이월로 되돌린다. 둘 다 이월 한도(수집일 120일)를 넘겨받은 today(2026-12-16 → 6일)로 잰다 —
+        # 시계(2027-06-01 → 173일)로 재면 AAON 은 데이터대기, BELFB 는 오늘의 06-30 값이 되어 아래 비교가 갈린다.
+        rows = self.offline()
+        self.patch(us_earnings, "_fetch_yoy", lambda t: {"BELFB": (5.0, "2026-06-30 분기 영업이익")}.get(t, (None, None)))
+        prev = {"op_profit_yoy": 18.0, "fund_source": "yahoo", "fund_origin": "yahoo", "fund_as_of": "2026-12-10",
+                "fund_period": "2026-09-30 분기 영업이익", "last_ts": close_ts(datetime.date(2026, 12, 12))}
+        old = {"us": {"AAON": dict(prev, total=50), "BELFB": dict(prev, total=40)}}   # gems_timing.json 모양(기간 종료일·결산월 없음)
+        before, fund = self.run_gems(rows, old)
+        with frozen_clock():
+            self.assertEqual(engine._today_kst(), datetime.date(2027, 6, 1))
+            after, fund_after = self.run_gems(rows, old)
+        self.assertEqual(after, before)
+        for got in (fund, fund_after):
+            self.assertEqual(got, {"AAON": (18.0, "carry", "yahoo"), "BELFB": (18.0, "carry", "yahoo")})
+        # 이월값의 기간은 fund_period 에서 다시 구하고 결산월은 모른다 → 연간 90일 → 기한 2027-03-31, 확정 세션 12-15 기준 낡지 않음.
+        # 한국 두 종목은 값이 없어(DART 키 없음·야후 실패·직전 행 없음) 데이터대기 — 기간·기한 없음.
+        self.assertEqual(before[1], {"265520.KQ": (None, None, False), "036930.KQ": (None, None, False),
+                                     "AAON": ("2026-09-30", "2027-03-31", False), "BELFB": ("2026-09-30", "2027-03-31", False)})
+
+
+class FundNoteScreenTest(FundCase):
+    """화면: 상세 '펀더' 칸 옆 메모 — 기간 종료일 + '분기'(야후·DART 1분기·반기·3분기)·'연간'(DART 사업보고서), 낡았으면
+    ' · 실적 기간 오래됨'. 기간 종료일이 없는 행(옛 데이터·수동 입력·고정·발굴 행)은 메모 없음(index.html fundNote 를 node 로)."""
+
+    def test_note_texts(self):
+        cases = {
+            "야후 분기": ({"fund_period": "2026-09-30 분기 영업이익", "fund_period_end": "2026-09-30", "fund_stale": False}, "2026-09-30 분기"),
+            "DART 3분기 세전이익": ({"fund_period": "2026 3분기보고서 세전이익", "fund_period_end": "2026-09-30", "fund_stale": False},
+                              "2026-09-30 분기"),
+            "DART 반기": ({"fund_period": "2026 반기보고서", "fund_period_end": "2026-06-30", "fund_stale": False}, "2026-06-30 분기"),
+            "DART 사업보고서": ({"fund_period": "2025 사업보고서", "fund_period_end": "2025-12-31", "fund_stale": False}, "2025-12-31 연간"),
+            # '분기'·'연간'은 보고서 종류(사업보고서인가)로 정한다 — 기간 끝의 달이 아니다: 12-31 에 끝난 분기 · 3월에 끝난 사업보고서
+            # 엔진 행에는 결산월이 함께 실린다 — 기간 끝의 달이 결산월과 같아도(12월 결산의 4분기) 분기 값이면 '분기'
+            "야후 12월 말 분기": ({"fund_period": "2025-12-31 분기 영업이익", "fund_period_end": "2025-12-31", "fund_fy_month": 12,
+                             "fund_stale": False}, "2025-12-31 분기"),
+            "DART 3월 결산 사업보고서": ({"fund_period": "2025 사업보고서", "fund_period_end": "2026-03-31", "fund_stale": False},
+                                 "2026-03-31 연간"),
+            "DART 금융사 사업보고서": ({"fund_period": "2025 사업보고서 세전이익", "fund_period_end": "2025-12-31",
+                                 "fund_fy_month": 12, "fund_stale": False}, "2025-12-31 연간"),
+            "낡음": ({"fund_period": "2026-07-31 분기 영업이익", "fund_period_end": "2026-07-31", "fund_stale": True},
+                   "2026-07-31 분기 · " + STALE_NOTE),
+            "이월값": ({"fund_source": "carry", "fund_period": "2026 3분기보고서", "fund_period_end": "2026-09-30", "fund_stale": False},
+                    "2026-09-30 분기"),
+            "옛 데이터(새 필드 없음)": ({"fund_period": "2026 3분기보고서"}, None),
+            "수동 입력": ({"fund_period": "수동 입력", "fund_period_end": None, "fund_stale": False}, None),
+            "발굴 행": ({"op_profit_yoy": 25.0, "fund_period": "2026-09-30 분기 영업이익"}, None),
+            "이상한 날짜": ({"fund_period": "2026 3분기보고서", "fund_period_end": "toString", "fund_stale": True}, None),
+            "행 없음": (None, None),
+        }
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, [r for r, _ in cases.values()], FUND_NOTE_JS)
+                self.assertEqual(dict(zip(cases, got)), {k: w for k, (_, w) in cases.items()})
+
+    def test_notes_for_engine_rows(self):
+        # 엔진이 낸 행 그대로: 한국 DART 3분기 세전이익(낡지 않음) · 미국 NVDA형(12/18 세션 기준 낡음)
+        engine.CONFIRMED = {"kr": D_LAST, "us": US_STALE_DAY}
+        self.serve(routes={engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in ("138040.KS", "NVDA")})
+        rows = [self.row("138040.KS", "kr", {"138040.KS": dict(DART3Q_PRETAX, op_profit_yoy=-24.9, foreign_flow="buy")}, universe=True),
+                self.row("NVDA", "us", {"NVDA": dict(NVDA_FRESH)}, universe=True)]
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, rows, FUND_NOTE_JS)
+                self.assertEqual(got, ["2026-09-30 분기", "2026-07-31 분기 · " + STALE_NOTE])
+
+    def test_note_is_wired_to_the_three_fund_cells(self):
+        # A·B(20점)·C(15점)의 '펀더' 칸 네 번째 값(메모) — 2번 손절 칸 '저점 이탈'·8번 수급위험 메모와 같은 그리기
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual((html.count(FUND_CELLS[0]), html.count(FUND_CELLS[1]), html.count("fundNote(x)")), (2, 1, 3))
+
+    def test_texts_pass_copy_checks(self):
+        prof = lint_copy.get_profile("repo")
+        sym_words = [w for pair in prof.symmetry for w in pair]
+        texts = ["2026-09-30 분기", "2025-12-31 연간", "2026-07-31 분기 · " + STALE_NOTE, US_STALE_WARN,
+                 "한국 실적 기간 오래됨 1종목: 000000.KS", FUND_SKIP]
+        for t in texts:
+            with self.subTest(text=t):
+                self.assertEqual(lint_copy.check_text(t), [])
+                self.assertEqual(copy_guard.find_words(t), [])
+                self.assertIsNone(RANK_WORD.search(t))
+                self.assertEqual([w for w in sym_words if w in t], [])
+                self.assertEqual([w for w in ("최고", "상승", "수익률", "상승률", "−") if w in t], [])
 
 
 if __name__ == "__main__":
