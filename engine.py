@@ -175,6 +175,9 @@ def _short_reason(n, listed_ts, last_ts):
 def _today_kst():
     return datetime.datetime.now(KST).date()
 
+def _now_kst():
+    return datetime.datetime.now(KST)
+
 def _age_days(iso, today):
     """'YYYY-MM-DD' → today까지 경과일. 파싱 불가면 None."""
     try:
@@ -203,6 +206,43 @@ def confirmed_session(market, now=None):
     except Exception as e:
         print(f"::warning::{market} 세션 판정 실패 — 장중 봉 차단 생략: {e}")
         return None, False
+
+# ── 한국 저녁 거래량·수급 잠정(6번, 결정 H 기본안: 점수·알림·실행 시각은 그대로, 표시만) ─────────
+# 정규장 뒤에도 시간외·NXT 거래가 이어져 저녁 실행의 거래량·외국인 수급은 다음 날 아침까지 바뀐다(종가는 확정).
+# 야후가 확정값으로 바꾸는 시각은 12/18·12/19 아침 관측으로 06:50 KST → 폴 간격 10분을 더해 07:00.
+VOL_FINAL_KST = datetime.time(7, 0)          # 거래일 다음 날 이 시각 전은 잠정
+VOL_CHECK_UNTIL_KST = datetime.time(9, 0)    # 다음 거래일 이 시각 전까지는 야후·네이버 일 거래량이 다르면 잠정
+
+def _next_session(market, day):
+    """day 다음 첫 거래일(거래소 달력). 달력을 못 쓰면 None."""
+    try:
+        import exchange_calendars as xc, pandas as pd
+        d = pd.Timestamp(day)
+        days = xc.get_calendar(MARKET_CAL[market]).sessions_in_range(d + pd.Timedelta(days=1), d + pd.Timedelta(days=30))
+        return days[0].date() if len(days) else None
+    except Exception:
+        return None
+
+def vol_provisional(day, yahoo_vol, naver_volumes, now):
+    """한국 행의 거래량·수급이 아직 바뀔 수 있는가(행 필드 vol_provisional). day = 행의 거래일 'YYYY-MM-DD',
+    yahoo_vol = 그날 야후 거래량, naver_volumes = 네이버 {날짜: 일 거래량}(없으면 None), now = 시간대 있는 시각.
+    · 확정 세션을 모르면 True(어느 행이 마지막 세션인지 모른다) · 행의 거래일이 마지막 확정 세션이 아니면 False
+    · 다음 날 07:00 KST 전이면 True
+    · 다음 거래일 09:00 KST 전이고 야후와 네이버의 그날 거래량이 다르면 True. 네이버 값이 없으면 시각 조건만 본다.
+      다음 거래일을 모르면 기한 전으로 본다(틀려도 잠정 쪽)."""
+    conf = CONFIRMED.get("kr")
+    if conf is None or not day:
+        return True
+    if day != conf.isoformat():
+        return False
+    at = lambda d, t: datetime.datetime.combine(d, t, tzinfo=KST)
+    if now < at(conf + datetime.timedelta(days=1), VOL_FINAL_KST):
+        return True
+    naver = (naver_volumes or {}).get(day)
+    if naver is None or naver == yahoo_vol:
+        return False
+    nxt = _next_session("kr", conf)
+    return nxt is None or now < at(nxt, VOL_CHECK_UNTIL_KST)
 
 def _at(arr, i):
     return arr[i] if arr is not None and i < len(arr) else None
@@ -480,6 +520,8 @@ def fetch_history(sym, market, candle_days=120):
         "lo52": min(min(lows), closes[-1]),
         "prior_low_20d": prior_low,
         "vol": last_vol,
+        # 마지막 확정 봉의 거래량 원값(없으면 None) — 6번 네이버 비교용. 'vol'(점수)은 없으면 앞 봉 값이다.
+        "last_bar_vol": bars[-1][5],
         "avg_vol5": (sum(vols[-5:])/5) if len(vols) >= 5 else None,
         "avg_vol20": (sum(vols[-20:])/20) if len(vols) >= 20 else None,
         "ohlc": ohlc[-candle_days:],
@@ -513,8 +555,9 @@ def load_inputs(path="inputs.csv", today=None):
     · op_profit_yoy: 자동 수집(DART·Yahoo)과 직전값 이월이 모두 실패했을 때만 쓰는 최후 폴백.
       yoy_as_of 기준 CSV_YOY_MAX_AGE_DAYS가 지났거나 기준일이 없으면 버린다.
       lock=1이면 fund_source='lock'으로 자동 수집보다 우선(정말 고정해야 할 종목만).
-    · foreign_flow·flow_net5·flow_as_of 열은 읽지 않는다(수급과 수집 날짜는 자동 수집 전용, 실패 시 neutral).
-      수집 날짜가 새면 수집이 실패한 행이 market_risk_basis 'foreign_flow'(외국인 수급 반영)로 잘못 보인다(8번).
+    · foreign_flow·flow_net5·flow_as_of·flow_includes_td·naver_volume 열은 읽지 않는다(수급·수집 날짜·네이버 거래량은
+      자동 수집 전용, 실패 시 neutral). 수집 날짜가 새면 수집이 실패한 행이 market_risk_basis 'foreign_flow'(외국인 수급
+      반영)로 잘못 보인다(8번).
     · high_vol·defensive·import_heavy·bonus 플래그는 그대로 사용."""
     d = {}
     if not os.path.exists(path):
@@ -528,7 +571,7 @@ def load_inputs(path="inputs.csv", today=None):
         if not t:
             continue
         row = {k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in r.items() if k}
-        for k in ("foreign_flow", "flow_net5", "flow_as_of"):
+        for k in ("foreign_flow", "flow_net5", "flow_as_of", "flow_includes_td", "naver_volume"):
             row.pop(k, None)
         if row.get("op_profit_yoy") not in (None, "", "NA"):
             asof = row.get("yoy_as_of") or ""
@@ -683,8 +726,9 @@ def carry_fundamentals(stocks, inp, old_rows, today=None, origins=("dart", "yaho
     return n
 
 def foreign_flow_fallback(kr_stocks, inp, filled):
-    """외국인 수급이 절반 미만 성공(filled < 종목 수의 절반)이면 전 종목 중립 + 수집 날짜·합계(flow_as_of·flow_net5) 삭제 → 'failed'.
-    아니면 'ok'(아무것도 바꾸지 않는다). 지운 행은 build_row 의 market_risk_basis 가 'no_flow_data'(8번).
+    """외국인 수급이 절반 미만 성공(filled < 종목 수의 절반)이면 전 종목 중립 + 수집 날짜·합계(flow_as_of·flow_includes_td·
+    flow_net5) 삭제 → 'failed'. 아니면 'ok'(아무것도 바꾸지 않는다). 지운 행은 build_row 의 market_risk_basis 가
+    'no_flow_data'(8번). 네이버 거래량(naver_volume)은 수급 판정과 상관없어 남긴다(6번).
     main 이 수급 수집 직후에 부른다(발굴 탭 gems_timing._foreign_flow 에도 같은 처리가 있다)."""
     if not kr_stocks or filled >= 0.5 * len(kr_stocks):
         return "ok"
@@ -693,7 +737,7 @@ def foreign_flow_fallback(kr_stocks, inp, filled):
         row = inp.get(s["ticker"])
         if row:
             row["foreign_flow"] = "neutral"
-            row.pop("flow_net5", None); row.pop("flow_as_of", None)
+            row.pop("flow_net5", None); row.pop("flow_as_of", None); row.pop("flow_includes_td", None)
     return "failed"
 
 # ════════════════════════════════════════════════════════════════
@@ -1230,7 +1274,7 @@ def final_gate_v3(typ3, total, h, m, rec, slp, mkt_weak, up, disp, market="kr"):
     return "below", GATE_LABEL_V3["below"], "기준 미달"
 
 # ── 한 종목 ─────────────────────────────────────────────────
-def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False, h=None):
+def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False, h=None, now=None):
     if h is None:                                  # build_market 은 1단계에서 받은 히스토리를 넘긴다
         h = fetch_history(stock["ticker"], market)
     if not h: return None
@@ -1343,6 +1387,15 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False, h=
         yn = h.get("yahoo_name", "")
         if _has_korean(yn): name = yn
 
+    # 6번(점수와 상관없는 표시, 한국 행에만): 외국인 수급의 최신 날짜 · 그 안에 마지막 확정 세션이 들었나 · 아직 바뀔 수 있나
+    flow_fields = {}
+    if market == "kr":
+        flow_asof = c.get("flow_as_of") or None
+        flow_fields = {"flow_as_of": flow_asof,
+                       "flow_includes_td": flow_asof is not None and c.get("flow_includes_td") is True,
+                       "vol_provisional": vol_provisional(_row_date(h, market), h.get("last_bar_vol", h.get("vol")),
+                                                          c.get("naver_volume"), now or _now_kst())}
+
     row = {
         "rank": stock["rank"], "name": name, "ticker": stock["ticker"],
         "last_ts": h.get("last_ts"),             # 마지막 캔들 유닉스 시각(역행 방지 가드 비교용)
@@ -1367,6 +1420,7 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False, h=
         # 확정 세션 > 다음 보고서 기한 + 7일) · 다음 보고서 기한. 수동 입력·고정·값 없음은 null·false
         "fund_period_end": fpe, "fund_fy_month": ffy, "fund_stale": fstale, "fund_due": fdue,
         "foreign_flow": flow if market == "kr" else None,
+        **flow_fields,                               # flow_as_of · flow_includes_td · vol_provisional(6번, 한국만)
         # 수급위험의 근거와 실제 가감(8번, 점수는 그대로): 이번 실행의 외국인 수급 신호가 있었나('foreign_flow' | 'no_flow_data' —
         # 미국은 늘 no_flow_data) · 가감 목록(고정 순서 high_vol -3 · defensive +2 · import_heavy -2, 없으면 [])
         "market_risk_basis": market_risk_basis(market, c),
@@ -1463,13 +1517,16 @@ def _trend_note(t):
     return {"trade_date": t.get("trade_date"), "score": t.get("score"), "weak": t.get("weak"),
             "filled": t.get("filled") or [], "missing": t.get("missing") or []}
 
-def build_market(market, top, fx, inp, stocks=None, candles=None, mkt=None, report=None, universe=False, strict=False):
+def build_market(market, top, fx, inp, stocks=None, candles=None, mkt=None, report=None, universe=False, strict=False,
+                 now=None):
     """두 단계: 시세를 먼저 모두 받고, 행마다 자기 마지막 봉 날짜의 지수 추세로 만든다(_trends_by_date).
     report(dict)를 주면 행이 만들어지지 않은 종목을 report['skipped'] 에 모은다(main → scores.json skipped):
     {ticker, name, rank, bars, reason}. 확정 봉이 모자라면 HISTORY_SHORT 의 사유, 응답 오류·예외는 '시세 수집 실패'.
     화면에는 순위 결번(06 → 08)으로만 보이던 종목이다. 같이 넣는 지수 값: mkt(market_trend 에 쓸 기준일 추세) · base_date ·
     dates(날짜별 종목 수) · trends · fallback · raw_last · index_reason(추세를 못 만든 사유).
-    universe=True(main 만)는 실적 기간 낡음에 유니버스 기한을 쓴다. strict=True(main)는 지수 기준일을 못 맞추면 추세 없이 만든다."""
+    universe=True(main 만)는 실적 기간 낡음에 유니버스 기한을 쓴다. strict=True(main)는 지수 기준일을 못 맞추면 추세 없이 만든다.
+    now 는 거래량·수급 잠정(vol_provisional) 판정 시각 — 주지 않으면 시세를 받기 전 지금(늦게 재면 확정 쪽으로 틀린다)."""
+    now = now or _now_kst()
     # mkt 없이 시작하면 부른 쪽 index_trend 가 None 을 준 사유가 남아 있을 수 있다 — 아래 재계산이 지우기 전에 옮겨 둔다.
     first_diag = dict(INDEX_DIAG.get(market) or {}) if mkt is None else {}
     rows, skipped, fetched = [], [], []
@@ -1492,7 +1549,7 @@ def build_market(market, top, fx, inp, stocks=None, candles=None, mkt=None, repo
         if h:
             try:
                 trend = trends.get(_row_date(h, market), base_mkt)
-                r = build_row(s, market, fx, inp, candles, trend, universe=universe, h=h)
+                r = build_row(s, market, fx, inp, candles, trend, universe=universe, h=h, now=now)
             except Exception as e:
                 print(f"  ! {s['ticker']}: {e}")
         if r:
@@ -1774,6 +1831,10 @@ def validate_output(data, candles_data, old, old_candles, top, extra, fresh):
             w = f"{g['label']} {FUND_STALE_TEXT} {len(stale)}종목: {'·'.join(stale)}"
             soft.append((w, False))
             warnings.append(w)
+        # ⑥ 거래량·수급 잠정(6번, 한국 행에만 있는 표시) — 비치명. 알림은 DEGRADED 만 보류하므로 보류하지 않는다. 최종 행으로 센다.
+        prov = sum(1 for r in (data.get(mk) or []) if isinstance(r, dict) and r.get("vol_provisional") is True)
+        if prov:
+            soft.append((f"당일 거래량·수급 잠정 {prov}종목(장 마감 후 거래 진행 중)", False))
         if _confirmed_ref(mk) is None:
             soft.append((FUND_SKIP_TEXT, False))
         status = "DEGRADED" if hard else ("WARN" if soft else "OK")

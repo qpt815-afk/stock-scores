@@ -801,6 +801,9 @@ const fundNote = x => {
   const s = x.fund_period_end + (String(x.fund_period || "").indexOf("사업보고서") >= 0 ? " 연간" : " 분기");
   return x.fund_stale === true ? s + " · 실적 기간 오래됨" : s;
 };
+// 상세의 잠정 줄(6번): 거래일이 마지막 확정 세션이고 거래량·수급이 아직 바뀔 수 있는 한국 행(엔진의 vol_provisional).
+// 미국 행·필드가 없는 옛 데이터는 줄이 없다.
+const volNote = x => x && x.vol_provisional === true ? "거래량·수급은 잠정(장 마감 후 거래가 끝나기 전 값)" : null;
 // ── 9번 점수 탭 순수 함수 끝 ──
 const Pill = ({
   gate,
@@ -1249,7 +1252,9 @@ function App() {
       className: "dline"
     }, capNote), tv3 === "B" && x.total != null && /*#__PURE__*/React.createElement("div", {
       className: "dline"
-    }, recLine(x)), /*#__PURE__*/React.createElement("div", {
+    }, recLine(x)), volNote(x) && /*#__PURE__*/React.createElement("div", {
+      className: "dline"
+    }, volNote(x)), /*#__PURE__*/React.createElement("div", {
       className: "dnote"
     }, x.gate_reason || (x.gate === "ok" && "✅ 기준충족 — 점수 기준을 충족했습니다(참고용).") || (x.gate === "hot" && "⚠️ 과열주의 — 종합점수는 높지만 이격도가 과열입니다.") || (x.gate === "below" && "대기 — 점수 기준 미달 구간.") || (x.gate === "pending" && "데이터대기 — 영업이익(펀더멘털) 데이터 산정 전."))));
   })), /*#__PURE__*/React.createElement("div", {

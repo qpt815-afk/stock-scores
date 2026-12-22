@@ -11,6 +11,7 @@
 - engine 모듈 전역(ENGINE_GLOBALS)은 시험마다 addCleanup 으로 되돌린다(다시 묶기·제자리 변경 둘 다).
   새로 생기는 전역(HISTORY_SHORT·INDEX_DIAG·지수 저장소 등)은 ENGINE_GLOBALS 에 이름만 더한다. 값이 None 이어도 된다
   ('아직 안 읽음' 표지는 빈 dict 와 다르게 None 으로 둔다 — 되돌릴 때도 None 그대로).
+  foreign_flow 모듈의 기록(FLOW_GLOBALS — 네이버 일 거래량)도 같은 방식으로 되돌린다.
 - scores.json 을 읽는 함수(READS_SCORES)는 setUp 에서 '불리면 예외'로 바꾼다. 해시 검사는 쓰기만 잡고 읽기는 못 잡는다.
   같은 까닭으로 저장소 inputs.csv 를 읽는 load_inputs 호출도 막는다(임시 파일 경로는 그대로 읽는다).
 - engine.main() 은 부르지 않는다. main 은 현재 폴더의 scores.json·candles.json·inputs.csv 를 읽고 쓰는데,
@@ -59,6 +60,7 @@ from screener import copy_guard  # noqa: E402
 
 PROTECTED = ("scores.json", "candles.json", "inputs.csv")
 ENGINE_GLOBALS = ("CONFIRMED", "INPUT_ISSUES", "HISTORY_SHORT", "INDEX_DIAG", "INDEX_STORE", "INDEX_CHARTS")   # 시험마다 되돌릴 전역
+FLOW_GLOBALS = ("DAY_VOLUMES",)                    # 6번: foreign_flow 의 모듈 기록(네이버 일 거래량)도 시험마다 되돌린다
 READS_SCORES = ("_load_json", "main")              # 불리면 예외: scores.json·candles.json 을 읽는 함수
 _REAL_MAIN = engine.main                           # import 때의 진짜 main. 부르지 않고, 막기가 빠졌는지 볼 때만 쓴다
 _REAL_LOAD_JSON = engine._load_json                # 1번 발굴 경로 시험만 임시 폴더에서 다시 쓴다
@@ -107,7 +109,7 @@ def tearDownModule():
         raise AssertionError(f"test_dev_engine: 저장소 데이터 파일이 바뀌었다: {changed}")
 
 
-def _restore_global(name, obj, snapshot):
+def _restore_global(name, obj, snapshot, module=engine):
     """시험 전 값으로 되돌린다. 원래 객체로 다시 묶고(다시 묶기 대비) 내용도 되돌린다(제자리 변경 대비)."""
     if isinstance(obj, dict):
         obj.clear()
@@ -115,7 +117,7 @@ def _restore_global(name, obj, snapshot):
     elif isinstance(obj, (list, set)):
         obj.clear()
         (obj.extend if isinstance(obj, list) else obj.update)(snapshot)
-    setattr(engine, name, obj)
+    setattr(module, name, obj)
 
 
 def _forbidden(name):
@@ -153,6 +155,10 @@ class EngineCase(unittest.TestCase):
             if hasattr(engine, name):
                 obj = getattr(engine, name)
                 self.addCleanup(_restore_global, name, obj, copy.deepcopy(obj))
+        for name in FLOW_GLOBALS:
+            if hasattr(foreign_flow, name):
+                obj = getattr(foreign_flow, name)
+                self.addCleanup(_restore_global, name, obj, copy.deepcopy(obj), foreign_flow)
         for name in READS_SCORES:
             self.patch(engine, name, _forbidden(name))
         self.patch(engine, "load_inputs", _guarded_load_inputs(engine.load_inputs))
@@ -463,6 +469,17 @@ class HarnessTest(EngineCase):
         for n in ENGINE_GLOBALS:
             self.assertEqual(getattr(engine, n), before[n], n)
             self.assertEqual(id(getattr(engine, n)), ids[n], n)
+
+    def test_flow_records_are_restored(self):
+        missing = [n for n in FLOW_GLOBALS if not hasattr(foreign_flow, n)]
+        self.assertEqual(missing, [], "foreign_flow 에 네이버 거래량 기록이 없다(계획서 6번)")
+        before = {n: copy.deepcopy(getattr(foreign_flow, n)) for n in FLOW_GLOBALS}
+        ids = {n: id(getattr(foreign_flow, n)) for n in FLOW_GLOBALS}
+        foreign_flow.DAY_VOLUMES["999999"] = {"2026-12-15": 1}       # 제자리 변경
+        foreign_flow.DAY_VOLUMES = {"다시 묶은 값": {}}              # 다시 묶기
+        self.doCleanups()
+        for n in FLOW_GLOBALS:
+            self.assertEqual((getattr(foreign_flow, n), id(getattr(foreign_flow, n))), (before[n], ids[n]), n)
 
 
 class RecoveryConditionsTest(EngineRowCase):
@@ -4650,6 +4667,430 @@ class IndexMainWiringTest(EngineCase):
         source = inspect.getsource(_REAL_MAIN)
         for need in ("INDEX_STORE = _clean_store(old.get(", "INDEX_CHARTS = {}", "market_report"):
             self.assertIn(need, source)
+
+
+# ── 6번 한국 저녁 거래량·수급 잠정 (결정 H 기본안: 점수·알림·실행 시각은 그대로, 표시만) ──────────────────────
+# 새 행 필드(한국 행에만): flow_as_of(외국인 수급의 최신 날짜, 받지 못했으면 null) · flow_includes_td(수급에 마지막 확정 세션이 들었나) ·
+#   vol_provisional(행의 거래일이 마지막 확정 세션이고, 다음 날 07:00 KST 전이거나 다음 거래일 09:00 KST 전에 야후와 네이버의 그날
+#   거래량이 다름. 확정 세션을 모르면 모든 한국 행). 07:00 = 12/18·12/19 아침에 관측한 야후 확정 06:50 + 폴 간격 10분.
+FLOW_KEYS = ("flow_as_of", "flow_includes_td", "vol_provisional")
+VOL_LINE = "거래량·수급은 잠정(장 마감 후 거래가 끝나기 전 값)"      # 계획서 6번 화면 문구 그대로
+V_SAME = 1_500_000                              # 가짜 야후 마지막 봉 거래량(yahoo_chart 의 last_vol)과 같은 값
+V_DIFF = 1_400_000                              # 네이버가 다른 값
+D_PREV = datetime.date(2026, 12, 14)            # D_LAST 앞 세션
+# XKRX: 12-18(금) 다음 12-21(월) · 12-24(목) 다음 12-28(월, 12-25 휴장) · 12-30(수) 다음 2027-01-04(월, 12-31·01-01 휴장)
+FRI, HOL_EVE, YEAR_END = datetime.date(2026, 12, 18), datetime.date(2026, 12, 24), datetime.date(2026, 12, 30)
+
+
+def vol_reason(n):
+    return f"당일 거래량·수급 잠정 {n}종목(장 마감 후 거래 진행 중)"   # 계획서 6번 예시 문구 그대로
+
+
+def naver_rows(last=D_LAST, volumes=None, flows=BUY5):
+    """네이버 trend 응답(최신 순). volumes = {날짜: 거래량} — 실제 응답처럼 쉼표 넣은 문자열(accumulatedTradingVolume)."""
+    rows = naver_trend(flows, last)
+    for r in rows:
+        v = (volumes or {}).get(datetime.datetime.strptime(r["bizdate"], "%Y%m%d").date())
+        if v is not None:
+            r["accumulatedTradingVolume"] = f"{v:,}"
+    return rows
+
+
+def now_kw(fn, now):
+    """now 를 받는 함수에만 넘긴다. 인자가 없는 수정 전 코드는 그대로 불러 값 비교에서 실패하게 한다."""
+    return {"now": now} if "now" in inspect.signature(fn).parameters else {}
+
+
+class VolCase(EngineCase):
+    """가짜 야후 일봉·네이버 trend 로 main 순서(foreign_flow.enrich → build_row)를 돌린다. 확정 세션은 D_LAST."""
+
+    def setUp(self):
+        super().setUp()
+        engine.CONFIRMED = {"kr": D_LAST, "us": D_LAST}
+
+    def serve(self, routes):
+        self.patch(engine.requests, "get", FakeFlowHTTP(routes).get)
+
+    @staticmethod
+    def yahoo(sym, last=D_LAST, closes=UPTREND):
+        market = "kr" if sym.endswith((".KS", ".KQ")) else "us"
+        return {engine.YF.format(sym=sym): yahoo_chart_on(sessions(len(closes), last), closes, market)}
+
+    @staticmethod
+    def stock(sym, i=0):
+        return {"rank": i + 1, "name": "시험", "ticker": sym}
+
+    def build(self, sym, now, naver=None, last=D_LAST, closes=UPTREND, routes=None, **inp_extra):
+        """naver(응답)를 주면 foreign_flow.enrich 로 inp 를 채운 뒤 now 시각의 행을 만든다. 거래일은 last.
+        routes 를 주면 그 야후 응답을 쓴다."""
+        market = "kr" if sym.endswith((".KS", ".KQ")) else "us"
+        routes = dict(routes or self.yahoo(sym, last, closes))
+        if naver is not None:
+            routes[NAVER_TREND.format(code=sym.split(".")[0])] = naver
+        self.serve(routes)
+        inp = {sym: {**MarketRiskCase.fund(market), **inp_extra}}
+        if naver is not None:
+            foreign_flow.enrich([self.stock(sym)], inp, engine.CONFIRMED.get("kr"))
+        row = engine.build_row(self.stock(sym), market, 1450.0, inp, None, None, **now_kw(engine.build_row, now))
+        self.assertIsNotNone(row, sym)
+        return row
+
+    @staticmethod
+    def flags(row):
+        return tuple(row.get(k, "없음") for k in FLOW_KEYS)
+
+
+class VolCollectTest(VolCase):
+    """foreign_flow: 3-튜플은 그대로, 네이버 일 거래량은 모듈 기록으로, 당일 포함 여부는 enrich 가 inp 에."""
+
+    def test_signal_keeps_its_shape_and_records_the_day_volume(self):
+        self.serve({NAVER_TREND.format(code="000201"): naver_rows(volumes={D_LAST: 19_108_020, D_PREV: 900_000})})
+        self.assertEqual(foreign_flow._signal("000201", D_LAST), ("buy", sum(BUY5), D_LAST.isoformat()))
+        record = getattr(foreign_flow, "DAY_VOLUMES", {}).get("000201") or {}
+        self.assertEqual({k: record.get(k) for k in ("2026-12-15", "2026-12-14", "2026-12-11")},
+                         {"2026-12-15": 19_108_020, "2026-12-14": 900_000, "2026-12-11": None})
+
+    def test_flow_includes_the_confirmed_session(self):
+        next_day = datetime.date(2026, 12, 16)
+        only_next = [r for r in naver_rows(next_day, flows=BUY5 + [1]) if r["bizdate"] != "20261215"]
+        cases = {   # 이름: (네이버 응답, (flow_as_of, flow_includes_td))
+            "당일 행 있음": (naver_rows(), ("2026-12-15", True)),
+            "당일 행 없음(저녁 실행)": (naver_rows(D_PREV), ("2026-12-14", False)),
+            "당일 행 + 다음 날 장중 행": (naver_rows(next_day, flows=BUY5 + [1]), ("2026-12-15", True)),
+            "다음 날 장중 행만": (only_next, ("2026-12-14", False)),
+            "수집 실패": (NAVER_DOWN, (None, False)),
+            "판정 불가(2일)": (naver_trend([5, 6]), (None, False)),
+        }
+        got = {}
+        for name, (payload, _) in cases.items():
+            row = self.build("000202.KS", kst("2026-12-16T12:00"), naver=payload)
+            got[name] = (row.get("flow_as_of", "없음"), row.get("flow_includes_td", "없음"))
+        self.assertEqual(got, {n: w for n, (_, w) in cases.items()})
+
+    def test_unknown_confirmed_session_is_not_included(self):
+        engine.CONFIRMED = {"kr": None, "us": None}                 # max_date 가 None → 어느 날이 당일인지 모른다
+        row = self.build("000203.KS", kst("2026-12-20T12:00"), naver=naver_rows(volumes={D_LAST: V_SAME}))
+        self.assertEqual(self.flags(row), ("2026-12-15", False, True))
+
+    def test_all_neutral_run_drops_flow_fields_but_still_compares_volumes(self):
+        # 절반 미만 성공(1/4) → 전 종목 중립: 수급 날짜·당일 포함은 지우고, 거래량 비교(수급과 상관없는 값)는 그대로 한다.
+        stocks = [self.stock(f"00021{i}.KS", i) for i in range(4)]
+        routes = {}
+        for s in stocks:
+            routes.update(self.yahoo(s["ticker"]))
+        routes.update({NAVER_TREND.format(code="000210"): naver_rows(volumes={D_LAST: V_DIFF}),
+                       NAVER_TREND.format(code="000211"): NAVER_DOWN, NAVER_TREND.format(code="000212"): [],
+                       NAVER_TREND.format(code="000213"): naver_trend([5, 6])})
+        self.serve(routes)
+        inp = {s["ticker"]: MarketRiskCase.fund("kr") for s in stocks}
+        filled = foreign_flow.enrich(stocks, inp, D_LAST)
+        self.assertEqual((filled, engine.foreign_flow_fallback(stocks, inp, filled)), (1, "failed"))
+        now = kst("2026-12-16T07:30")
+        rows = {s["ticker"]: engine.build_row(s, "kr", 1450.0, inp, None, None, **now_kw(engine.build_row, now))
+                for s in stocks}
+        self.assertEqual({t: self.flags(r) for t, r in rows.items()},
+                         {"000210.KS": (None, False, True), "000211.KS": (None, False, False),
+                          "000212.KS": (None, False, False), "000213.KS": (None, False, False)})
+
+    def test_volume_is_compared_even_when_the_flow_cannot_be_judged(self):
+        # 수급 판정 불가(날 2개)여도 네이버의 그날 거래량은 받았다 → 비교한다.
+        payload = naver_rows(volumes={D_LAST: V_DIFF}, flows=[5, 6])
+        row = self.build("000204.KS", kst("2026-12-16T07:30"), naver=payload)
+        self.assertEqual(self.flags(row), (None, False, True))
+
+    def test_replaced_signal_leaves_no_record(self):
+        # 발굴 시험처럼 _signal 을 바꿔치기하면 앞선 호출의 기록을 물려받지 않는다 → 시각 조건만.
+        payload = naver_rows(volumes={D_LAST: V_DIFF})
+        self.assertEqual(self.flags(self.build("000205.KS", kst("2026-12-16T07:30"), naver=payload)),
+                         (D_LAST.isoformat(), True, True))
+        foreign_flow._signal("000205", D_LAST)                      # enrich 밖에서 부른 기록이 남아 있어도
+        self.patch(foreign_flow, "_signal", lambda code, max_date=None: ("buy", 1000, "2026-12-15"))
+        self.assertEqual(self.flags(self.build("000205.KS", kst("2026-12-16T07:30"), naver=payload)),
+                         (D_LAST.isoformat(), True, False))
+
+    def test_without_a_flow_date_nothing_is_included(self):
+        # 발굴 탭의 실패 처리처럼 수집 날짜(flow_as_of)만 지워진 inp 는 당일 포함도 False(날짜 없이 '포함'이 남지 않게)
+        row = self.build("000207.KS", kst("2026-12-16T12:00"), flow_includes_td=True)
+        self.assertEqual(self.flags(row), (None, False, False))
+
+    def test_inputs_csv_cannot_set_flow_fields(self):
+        # 당일 포함·네이버 거래량도 자동 수집 전용(수급 날짜와 같다) — inputs.csv 의 열은 읽지 않는다.
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "inputs.csv"
+            p.write_text("ticker,flow_includes_td,naver_volume,high_vol\n000206.KS,True,1,1\n", encoding="utf-8")
+            inp = engine.load_inputs(str(p))
+        self.assertEqual(sorted(inp["000206.KS"]), ["high_vol", "ticker"])
+
+
+class VolTimeTest(VolCase):
+    """vol_provisional: 행의 거래일이 마지막 확정 세션일 때, 다음 날 07:00 KST 전 또는 (다음 거래일 09:00 KST 전 · 야후≠네이버)."""
+
+    def check(self, cases, last=D_LAST, sym="000220.KS"):
+        """cases = {이름: (now, 네이버 거래량(None 이면 그날 행 없음), 잠정 기대값)}."""
+        got = {}
+        for name, (now, vol, _) in cases.items():
+            payload = naver_rows(last, {last: vol}) if vol is not None else naver_rows(last - datetime.timedelta(days=1))
+            got[name] = self.build(sym, kst(now), naver=payload, last=last).get("vol_provisional", "없음")
+        self.assertEqual(got, {n: w for n, (_, _, w) in cases.items()})
+
+    def test_before_and_after_the_final_time(self):
+        self.check({
+            "당일 저녁, 같음": ("2026-12-15T19:13", V_SAME, True),
+            "당일 저녁, 다름": ("2026-12-15T19:13", V_DIFF, True),
+            "다음 날 06:59, 같음": ("2026-12-16T06:59", V_SAME, True),
+            "다음 날 07:00, 같음": ("2026-12-16T07:00", V_SAME, False),
+            "다음 날 07:00, 다름": ("2026-12-16T07:00", V_DIFF, True),
+            "다음 거래일 08:59, 다름": ("2026-12-16T08:59", V_DIFF, True),
+            "다음 거래일 09:00, 다름": ("2026-12-16T09:00", V_DIFF, False),
+            "다음 거래일 12:00, 다름": ("2026-12-16T12:00", V_DIFF, False),
+            "네이버에 그날 행 없음 06:59": ("2026-12-16T06:59", None, True),
+            "네이버에 그날 행 없음 07:00": ("2026-12-16T07:00", None, False),
+        })
+
+    def test_now_in_another_timezone(self):
+        # 시각은 시간대까지 비교한다: 12/15 21:59 UTC = 12/16 06:59 KST, 22:00 UTC = 07:00 KST
+        utc = datetime.timezone.utc
+        for at, want in ((datetime.datetime(2026, 12, 15, 21, 59, tzinfo=utc), True),
+                         (datetime.datetime(2026, 12, 15, 22, 0, tzinfo=utc), False)):
+            with self.subTest(now=at):
+                row = self.build("000221.KS", at, naver=naver_rows(volumes={D_LAST: V_SAME}))
+                self.assertEqual(row.get("vol_provisional"), want)
+
+    def test_friday_and_holiday_eve_wait_for_the_next_session(self):
+        # 금요일분·휴일 전날분은 휴장일 실행과 다음 세션 09:00 전 실행에서 같은 규칙(달라야 잠정)
+        for day, times in (
+                (FRI, (("2026-12-19T06:59", V_SAME, True), ("2026-12-19T07:00", V_SAME, False),
+                       ("2026-12-19T07:00", V_DIFF, True), ("2026-12-20T15:00", V_DIFF, True),
+                       ("2026-12-21T08:59", V_DIFF, True), ("2026-12-21T09:00", V_DIFF, False))),
+                (HOL_EVE, (("2026-12-25T12:00", V_SAME, False), ("2026-12-25T12:00", V_DIFF, True),
+                           ("2026-12-27T23:00", V_DIFF, True), ("2026-12-28T08:59", V_DIFF, True),
+                           ("2026-12-28T09:00", V_DIFF, False))),
+                (YEAR_END, (("2027-01-01T12:00", V_DIFF, True), ("2027-01-04T08:59", V_DIFF, True),
+                            ("2027-01-04T09:00", V_DIFF, False)))):
+            with self.subTest(day=day):
+                engine.CONFIRMED = {"kr": day, "us": day}
+                self.check({f"{now} {'같음' if vol == V_SAME else '다름'}": (now, vol, want) for now, vol, want in times},
+                           last=day)
+
+    def test_missing_volume_on_the_last_yahoo_bar_is_not_equal(self):
+        # 야후 마지막 봉 거래량이 비면 점수용 'vol' 은 앞 봉 값(100만)이다. 네이버 값이 그것과 같아도 '같다'고 보지 않는다.
+        sym = "000225.KS"
+        routes = self.yahoo(sym)
+        raw(routes[engine.YF.format(sym=sym)])["indicators"]["quote"][0]["volume"][-1] = None
+        row = self.build(sym, kst("2026-12-16T07:30"), naver=naver_rows(volumes={D_LAST: 1_000_000}), routes=routes)
+        self.assertEqual(row.get("vol_provisional", "없음"), True)
+
+    def test_unavailable_calendar_keeps_differing_rows_provisional(self):
+        # 다음 거래일을 모르면 기한 전으로 본다(틀려도 잠정 쪽). 값이 같으면 달력을 보지 않고 확정.
+        import exchange_calendars as xc
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("시험: 달력 없음")
+        self.patch(xc, "get_calendar", boom)
+        self.check({"다름, 나흘 뒤": ("2026-12-20T12:00", V_DIFF, True),
+                    "같음": ("2026-12-16T07:00", V_SAME, False)})
+
+    def test_row_older_than_the_confirmed_session_is_not_provisional(self):
+        row = self.build("000222.KS", kst("2026-12-15T19:13"), naver=naver_rows(volumes={D_PREV: V_DIFF, D_LAST: V_SAME}),
+                         last=D_PREV)
+        self.assertEqual(row.get("vol_provisional", "없음"), False)
+
+    def test_unknown_confirmed_session_marks_every_korean_row(self):
+        for confirmed in ({"kr": None, "us": None}, {}):
+            for last, now in ((D_LAST, "2026-12-16T12:00"), (D_PREV, "2026-12-20T12:00")):
+                with self.subTest(confirmed=confirmed, last=last):
+                    engine.CONFIRMED = dict(confirmed)
+                    row = self.build("000223.KS", kst(now), naver=naver_rows(last, {last: V_SAME}), last=last)
+                    self.assertEqual(row.get("vol_provisional", "없음"), True)
+
+
+class VolRowTest(VolCase):
+    """새 필드는 한국 행에만 있고, 점수·게이트·다른 필드는 표시와 상관없다."""
+
+    def test_only_korean_rows_carry_the_fields(self):
+        rows = {n: EngineRowCase.build(self, n) for n in CASES}
+        kr = {n: r for n, r in rows.items() if CASES[n][1] == "kr"}
+        us = {n: r for n, r in rows.items() if CASES[n][1] == "us"}
+        self.assertEqual({r["type_v3_0"] for r in kr.values()} | {"pending" for r in kr.values() if r["total"] is None},
+                         {"A", "B", "C", "EXCLUDE", "pending"})
+        for name, row in kr.items():
+            with self.subTest(row=name):
+                self.assertEqual([k for k in FLOW_KEYS if k not in row], [])
+                self.assertIsNone(row["flow_as_of"])                       # 이 입력에는 수집 날짜가 없다
+                self.assertEqual((row["flow_includes_td"], type(row["vol_provisional"])), (False, bool))
+        self.assertEqual({n: [k for k in FLOW_KEYS if k in r] for n, r in us.items()}, dict.fromkeys(us, []))
+        row = self.build("TSTVU", kst("2026-12-15T19:13"), flow_includes_td=True, flow_as_of="2026-12-15")
+        self.assertEqual([k for k in FLOW_KEYS if k in row], [], "미국 행에는 세 필드가 없다")
+
+    def test_scores_do_not_depend_on_the_flags(self):
+        for name, closes in (("유형 A", UPTREND), ("유형 B", BASE + TAILS[3]), ("저점 이탈", BASE + BREAK_TAIL)):
+            with self.subTest(case=name):
+                evening = self.build("000224.KS", kst("2026-12-15T19:13"), naver=naver_rows(volumes={D_LAST: V_DIFF}),
+                                     closes=closes)
+                morning = self.build("000224.KS", kst("2026-12-16T12:00"), naver=naver_rows(volumes={D_LAST: V_SAME}),
+                                     closes=closes)
+                self.assertEqual((evening.get("vol_provisional"), morning.get("vol_provisional")), (True, False))
+                self.assertEqual({k: v for k, v in evening.items() if k != "vol_provisional"},
+                                 {k: v for k, v in morning.items() if k != "vol_provisional"})
+
+
+class VolBuildMarketTest(VolCase):
+    """build_market: 판정 시각(now)을 모든 행에 넘기고, 주지 않으면 시세를 받기 전 시각으로 잰다."""
+
+    MKT = {"score": 10, "weak": False}
+    SYMS = ("000231.KS", "000232.KS", "000233.KS")
+
+    def market(self, **kw):
+        stocks = [self.stock(s, i) for i, s in enumerate(self.SYMS)]
+        routes = {}
+        for s in self.SYMS:
+            routes.update(self.yahoo(s))
+        self.serve(routes)
+        inp = {s: MarketRiskCase.fund("kr") for s in self.SYMS}
+        return engine.build_market("kr", len(stocks), 1450.0, inp, stocks=stocks, mkt=dict(self.MKT), **kw)
+
+    def test_given_now_reaches_every_row(self):
+        for at, want in (("2026-12-15T19:13", True), ("2026-12-16T12:00", False)):
+            with self.subTest(now=at):
+                rows = self.market(**now_kw(engine.build_market, kst(at)))
+                self.assertEqual([r.get("vol_provisional") for r in rows], [want] * len(self.SYMS))
+
+    def test_default_now_is_taken_before_the_prices_are_fetched(self):
+        # 06:59 에 받기 시작해 07:00 을 넘겨 행을 만들어도, 받은 값은 07:00 전 것일 수 있다 → 잠정(틀려도 잠정 쪽)
+        clock = [kst("2026-12-16T06:59:50")]
+        real = engine.fetch_history
+
+        def fetch(sym, market, candle_days=120):
+            clock[0] = kst("2026-12-16T07:00:30")
+            return real(sym, market, candle_days)
+        self.patch(engine, "fetch_history", fetch)
+        p = mock.patch.object(engine, "_now_kst", lambda: clock[0], create=True)
+        p.start()
+        self.addCleanup(p.stop)
+        self.assertEqual([r.get("vol_provisional") for r in self.market()], [True] * len(self.SYMS))
+
+
+class VolValidateTest(VolCase):
+    """validate_output: data_quality.kr 에 비치명 사유(최종 행으로 센다). DEGRADED·critical 이 아니라 알림은 보류되지 않는다."""
+
+    MT = SkippedRestoreTest.MT
+    EXTRA = {"ranking_source": {"kr": "live", "us": "live"}, "fx_source": "live", "foreign_flow_status": "ok",
+             "dart_expected": False, "dart_filled": 0}
+    CARDS = {"kr": {"indices": [{"name": "코스피"}, {"name": "코스닥"}]}, "us": {"indices": [{"name": "S&P 500"}, {"name": "나스닥"}]}}
+
+    @staticmethod
+    def vrows(market, d, n, flagged=0):
+        rows = _rows(market, d, n)
+        for i, r in enumerate(rows):
+            if market == "kr":
+                r["vol_provisional"] = i < flagged
+        return rows
+
+    def checked(self, kr_new, kr_old, top=50):
+        """main 처럼 fresh_summary → 역행 가드 → 출력 검증. 미국은 정상."""
+        us = self.vrows("us", D_LAST, top)
+        data = {"kr": kr_new, "us": us, "market": copy.deepcopy(self.CARDS),
+                "market_trend": {"kr": dict(self.MT), "us": dict(self.MT)}, "skipped": {"kr": [], "us": []}}
+        old = {"kr": kr_old, "us": copy.deepcopy(us), "market": copy.deepcopy(self.CARDS),
+               "market_trend": {"kr": dict(self.MT), "us": dict(self.MT)}}
+        fresh = engine.fresh_summary(data, top)
+        data, cd = engine.apply_regression_guard(data, {"stocks": {}, "indices": {}}, old, {"stocks": {}, "indices": {}})
+        data, _ = engine.validate_output(data, cd, old, {"stocks": {}, "indices": {}}, top, self.EXTRA, fresh)
+        return data
+
+    def test_reason_counts_the_provisional_rows_without_holding_alerts(self):
+        for n in (12, 50, 0):
+            with self.subTest(n=n):
+                data = self.checked(self.vrows("kr", D_LAST, 50, n), self.vrows("kr", D_LAST, 50))
+                self.assertEqual(data["data_quality"]["kr"], {"status": "WARN" if n else "OK",
+                                                              "reasons": [vol_reason(n)] if n else []})
+                self.assertEqual(data["data_quality"]["us"], {"status": "OK", "reasons": []})
+                self.assertEqual((data["health"]["critical"], data["health"]["streak"], data["health"]["status"]),
+                                 ([], 0, "OK"))
+
+    def test_guard_restore_after_0900_keeps_the_evening_flags(self):
+        # 9/01 09:10 꼴: 전날 저녁 행(모두 잠정) → 다음 날 09:10 실행에서 야후가 하루 전까지만 줘 역행 가드가 저녁 행을 되살린다.
+        # 새로 만든 행은 마지막 확정 세션이 아니라 확정이지만, 복원한 행은 복사된 표시 그대로다(다시 계산하지 않는다).
+        syms = [f"00024{i}.KS" for i in range(5)]
+        stocks = [self.stock(s, i) for i, s in enumerate(syms)]
+        inp = {s: MarketRiskCase.fund("kr") for s in syms}
+
+        def run(last, at):
+            routes = {}
+            for s in syms:
+                routes.update(self.yahoo(s, last))
+            self.serve(routes)
+            return engine.build_market("kr", len(stocks), 1450.0, inp, stocks=stocks, mkt=dict(self.MT),
+                                       **now_kw(engine.build_market, kst(at)))
+        evening = run(D_LAST, "2026-12-15T19:13")
+        morning = run(D_PREV, "2026-12-16T09:10")
+        self.assertEqual(([r.get("vol_provisional") for r in evening], [r.get("vol_provisional") for r in morning]),
+                         ([True] * 5, [False] * 5))
+        data = self.checked(morning, copy.deepcopy(evening), top=5)
+        self.assertIn("kr", data.get("stale_guard") or {})
+        self.assertEqual(data["kr"], evening)
+        dq = data["data_quality"]["kr"]
+        self.assertEqual(dq["status"], "WARN")
+        self.assertIn(vol_reason(5), dq["reasons"])
+
+    def test_failed_market_restore_counts_the_restored_rows(self):
+        # 출력 행 수 10/50 → 직전 행 복원(DEGRADED). 사유는 복원된 행(잠정 7)으로 센다 — 새 행(잠정 10)이 아니다.
+        data = self.checked(self.vrows("kr", D_LAST, 10, 10), self.vrows("kr", D_LAST, 50, 7))
+        self.assertEqual(sum(1 for r in data["kr"] if r.get("vol_provisional")), 7)
+        dq = data["data_quality"]["kr"]
+        self.assertEqual(dq["status"], "DEGRADED")
+        self.assertIn(vol_reason(7), dq["reasons"])
+        self.assertEqual([r for r in dq["reasons"] if "잠정" in r], [vol_reason(7)])
+
+
+class VolScreenTest(VolCase):
+    """화면: vol_provisional 이 true 인 행의 상세에 한 줄. 옛 데이터·미국 행은 없다(index.html volNote 를 node 로)."""
+
+    NOTE_JS = "process.stdout.write(JSON.stringify(DATA.map(volNote)));\n"
+
+    def test_line_texts(self):
+        cases = {   # 이름: (행, 줄)
+            "잠정": (_srow(1, vol_provisional=True), VOL_LINE),
+            "확정": (_srow(2, vol_provisional=False), None),
+            "옛 데이터(필드 없음)": (_srow(3), None),
+            "데이터대기 + 잠정": (_srow(4, gate="pending", total=None, vol_provisional=True), VOL_LINE),
+            "문자열 값": (_srow(5, vol_provisional="false"), None),
+            "행 없음": (None, None),
+        }
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, [r for r, _ in cases.values()], self.NOTE_JS)
+                self.assertEqual(dict(zip(cases, got)), {k: w for k, (_, w) in cases.items()})
+
+    def test_lines_for_engine_rows(self):
+        rows = [self.build("000251.KS", kst("2026-12-15T19:13"), naver=naver_rows(volumes={D_LAST: V_SAME})),
+                self.build("000251.KS", kst("2026-12-16T12:00"), naver=naver_rows(volumes={D_LAST: V_SAME})),
+                self.build("TSTVS", kst("2026-12-15T19:13"))]
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual(_run_score_tab(self, html, rows, self.NOTE_JS), [VOL_LINE, None, None])
+
+    def test_line_is_wired_into_the_detail(self):
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                a = html.find('className: "detail"')
+                b = html.find("volNote(x) && ", a)
+                c = html.find('className: "dnote"', a)
+                self.assertTrue(0 <= a < b < c, "상세(사유 줄 위)에 잠정 줄이 없다")
+                self.assertEqual(html.count("volNote(x) && "), 1)
+                self.assertTrue(VOL_LINE in html, "계획서 문구가 화면에 없다")
+
+    def test_texts_pass_copy_checks(self):
+        prof = lint_copy.get_profile("repo")
+        sym_words = [w for pair in prof.symmetry for w in pair]
+        self.assertEqual(vol_reason(3), "당일 거래량·수급 잠정 3종목(장 마감 후 거래 진행 중)")
+        for t in (VOL_LINE, vol_reason(1), vol_reason(50)):
+            with self.subTest(text=t):
+                self.assertEqual(lint_copy.check_text(t), [])
+                self.assertEqual(copy_guard.find_words(t), [])
+                self.assertIsNone(RANK_WORD.search(t))
+                self.assertEqual([w for w in sym_words if w in t], [])
+                self.assertEqual([w for w in ("최고", "상승", "수익률") if w in t], [])
 
 
 if __name__ == "__main__":
