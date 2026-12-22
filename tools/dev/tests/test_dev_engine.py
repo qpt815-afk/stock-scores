@@ -1358,7 +1358,8 @@ def _srow(rank, tv3="B", **kw):
          "total": 60, "gate_v3_0": gate, "gate": {"ok": "ok", "hot": "hot", "pending": "pending"}.get(gate, "below"),
          "chg_pct": 0.5, "op_profit_yoy": 10.0, "stop_loss_pct": 5.0, "broke_low_20d": False, "disparity": 1.2,
          "disparity_score": 15, "recovery_signal_count": 1, "recovery_condition_count": 1, "range20_pct": 7.61,
-         "box_position_pct": 31.9, "exclude_reason": None, "fx_penalty": 0}
+         "box_position_pct": 31.9, "exclude_reason": None, "fx_penalty": 0,
+         "fund_source": "dart"}              # 펀더 접두어의 소수 자릿수는 출처를 본다(9-2): DART 값은 한 자리
     r.update(kw)
     return r
 
@@ -2638,17 +2639,17 @@ class FakeFundHTTP:
 
 
 class FundCase(EngineCase):
-    """4번 시험 공통: 가짜 DART·야후 응답, dart 의 '올해' 고정, us_earnings 결산월 기록 되돌리기, 확정 세션."""
+    """4번 시험 공통: 가짜 DART·야후 응답, dart 의 '올해' 고정, us_earnings 모듈 기록(결산월·갈래) 되돌리기, 확정 세션."""
 
     def setUp(self):
         super().setUp()
         engine.CONFIRMED = {"kr": D_LAST, "us": US_LAST}
         self.patch(dart, "date", fixed_date_class(DART_TODAY))
         self.patch(dart, "load_corp_map", lambda key: dict(CORP))
-        rec = getattr(us_earnings, "FY_MONTH", None)          # 결산월 모듈 기록(티커 → 월) — 시험 뒤 되돌린다
-        if isinstance(rec, dict):
-            snap = dict(rec)
-            self.addCleanup(lambda: (rec.clear(), rec.update(snap)))
+        for name in ("FY_MONTH", "YOY_BASIS"):               # 모듈 기록(티커 → 결산월·갈래) — 시험 뒤 되돌린다
+            rec = getattr(us_earnings, name, None)
+            if isinstance(rec, dict):
+                self.addCleanup(lambda rec=rec, snap=dict(rec): (rec.clear(), rec.update(snap)))
 
     def serve(self, dart_reports=None, routes=None, dart_default=None):
         http = FakeFundHTTP(dart_reports, routes, dart_default)
@@ -3638,6 +3639,437 @@ class FundNoteScreenTest(FundCase):
                 self.assertIsNone(RANK_WORD.search(t))
                 self.assertEqual([w for w in sym_words if w in t], [])
                 self.assertEqual([w for w in ("최고", "상승", "수익률", "상승률", "−") if w in t], [])
+
+
+# ── 9-2 (9번 보완) 펀더 정렬 접두어에서 범주값·상한값 구분 (새 행 필드 op_profit_yoy_basis) ──────────────────────
+# "rate"(전기 > 0, 자르지 않은 증감률) · "turnaround"(전기 ≤ 0 < 당기, 값 100) · "loss_widened"(전기·당기 ≤ 0, 당기 < 전기, -50) ·
+# "loss_narrowed"(전기·당기 ≤ 0, 당기 ≥ 전기, 0) · "capped_high"(야후 값을 999 로 자름) · "capped_low"(-99 로 자름) ·
+# null(모름: 수동 csv·lock, 이 필드가 없던 이월값, 바꿔치기된 _fetch_yoy, 실적 없음).
+# 점수·게이트·라벨·정렬 순서는 그대로 — 펀더 정렬 때 요약 줄 맨 앞의 값만 바뀐다.
+BASIS_KEY = "op_profit_yoy_basis"
+BASIS_PAIRS = (   # (당기, 전기, 갈래)
+    (120, 100, "rate"), (-5, 100, "rate"), (0, 100, "rate"), (100, 100, "rate"), (200, 100, "rate"),
+    (50, -100, "turnaround"), (10, 0, "turnaround"),
+    (-150, -100, "loss_widened"), (-1, 0, "loss_widened"),
+    (-40, -100, "loss_narrowed"), (-100, -100, "loss_narrowed"), (0, -100, "loss_narrowed"), (0, 0, "loss_narrowed"),
+    (None, 100, None), (100, None, None), (None, None, None))
+BASIS_GRID = (-1e12, -150.0, -100.0, -40.0, -1.0, -0.001, 0.0, 0.001, 1.0, 10.0, 50.0, 100.0, 120.0, 200.0, 1e12, None)
+
+
+def _basis_spec(cur, prev):
+    """(갈래, 값)을 계획서 9-2 표 그대로 따로 계산한다(fund_rules 의 두 함수와 독립)."""
+    if cur is None or prev is None:
+        return None, None
+    if prev > 0:
+        return "rate", round((cur - prev) / prev * 100, 1)
+    if cur > 0:
+        return "turnaround", 100.0
+    if cur < prev:
+        return "loss_widened", -50.0
+    return "loss_narrowed", 0.0
+
+
+class BasisCase(FundCase):
+    """9-2 시험 공통: us_earnings 의 갈래 기록(YOY_BASIS)을 읽는다(되돌리기는 FundCase)."""
+
+    def record(self):
+        rec = getattr(us_earnings, "YOY_BASIS", None)
+        self.assertIsInstance(rec, dict, "us_earnings.YOY_BASIS(티커 → 갈래를 남기는 모듈 기록)가 없다")
+        return rec
+
+
+class YoyBasisRuleTest(EngineCase):
+    """fund_rules.yoy_basis(cur, prev): yoy_from_pair 가 어느 갈래로 값을 냈는지. 두 함수는 어긋나면 안 된다."""
+
+    def fn(self):
+        f = getattr(fund_rules, "yoy_basis", None)
+        self.assertTrue(callable(f), "fund_rules.yoy_basis(cur, prev) 가 없다(계획서 9-2)")
+        return f
+
+    def test_table(self):
+        yb = self.fn()
+        self.assertEqual([yb(c, p) for c, p, _ in BASIS_PAIRS], [b for _, _, b in BASIS_PAIRS])
+
+    def test_basis_and_value_never_disagree(self):
+        # 0·음수·None 을 섞은 격자 256쌍: (갈래, 값)이 표와 같고, 값이 None 인 곳과 갈래가 None 인 곳이 같다
+        yb = self.fn()
+        got = {(c, p): (yb(c, p), fund_rules.yoy_from_pair(c, p)) for c, p in itertools.product(BASIS_GRID, repeat=2)}
+        self.assertEqual({k: v for k, v in got.items() if v != _basis_spec(*k)}, {})
+        self.assertEqual({b for b, _ in got.values()}, {None, "rate", "turnaround", "loss_widened", "loss_narrowed"})
+
+
+def _dart_q3(cur, prev):
+    """연결 '영업이익' 한 행짜리 3분기보고서 응답."""
+    return dart_ok(dart_is("CFS", "영업이익", cur, prev, "2026.09.30"))
+
+
+DART_BASIS_CASES = {   # 티커: (당기, 전기, 값, 갈래)
+    "005930.KS": ("1,320", "1,000", 32.0, "rate"),
+    "000091.KS": ("500", "-1,000", 100.0, "turnaround"),
+    "000092.KS": ("-1,500", "-1,000", -50.0, "loss_widened"),
+    "000093.KS": ("-400", "-1,000", 0.0, "loss_narrowed"),
+}
+
+
+class DartBasisTest(BasisCase):
+    """dart: 값을 낸 당기·전기 쌍의 갈래를 함께 싣고 enrich 가 inp 에 넣는다. latest_op_profit 반환 모양은 그대로."""
+
+    def test_enrich_puts_the_basis_of_the_used_pair(self):
+        reports = {}
+        for t, (cur, prev, _, _) in DART_BASIS_CASES.items():
+            reports.update(dart_reports(t[:6], {(2026, "11014"): _dart_q3(cur, prev)}))
+        reports.update(dart_reports("138040", {(2026, "11014"): MERITZ_Q3}))        # 세전이익 대체(C-2)도 그 쌍으로
+        self.serve(reports)
+        # 옛 행(수동 입력)에 남은 갈래는 DART 값의 갈래로 덮인다
+        inp = {t: {"op_profit_yoy": "3", "fund_source": "csv", BASIS_KEY: "capped_high"} for t in DART_BASIS_CASES}
+        self.assertEqual(dart.enrich(stk(*DART_BASIS_CASES, "138040.KS"), FAKE_KEY, inp), 5)
+        want = {t: (v, b) for t, (_, _, v, b) in DART_BASIS_CASES.items()}
+        want["138040.KS"] = (-24.9, "rate")
+        self.assertEqual({t: (inp[t].get("op_profit_yoy"), inp[t].get(BASIS_KEY)) for t in want}, want)
+
+    def test_info_has_the_basis_and_the_old_shape_is_kept(self):
+        self.serve(dart_reports("005930", {(2026, "11014"): _dart_q3("500", "-1,000")}))
+        info = dart.latest_op_profit_info(FAKE_KEY, CORP["005930"])
+        self.assertEqual((info.get("yoy"), info.get("basis")), (100.0, "turnaround"))
+        self.assertEqual(dart.latest_op_profit(FAKE_KEY, CORP["005930"]), (100.0, "2026 3분기보고서"))
+
+    def test_no_value_has_no_basis(self):
+        # 최신 보고서에 값이 없으면(C-4 권장: 옛 보고서로 내려가지 않음) 값도 갈래도 없다
+        self.serve(dart_reports("005930", {(2026, "11014"): NO_ACCOUNT_Q3, (2026, "11012"): OP_H1}))
+        info = dart.latest_op_profit_info(FAKE_KEY, CORP["005930"])
+        self.assertEqual((info.get("yoy"), info.get("note"), info.get("basis")), (None, "older", None))
+
+
+def _us_basis_ts(sym, prev, cur):
+    """12월 결산, 2026-09-30 분기 영업이익 cur · 전년 동분기 prev 인 야후 응답."""
+    return yahoo_ts(sym, {"quarterlyOperatingIncome": ts_series(Q_0930, prev, cur), "annualNetIncome": ANNUAL_DEC})
+
+
+US_BASIS_CASES = {   # 티커: (전년 동분기, 당기, inp 에 넣는 값, 갈래)
+    "TSTUP": (100, 1600, 999, "capped_high"),          # +1500% → 999 로 자름
+    "TSTTA": (-100, 50, 100, "turnaround"),
+    "TSTLW": (-100, -150, -50, "loss_widened"),
+    "TSTLN": (-100, -40, 0, "loss_narrowed"),
+    "TSTTL": (100, -50, -99, "capped_low"),            # 적자 전환 -150% → -99 로 자름
+    "TSTTZ": (100, 0, -99, "capped_low"),              # 0 이 됨 -100% → -99 로 자름
+    "TSTPL": (100, 118.4, 18, "rate"),
+    "TSTHA": (1000, 10990, 999, "rate"),               # 999.0 그대로 — 자르지 않음
+    "TSTHB": (1000, 10994, 999, "rate"),               # 999.4 → 반올림 999 — 자르지 않음
+    "TSTHC": (1000, 10996, 999, "capped_high"),        # 999.6 → 1000 → 999 로 자름
+    "TSTLA": (1000, 10, -99, "rate"),                  # -99.0 그대로
+    "TSTLB": (1000, 6, -99, "rate"),                   # -99.4 → -99
+    "TSTLC": (1000, 4, -99, "capped_low"),             # -99.6 → -100 → -99 로 자름
+}
+
+
+class UsEarningsBasisTest(BasisCase):
+    """us_earnings: _fetch_yoy 가 갈래를 모듈 기록(YOY_BASIS)에 남기고 enrich 가 inp 로 옮긴다. 999·-99 로 자르면 capped_*."""
+
+    def test_enrich_records_category_and_caps(self):
+        self.serve(routes={ts_url(t): _us_basis_ts(t, p, c) for t, (p, c, _, _) in US_BASIS_CASES.items()})
+        inp = {}
+        self.assertEqual(us_earnings.enrich(stk(*US_BASIS_CASES), inp), len(US_BASIS_CASES))
+        want = {t: (v, b) for t, (_, _, v, b) in US_BASIS_CASES.items()}
+        self.assertEqual({t: (inp[t]["op_profit_yoy"], inp[t].get(BASIS_KEY)) for t in want}, want)
+        self.assertEqual([t for t in want if t in self.record()], [])                  # 옮겼다(다음 실행에 남지 않는다)
+
+    def test_fetch_keeps_the_two_tuple_and_clears_the_record_first(self):
+        rec = self.record()
+        annual_only = yahoo_ts("TSTAN", {"quarterlyOperatingIncome": [], "quarterlyPretaxIncome": [], "quarterlyNetIncome": [],
+                                         "annualNetIncome": ANNUAL_DEC})
+        self.serve(routes={ts_url("TSTUP"): _us_basis_ts("TSTUP", 100, 1600), ts_url("TSTAN"): annual_only,
+                           ts_url("TSTERR"): OSError("시험: 야후 응답 없음")})
+        self.assertEqual(us_earnings._fetch_yoy("TSTUP"), (1500.0, "2026-09-30 분기 영업이익"))   # 2-튜플·자르지 않은 값
+        self.assertEqual(rec.get("TSTUP"), "rate")                                     # 자르기(capped_*)는 enrich 에서
+        rec.update({"TSTAN": "turnaround", "TSTERR": "turnaround"})                    # 앞 호출의 기록
+        self.assertEqual(us_earnings._fetch_yoy("TSTAN"), (None, None))
+        with self.assertRaises(OSError):
+            us_earnings._fetch_yoy("TSTERR")
+        self.assertEqual([t for t in ("TSTAN", "TSTERR") if t in rec], [])
+
+    def test_basis_comes_from_the_series_actually_used(self):
+        # 영업이익이 비었거나 전년 동분기가 없으면 세전이익 — 갈래도 세전이익 쌍에서
+        px = yahoo_ts("TSTPX", {"quarterlyOperatingIncome": [], "quarterlyPretaxIncome": ts_series(Q_0930, -100, 50),
+                                "annualNetIncome": ANNUAL_DEC})
+        py = yahoo_ts("TSTPY", {"quarterlyOperatingIncome": [("2026-09-30", 10.0)],
+                                "quarterlyPretaxIncome": ts_series(Q_0930, -100, -40), "annualNetIncome": ANNUAL_DEC})
+        self.serve(routes={ts_url("TSTPX"): px, ts_url("TSTPY"): py})
+        inp = {}
+        us_earnings.enrich(stk("TSTPX", "TSTPY"), inp)
+        got = {t: (inp[t]["op_profit_yoy"], inp[t].get(BASIS_KEY), inp[t]["fund_period"]) for t in ("TSTPX", "TSTPY")}
+        self.assertEqual(got, {"TSTPX": (100, "turnaround", "2026-09-30 분기 세전이익"),
+                               "TSTPY": (0, "loss_narrowed", "2026-09-30 분기 세전이익")})
+
+    def test_replaced_fetch_leaves_the_basis_unknown(self):
+        # 발굴 시험처럼 _fetch_yoy 를 바꿔치기하면 갈래를 모른다(null) — 앞 기록을 물려받지 않는다. 자른 것은 알 수 있다.
+        rec = self.record()
+        rec["NVDA"] = "turnaround"                                                     # 앞 호출의 기록
+        self.patch(us_earnings, "_fetch_yoy", lambda t: (25.0, "2026-09-30 분기 영업이익"))
+        inp = {}
+        us_earnings.enrich(stk("NVDA"), inp)
+        self.assertIn(BASIS_KEY, inp["NVDA"])
+        self.assertIsNone(inp["NVDA"][BASIS_KEY])
+        self.patch(us_earnings, "_fetch_yoy", lambda t: (1500.0, "2026-09-30 분기 영업이익"))
+        inp = {}
+        us_earnings.enrich(stk("NVDA"), inp)
+        self.assertEqual((inp["NVDA"]["op_profit_yoy"], inp["NVDA"].get(BASIS_KEY)), (999, "capped_high"))
+
+    def test_refetch_replaces_the_basis_only_with_the_value(self):
+        h1 = {"op_profit_yoy": 100.0, BASIS_KEY: "turnaround", "fund_source": "carry", "fund_origin": "dart",
+              "fund_as_of": "2026-12-10", "fund_period": "2026 반기보고서 세전이익", "fund_period_end": "2026-06-30",
+              "fund_fy_month": 12, "fund_refetch": True}
+        inp = {t: dict(h1, ticker=t) for t in ("000101.KS", "000102.KS", "000103.KS", "000104.KS")}
+        self.serve(routes={ts_url("000101.KS"): kr_pretax_ts("000101.KS", Q_0930, 1950.623, 2111.207),   # 더 새 분기
+                           ts_url("000102.KS"): kr_pretax_ts("000102.KS", Q_0630, 100.0, 117.9),        # 같은 분기 → 그대로
+                           ts_url("000103.KS"): OSError("시험: 야후 응답 없음"),
+                           ts_url("000104.KS"): kr_pretax_ts("000104.KS", Q_0930, 100.0, 1600.0)})      # 더 새 분기, 자름
+        with contextlib.redirect_stdout(io.StringIO()):
+            us_earnings.enrich(stk(*inp), inp)
+        self.assertEqual({t: (inp[t]["op_profit_yoy"], inp[t].get(BASIS_KEY)) for t in inp},
+                         {"000101.KS": (8, "rate"), "000102.KS": (100.0, "turnaround"), "000103.KS": (100.0, "turnaround"),
+                          "000104.KS": (999, "capped_high")})
+
+
+class BasisCarryRowTest(BasisCase):
+    """engine: 이월(역행 방지 포함)은 갈래를 값과 함께 옮기고, build_row 는 모든 행에 op_profit_yoy_basis 를 싣는다."""
+
+    def test_carry_takes_the_previous_rows_basis(self):
+        old = [{"ticker": "NVDA", "op_profit_yoy": 999.0, "fund_source": "yahoo", "fund_as_of": "2026-12-10",
+                "fund_period": "2026-07-31 분기 영업이익", "fund_period_end": "2026-07-31", "fund_fy_month": 1,
+                BASIS_KEY: "capped_high"},
+               {"ticker": "000161.KS", "op_profit_yoy": 100.0, "fund_source": "carry", "fund_origin": "dart",
+                "fund_as_of": "2026-12-10", "fund_period": "2026 3분기보고서", BASIS_KEY: "turnaround"},
+               gems_row("AAON", total=50, op_profit_yoy=18.0, fund_source="yahoo", fund_origin="yahoo",   # 이 필드가 없던 행
+                        fund_as_of="2026-12-10", fund_period="2026-09-30 분기 영업이익")]
+        inp = {"AAON": {"ticker": "AAON", "op_profit_yoy": "3", "fund_source": "csv", "fund_as_of": "2026-10-01",
+                        "fund_period": "수동 입력", BASIS_KEY: "rate"}}   # 직전 값이 더 최근 → 이월, 갈래는 직전 행 것(모름)
+        self.assertEqual(self.carry(stk("NVDA", "000161.KS", "AAON"), inp, old), 3)
+        self.assertEqual({t: (c["fund_source"], c.get(BASIS_KEY, "키 없음")) for t, c in inp.items()},
+                         {"NVDA": ("carry", "capped_high"), "000161.KS": ("carry", "turnaround"), "AAON": ("carry", None)})
+
+    def test_regression_guard_restores_the_value_with_its_basis(self):
+        prev = [{"ticker": "TSTGS", "op_profit_yoy": 999, "fund_source": "yahoo", "fund_as_of": "2026-12-10",
+                 "fund_period": "2026-06-30 분기 영업이익", "fund_period_end": "2026-06-30", BASIS_KEY: "capped_high"}]
+        inp = {"TSTGS": {"ticker": "TSTGS", "op_profit_yoy": 10, BASIS_KEY: "rate", "fund_source": "yahoo",
+                         "fund_as_of": "2026-12-17", "fund_period": "2026-03-31 분기 영업이익", "fund_period_end": "2026-03-31"}}
+        self.assertEqual(self.carry(stk("TSTGS"), inp, prev), 1)
+        self.assertEqual((inp["TSTGS"]["op_profit_yoy"], inp["TSTGS"].get(BASIS_KEY)), (999, "capped_high"))
+
+    def row_specs(self):
+        """유형마다 한 행: (티커, 시장, 응답, 실적 값을 넣나, 유형)"""
+        specs = {"A": ("000141.KS", "kr", yahoo_chart(UPTREND), True, "A"),
+                 "B": ("TSTFB", "us", yahoo_chart(BASE + TAILS[3]), True, "B"),
+                 "C": ("000143.KS", "kr", yahoo_chart(BOX, lows={len(BOX) - 1: 96.5}, last_vol=1_000_000), True, "C"),
+                 "EXCLUDE": ("000144.KS", "kr", yahoo_chart(DECLINE), True, "EXCLUDE"),
+                 "pending": ("000145.KS", "kr", yahoo_chart(BASE + TAILS[3]), False, "B")}
+        self.serve(routes={engine.YF.format(sym=s[0]): s[2] for s in specs.values()})
+        return specs
+
+    def test_every_row_type_emits_the_basis(self):
+        for name, (sym, market, _payload, has_yoy, typ) in self.row_specs().items():
+            with self.subTest(row=name):
+                # 실적이 없는 행은 inp 에 갈래 글자가 남아 있어도 null
+                c = dict(DART3Q, op_profit_yoy=100.0 if has_yoy else None, **{BASIS_KEY: "turnaround"})
+                r = self.row(sym, market, {sym: c})
+                self.assertEqual(r["type_v3_0"], typ)
+                self.assertIn(BASIS_KEY, r)
+                self.assertEqual(r[BASIS_KEY], "turnaround" if has_yoy else None)
+
+    def test_manual_and_old_carried_values_are_null(self):
+        cases = {   # 이름: (티커, inp 값, 행의 갈래)
+            "csv": ("000171.KS", {"op_profit_yoy": "9", "fund_source": "csv", "fund_period": "수동 입력",
+                                  BASIS_KEY: "turnaround"}, None),
+            "lock": ("000172.KS", {"op_profit_yoy": "7", "fund_source": "lock", "fund_period": "수동 고정",
+                                   BASIS_KEY: "turnaround"}, None),
+            "이월(옛 행)": ("000173.KS", {"op_profit_yoy": 9.0, "fund_source": "carry", "fund_origin": "dart"}, None),
+            "DART": ("000174.KS", dict(DART3Q, op_profit_yoy=100.0, **{BASIS_KEY: "turnaround"}), "turnaround"),
+            "야후 자른 값": ("000175.KS", {"op_profit_yoy": 999, "fund_source": "yahoo", BASIS_KEY: "capped_high",
+                                     "fund_period": "2026-09-30 분기 영업이익"}, "capped_high"),
+        }
+        self.serve(routes={engine.YF.format(sym=s): yahoo_chart(UPTREND) for s, _, _ in cases.values()})
+        got = {n: self.row(s, "kr", {s: dict(c)}).get(BASIS_KEY, "키 없음") for n, (s, c, _) in cases.items()}
+        self.assertEqual(got, {n: w for n, (_, _, w) in cases.items()})
+
+    def test_basis_changes_no_score_or_label(self):
+        # 갈래가 있든 없든 build_row 의 다른 값은 모두 같다(새 키만 다를 수 있다)
+        for name, (sym, market, _payload, has_yoy, _typ) in self.row_specs().items():
+            with self.subTest(row=name):
+                c = dict(DART3Q, op_profit_yoy=100.0 if has_yoy else None)
+                r1 = self.row(sym, market, {sym: dict(c)})
+                r2 = self.row(sym, market, {sym: dict(c, **{BASIS_KEY: "turnaround"})})
+                self.assertEqual({k: v for k, v in r1.items() if k != BASIS_KEY}, {k: v for k, v in r2.items() if k != BASIS_KEY})
+
+    def test_full_korean_order_keeps_value_and_basis_together(self):
+        # DART → 첫 이월 → 야후(다시 받기) → 둘째 이월. DART 가 실패한 실행: 이월한 DART 값은 직전 행의 갈래, 야후가 새 분기면 야후 갈래.
+        st = stk("055550.KS", "138040.KS")
+        old = [{"ticker": "055550.KS", "op_profit_yoy": 100.0, BASIS_KEY: "turnaround", "fund_source": "dart",
+                "fund_as_of": "2026-12-10", "fund_period": "2026 반기보고서 세전이익", "fund_period_end": "2026-06-30",
+                "fund_fy_month": 12},
+               {"ticker": "138040.KS", "op_profit_yoy": -50.0, BASIS_KEY: "loss_widened", "fund_source": "dart",
+                "fund_as_of": "2026-12-10", "fund_period": "2026 3분기보고서 세전이익", "fund_period_end": "2026-09-30",
+                "fund_fy_month": 12}]
+        self.serve(routes={ts_url("055550.KS"): SHINHAN_TS_Q3, ts_url("138040.KS"): MERITZ_TS_Q3},
+                   dart_default=OSError("시험: DART 응답 없음"))
+        inp = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            dart.enrich(st, FAKE_KEY, inp)
+            self.carry(st, inp, old, origins=("dart",), universe=True)
+            us_earnings.enrich(st, inp)
+            self.carry(st, inp, old, universe=True)
+        self.assertEqual({t: (inp[t]["op_profit_yoy"], inp[t].get(BASIS_KEY)) for t in inp},
+                         {"055550.KS": (8, "rate"), "138040.KS": (-50.0, "loss_widened")})
+
+
+FUND_SORT_JS = "process.stdout.write(JSON.stringify(DATA.map(x => rowSummary(x, \"op_profit_yoy\"))));\n"
+_OLD_ROW = object()   # op_profit_yoy_basis 키가 없는 옛 데이터
+FUND_TAIL = " · 유형B · 회복 1/2 · 손절 5%"
+
+
+def _frow(value, basis=None, source="yahoo", origin=None, tv3="B", **kw):
+    """펀더 정렬 시험 행. 엔진처럼 dart·yahoo 는 fund_origin 이 fund_source 와 같고, csv·lock 은 null."""
+    if origin is None and source in ("dart", "yahoo"):
+        origin = source
+    r = _srow(7, tv3, op_profit_yoy=value, fund_source=source, fund_origin=origin, **kw)
+    if basis is not _OLD_ROW:
+        r[BASIS_KEY] = basis
+    return r
+
+
+FUND_HEADS = {   # 이름: (행, 펀더 정렬 요약 줄의 앞부분) — 계획서 9-2 문구 그대로, 음수는 ASCII '-'
+    "흑자전환(DART)": (_frow(100.0, "turnaround", "dart"), "펀더 흑자전환"),
+    "흑자전환(야후)": (_frow(100, "turnaround"), "펀더 흑자전환"),
+    "흑자전환(이월 DART)": (_frow(100.0, "turnaround", "carry", "dart"), "펀더 흑자전환"),
+    "적자확대": (_frow(-50.0, "loss_widened", "dart"), "펀더 적자확대"),
+    "적자축소": (_frow(0, "loss_narrowed"), "펀더 적자축소"),
+    "999 이상": (_frow(999, "capped_high"), "펀더 +999% 이상"),
+    "-99 이하": (_frow(-99, "capped_low"), "펀더 -99% 이하"),
+    # 일반 증감률: 야후(이월 포함)·정수 값은 소수점 없이, DART 는 지금처럼 한 자리
+    "야후": (_frow(200, "rate"), "펀더 +200%"),
+    "야후 실제 +100": (_frow(100, "rate"), "펀더 +100%"),
+    "야후 0": (_frow(0, "rate"), "펀더 0%"),
+    "야후 음수": (_frow(-24, "rate"), "펀더 -24%"),
+    "DART": (_frow(18.4, "rate", "dart"), "펀더 +18.4%"),
+    "DART 정수": (_frow(12.0, "rate", "dart"), "펀더 +12.0%"),
+    "DART 0": (_frow(0.0, "rate", "dart"), "펀더 0.0%"),
+    "DART 큰 값": (_frow(1040.2, "rate", "dart"), "펀더 +1040.2%"),
+    "이월 야후": (_frow(5, "rate", "carry", "yahoo"), "펀더 +5%"),
+    "이월 DART": (_frow(5.0, "rate", "carry", "dart"), "펀더 +5.0%"),
+    # 갈래를 모름(null)·이 필드가 없던 옛 데이터: 숫자
+    "null 야후": (_frow(100, None), "펀더 +100%"),
+    "null DART": (_frow(100.0, None, "dart"), "펀더 +100.0%"),
+    "옛 데이터 야후": (_frow(999, _OLD_ROW), "펀더 +999%"),
+    "수동 입력 정수": (_frow(9.0, None, "csv"), "펀더 +9%"),
+    "수동 입력 소수": (_frow(12.5, None, "csv"), "펀더 +12.5%"),
+    "모르는 갈래": (_frow(45, "zzz"), "펀더 +45%"),
+    "내장 이름": (_frow(45, "constructor"), "펀더 +45%"),
+    "값 없음": (_frow(None, "turnaround"), "펀더 —"),
+}
+
+
+class FundBasisScreenTest(BasisCase):
+    """화면: 펀더 정렬 요약 줄의 앞 값(index.html rowSummary 를 node 로). 정렬 순서·다른 정렬·검토제외·데이터대기는 그대로."""
+
+    def test_prefix_words_and_decimals(self):
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, [r for r, _ in FUND_HEADS.values()], FUND_SORT_JS)
+                self.assertEqual(dict(zip(FUND_HEADS, got)), {n: h + FUND_TAIL for n, (_, h) in FUND_HEADS.items()})
+
+    def test_a_c_and_break_rows(self):
+        rows = [_frow(-99, "capped_low", tv3="A", gate="ok", total=72),
+                _frow(999, "capped_high", tv3="C", gate="setup", total=68),
+                _frow(100.0, "turnaround", "dart", broke_low_20d=True, recovery_condition_count=0)]
+        want = ["펀더 -99% 이하 · 유형A · 이격도 15점 (1.2%)", "펀더 +999% 이상 · 유형C 박스권 · 폭 7.61% · 위치 31.9%",
+                "펀더 흑자전환 · 유형B · 20일 저점 이탈 · 회복 0/2"]
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual(_run_score_tab(self, html, rows, FUND_SORT_JS), want)
+
+    def test_other_sorts_and_excluded_rows_unchanged(self):
+        base = [_srow(3, "A", gate="ok", op_profit_yoy=100), _srow(5, "C", gate="setup", op_profit_yoy=100),
+                _srow(7, op_profit_yoy=100), _srow(8, "EXCLUDE", gate="exclude", total=0, exclude_reason="시장 약세",
+                                                   op_profit_yoy=100),
+                _srow(9, gate="pending", total=None, op_profit_yoy=None)]
+        base = [dict(r, fund_source="yahoo", fund_origin="yahoo") for r in base]
+        pairs = [[r, dict(r, **{BASIS_KEY: "turnaround"})] for r in base]
+        body = ("const out = DATA.map(([a, b]) => [[\"total\", \"chg_pct\", \"stop_loss_pct\", \"rank\"].filter(k => "
+                "rowSummary(a, k) !== rowSummary(b, k)), rowSummary(b, \"op_profit_yoy\")]);\n"
+                "process.stdout.write(JSON.stringify(out));\n")
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, pairs, body)
+                self.assertEqual([changed for changed, _ in got], [[]] * len(pairs))
+                self.assertEqual([line for _, line in got][3:], ["검토제외 · 시장 약세", "데이터대기"])
+
+    def test_sort_order_is_unchanged_by_the_basis(self):
+        # 펀더 정렬은 값 그대로 — 갈래를 붙여도 순서가 같다(스냅샷 fixture 10개 × 두 시장)
+        data = {}
+        for name in devlib.case_names("fixture"):
+            snap = json.loads((devlib.FIXTURES_DIR / name / "scores.json").read_bytes().decode("utf-8"))
+            for m in ("kr", "us"):
+                data[f"{name}/{m}"] = snap.get(m) or []
+        self.assertEqual(len(data), 20)
+        body = ("const basis = v => v >= 999 ? \"capped_high\" : v <= -99 ? \"capped_low\" : v === 100 ? \"turnaround\" : "
+                "v === -50 ? \"loss_widened\" : v === 0 ? \"loss_narrowed\" : \"rate\";\n"
+                "const diff = []; let marked = 0;\n"
+                "for (const [name, rows] of Object.entries(DATA)) {\n"
+                "  const order = list => list.slice().sort(rowCmp(\"op_profit_yoy\")).map(x => x.ticker).join();\n"
+                "  const after = rows.map(x => Object.assign({}, x, { op_profit_yoy_basis: basis(x.op_profit_yoy) }));\n"
+                "  marked += after.filter(x => x.op_profit_yoy_basis !== \"rate\").length;\n"
+                "  if (order(rows) !== order(after)) diff.push(name);\n"
+                "}\n"
+                "process.stdout.write(JSON.stringify({ diff, marked }));\n")
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, data, body)
+                self.assertEqual(got["diff"], [])
+                self.assertGreater(got["marked"], 0)
+
+    def test_engine_rows_show_the_words(self):
+        # DART 흑자 전환 행과 999 로 자른 야후 행을 엔진으로 만들어 화면 함수에 넣는다
+        self.serve(dart_reports("000091", {(2026, "11014"): _dart_q3("500", "-1,000")}),
+                   routes={ts_url("TSTUP"): _us_basis_ts("TSTUP", 100, 1600),
+                           engine.YF.format(sym="000091.KS"): yahoo_chart(UPTREND),
+                           engine.YF.format(sym="TSTUP"): yahoo_chart(UPTREND)})
+        inp = {}
+        dart.enrich(stk("000091.KS"), FAKE_KEY, inp)
+        us_earnings.enrich(stk("TSTUP"), inp)
+        rows = [self.row("000091.KS", "kr", inp, universe=True), self.row("TSTUP", "us", inp, universe=True)]
+        self.assertEqual([r.get(BASIS_KEY) for r in rows], ["turnaround", "capped_high"])
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                got = _run_score_tab(self, html, rows, FUND_SORT_JS)
+                self.assertEqual([s.split(" · ")[0] for s in got], ["펀더 흑자전환", "펀더 +999% 이상"])
+                self.assertEqual([s.split(" · ")[1] for s in got], ["유형A", "유형A"])
+
+    def test_fund_sort_rows_wrap_so_the_prefix_and_type_show(self):
+        # 360px 미리보기: 알약이 '손절폭과대'면 요약 칸이 106px 뿐이라 '펀더 +999% 이상 · 유형B'(135px)가 잘렸다.
+        # 펀더 정렬의 A·B·C 행(접두어가 붙는 행)만 요약 줄을 두 줄까지 쓴다. 다른 정렬·검토제외·데이터대기는 한 줄 그대로.
+        rows = [_srow(1, "A", gate="ok"), _srow(2), _srow(3, "C", gate="setup"),
+                _srow(4, "EXCLUDE", gate="exclude", total=0, exclude_reason="시장 약세"), _srow(5, gate="pending", total=None)]
+        body = ("process.stdout.write(JSON.stringify(typeof drvClass !== \"function\" ? null : "
+                "[\"total\", \"op_profit_yoy\", \"chg_pct\", \"stop_loss_pct\", \"rank\"].map(k => DATA.map(x => drvClass(x, k)))));\n")
+        one = ["drv"] * 5
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                rule = re.search(r"^\s*\.drv\.wrap\{([^}]*)\}", html, re.M)
+                self.assertIsNotNone(rule, "두 줄 요약 규칙 .drv.wrap 이 없다")
+                css = rule.group(1).replace(" ", "")
+                for decl in ("white-space:normal", "word-break:keep-all", "display:-webkit-box", "-webkit-line-clamp:2",
+                             "-webkit-box-orient:vertical"):
+                    self.assertIn(decl, css)
+                self.assertEqual(_run_score_tab(self, html, rows, body), [one, ["drv wrap"] * 3 + ["drv"] * 2, one, one, one])
+                self.assertEqual(html.count("className: drvClass(x, sortKey)"), 1, "요약 줄에 drvClass 가 연결되지 않았다")
+
+    def test_texts_pass_copy_checks(self):
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                lines = _run_score_tab(self, html, [r for r, _ in FUND_HEADS.values()], FUND_SORT_JS)
+                for line in sorted(set(lines)):
+                    self.assertEqual(lint_copy.check_text(line), [], line)
+                    self.assertEqual(copy_guard.find_words(line), [], line)
+                    self.assertIsNone(RANK_WORD.search(line), line)
+                    self.assertEqual([w for w in ("최고", "상승", "수익률", "상승률", "−") if w in line], [], line)
 
 
 if __name__ == "__main__":

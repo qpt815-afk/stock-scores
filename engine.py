@@ -590,9 +590,11 @@ def fund_period_facts(c, market, late=True):
 
 def _carry_from(cur, t, o, origin):
     """직전 행 o 의 자동 수집값을 이월값으로(fund_source 'carry', 수집일·기간은 직전 값의 것). 기간 종료일·결산월도 함께 —
-    그래야 이월 실행과 수집 실행의 낡음 판정이 엇갈리지 않는다(발굴 탭 직전 행에는 두 필드가 없어 기간은 fund_period 에서)."""
+    그래야 이월 실행과 수집 실행의 낡음 판정이 엇갈리지 않는다(발굴 탭 직전 행에는 두 필드가 없어 기간은 fund_period 에서).
+    값의 갈래(op_profit_yoy_basis)도 직전 값의 것(9번 보완) — 직전 행에 없으면 null(모름)."""
     c = dict(cur)
-    c.update({"ticker": t, "op_profit_yoy": o["op_profit_yoy"], "fund_source": "carry", "fund_origin": origin,
+    c.update({"ticker": t, "op_profit_yoy": o["op_profit_yoy"], "op_profit_yoy_basis": o.get("op_profit_yoy_basis"),
+              "fund_source": "carry", "fund_origin": origin,
               "fund_as_of": o.get("fund_as_of"), "fund_period": o.get("fund_period"),
               "fund_period_end": _fund_end(o), "fund_fy_month": _fy_or_none(o.get("fund_fy_month"))})
     c.pop("fund_refetch", None)
@@ -1264,6 +1266,9 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False):
         "disparity": round(disp, 1), "fx_penalty": fxp,
         # 입력 출처(감사·재현용): 펀더 원값·출처(dart/yahoo/carry/csv/lock)·수집일·보고 기간, 수급 판정
         "op_profit_yoy": yoy,
+        # 값의 갈래(9번 보완, 점수는 그대로): rate·turnaround·loss_widened·loss_narrowed·capped_high·capped_low.
+        # 자동 수집값(dart·yahoo·carry)만 — 값 없음·수동 입력·고정·갈래를 남기기 전 이월값은 null(모름). 화면 표기용.
+        "op_profit_yoy_basis": c.get("op_profit_yoy_basis") if yoy is not None and c.get("fund_source") in FUND_AUTO else None,
         "fund_source": c.get("fund_source") if yoy is not None else None,
         "fund_origin": (c.get("fund_origin") or (c.get("fund_source") if c.get("fund_source") in ("dart", "yahoo") else None))
                        if yoy is not None else None,

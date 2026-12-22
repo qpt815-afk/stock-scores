@@ -120,6 +120,8 @@
   .typetag.tb{ color:#bd8cff; background:rgba(189,140,255,.15); }
   .typetag.tc{ color:#9aa3ae; background:rgba(154,163,174,.15); }
   .drv{ font-size:12px; color:var(--muted); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* 펀더 정렬의 A·B·C 행(9번 보완): 좁은 화면에서 '펀더 … · 유형' 이 잘리지 않게 두 줄까지 */
+  .drv.wrap{ white-space:normal; word-break:keep-all; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
   .right{ display:flex; flex-direction:column; align-items:flex-end; gap:5px; flex-shrink:0; }
   .pill{ font-size:11.5px; font-weight:700; padding:4px 9px; border-radius:7px; white-space:nowrap; }
   .chg{ font-size:12px; font-weight:600; }
@@ -741,13 +743,24 @@ const rowCmp = k => {
     return ((va - vb) * s.dir) || byRankAsc(a, b);
   };
 };
-const fmtPct1 = v => { const t = Math.abs(v).toFixed(1); return (t === "0.0" ? "" : v > 0 ? "+" : "-") + t + "%"; };
+// 펀더 정렬의 앞 값(9번 보완). 범주값·상한값(op_profit_yoy_basis)은 증감률이 아니라 자리값이라 말로 쓴다.
+// 'rate'·null(모름)·옛 데이터는 숫자 — 야후 값(정수로 반올림됨)·정수 값은 소수점 없이, DART 값은 한 자리.
+const FUND_BASIS_TEXT = { turnaround: "흑자전환", loss_widened: "적자확대", loss_narrowed: "적자축소", capped_high: "+999% 이상", capped_low: "-99% 이하" };
+const fmtPct = (v, digits) => { const t = Math.abs(v).toFixed(digits); return (Number(t) === 0 ? "" : v > 0 ? "+" : "-") + t + "%"; };
+const fundHead = x => {
+  const v = sortNum(x.op_profit_yoy);
+  if (v == null) return "—";
+  const word = own(FUND_BASIS_TEXT, x.op_profit_yoy_basis);
+  if (word) return word;
+  const src = [x.fund_source, x.fund_origin];
+  return fmtPct(v, !src.includes("yahoo") && (src.includes("dart") || !Number.isInteger(v)) ? 1 : 0);
+};
 // 종합이 아닌 정렬이면 그 값을 요약 줄 맨 앞에(등락률은 오른쪽에 이미 보여 붙이지 않는다). 순위는 '시총 07'처럼 두 자리.
 // 손절폭 정렬: 20일 저점 이탈 행은 값 대신 '20일 저점 이탈', B 는 뒤의 '손절 …'·'20일 저점 이탈'을 빼 한 줄에 두 번 쓰지 않는다.
 const rowSummary = (x, k) => {
   const base = baseSummary(x);
   if (!isAbcRow(x)) return base;                                  // 검토제외·데이터대기: 어느 정렬에서도 지금 문구
-  if (k === "op_profit_yoy") return "펀더 " + (sortNum(x.op_profit_yoy) != null ? fmtPct1(x.op_profit_yoy) : "—") + " · " + base;
+  if (k === "op_profit_yoy") return "펀더 " + fundHead(x) + " · " + base;
   if (k === "rank") return "시총 " + String(x.rank).padStart(2, "0") + " · " + base;
   if (k === "stop_loss_pct") {
     const head = x.broke_low_20d ? "20일 저점 이탈" : "손절폭 " + (x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—");
@@ -755,6 +768,8 @@ const rowSummary = (x, k) => {
   }
   return base;
 };
+// 요약 줄 클래스: 펀더 정렬에서 접두어가 붙는 행(A·B·C)만 두 줄까지(.drv.wrap) — 360px 에서 '펀더 … · 유형' 이 잘리지 않게.
+const drvClass = (x, k) => k === "op_profit_yoy" && isAbcRow(x) ? "drv wrap" : "drv";
 // 상세의 상한·환율 설명 줄(항목 칸 아래). 항목 합 = total_before_cap − fx_penalty(상세 항목 칸의 합).
 // 상한이 실제로 깎았거나(total_before_cap ≠ total) 환율 페널티가 있는 A·B·C 행만. 검토제외(미국 검토제외에도 fx_penalty 가 실린다)·
 // 데이터대기·새 필드가 없는 옛 데이터는 줄을 그리지 않는다.
@@ -1193,7 +1208,7 @@ function App() {
     }, x.name), /*#__PURE__*/React.createElement("span", {
       className: `typetag ${tv3 === "A" ? "ta" : tv3 === "B" ? "tb" : "tc"}`
     }, x.type_v3_0 || x.type)), /*#__PURE__*/React.createElement("div", {
-      className: "drv"
+      className: drvClass(x, sortKey)
     }, drv)), /*#__PURE__*/React.createElement("div", {
       className: "right"
     }, /*#__PURE__*/React.createElement(Pill, {

@@ -42,6 +42,23 @@ def yoy_from_pair(cur, prev):
     return 0.0
 
 
+def yoy_basis(cur, prev):
+    """yoy_from_pair(cur, prev) 가 어느 갈래로 값을 냈는지 — 행의 op_profit_yoy_basis(9번 보완 9-2). 값이 None 이면 None.
+    · 전기 > 0  : 'rate' (일반 증감률)
+    · 전기 <= 0 : 'turnaround'(당기 > 0, 100.0) · 'loss_widened'(당기 < 전기, -50.0) · 'loss_narrowed'(그 밖, 0.0)
+    두 함수의 갈래는 늘 같아야 한다(시험이 0·음수·None 을 섞은 격자로 확인). 야후 값을 자른 'capped_high'·'capped_low' 는
+    us_earnings.enrich 가 붙인다."""
+    if cur is None or prev is None:
+        return None
+    if prev > 0:
+        return "rate"
+    if cur > 0:
+        return "turnaround"
+    if cur < prev:
+        return "loss_widened"
+    return "loss_narrowed"
+
+
 def to_date(v):
     """date·datetime·'YYYY-MM-DD' → datetime.date. 그 밖(None·빈 값·다른 형식·없는 날짜)은 None."""
     if isinstance(v, _dt.datetime):
