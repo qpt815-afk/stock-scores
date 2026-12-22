@@ -113,7 +113,7 @@
   .typetag.tb{ color:#bd8cff; background:rgba(189,140,255,.15); }
   .typetag.tc{ color:#9aa3ae; background:rgba(154,163,174,.15); }
   .drv{ font-size:12px; color:var(--muted); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  /* 펀더 정렬의 A·B·C 행(9번 보완): 좁은 화면에서 '펀더 … · 유형' 이 잘리지 않게 두 줄까지 */
+  /* 펀더·손절폭 정렬의 A·B·C 행(9번 보완): 좁은 화면에서 접두어와 유형이 잘리지 않게 두 줄까지 */
   .drv.wrap{ white-space:normal; word-break:keep-all; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
   .right{ display:flex; flex-direction:column; align-items:flex-end; gap:5px; flex-shrink:0; }
   .pill{ font-size:11.5px; font-weight:700; padding:4px 9px; border-radius:7px; white-space:nowrap; }
@@ -765,8 +765,9 @@ const rowSummary = (x, k) => {
   }
   return base;
 };
-// 요약 줄 클래스: 펀더 정렬에서 접두어가 붙는 행(A·B·C)만 두 줄까지(.drv.wrap) — 360px 에서 '펀더 … · 유형' 이 잘리지 않게.
-const drvClass = (x, k) => k === "op_profit_yoy" && isAbcRow(x) ? "drv wrap" : "drv";
+// 요약 줄 클래스: 펀더·손절폭 정렬에서 접두어가 붙는 행(A·B·C)만 두 줄까지(.drv.wrap) — 360px 에서 '펀더 … · 유형'·
+// '손절폭 … · 유형'·'20일 저점 이탈 · 유형' 이 잘리지 않게.
+const drvClass = (x, k) => (k === "op_profit_yoy" || k === "stop_loss_pct") && isAbcRow(x) ? "drv wrap" : "drv";
 // 상세의 상한·환율 설명 줄(항목 칸 아래). 항목 합 = total_before_cap − fx_penalty(상세 항목 칸의 합).
 // 상한이 실제로 깎았거나(total_before_cap ≠ total) 환율 페널티가 있는 A·B·C 행만. 검토제외(미국 검토제외에도 fx_penalty 가 실린다)·
 // 데이터대기·새 필드가 없는 옛 데이터는 줄을 그리지 않는다.

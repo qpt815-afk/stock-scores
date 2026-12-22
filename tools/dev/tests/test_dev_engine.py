@@ -4042,9 +4042,10 @@ class FundBasisScreenTest(BasisCase):
                 self.assertEqual([s.split(" · ")[0] for s in got], ["펀더 흑자전환", "펀더 +999% 이상"])
                 self.assertEqual([s.split(" · ")[1] for s in got], ["유형A", "유형A"])
 
-    def test_fund_sort_rows_wrap_so_the_prefix_and_type_show(self):
+    def test_fund_and_stop_sort_rows_wrap_so_the_prefix_and_type_show(self):
         # 360px 미리보기: 알약이 '손절폭과대'면 요약 칸이 106px 뿐이라 '펀더 +999% 이상 · 유형B'(135px)가 잘렸다.
-        # 펀더 정렬의 A·B·C 행(접두어가 붙는 행)만 요약 줄을 두 줄까지 쓴다. 다른 정렬·검토제외·데이터대기는 한 줄 그대로.
+        # 손절폭 정렬의 '손절폭 N% · 유형Y'·'20일 저점 이탈 · 유형Y' 도 같은 이유로 잘렸다(실데이터 한국 23/50행).
+        # 펀더·손절폭 정렬의 A·B·C 행(긴 접두어가 붙는 행)만 요약 줄을 두 줄까지 쓴다. 다른 정렬·검토제외·데이터대기는 한 줄 그대로.
         rows = [_srow(1, "A", gate="ok"), _srow(2), _srow(3, "C", gate="setup"),
                 _srow(4, "EXCLUDE", gate="exclude", total=0, exclude_reason="시장 약세"), _srow(5, gate="pending", total=None)]
         body = ("process.stdout.write(JSON.stringify(typeof drvClass !== \"function\" ? null : "
@@ -4058,7 +4059,8 @@ class FundBasisScreenTest(BasisCase):
                 for decl in ("white-space:normal", "word-break:keep-all", "display:-webkit-box", "-webkit-line-clamp:2",
                              "-webkit-box-orient:vertical"):
                     self.assertIn(decl, css)
-                self.assertEqual(_run_score_tab(self, html, rows, body), [one, ["drv wrap"] * 3 + ["drv"] * 2, one, one, one])
+                wrap = ["drv wrap"] * 3 + ["drv"] * 2
+                self.assertEqual(_run_score_tab(self, html, rows, body), [one, wrap, one, wrap, one])
                 self.assertEqual(html.count("className: drvClass(x, sortKey)"), 1, "요약 줄에 drvClass 가 연결되지 않았다")
 
     def test_texts_pass_copy_checks(self):
