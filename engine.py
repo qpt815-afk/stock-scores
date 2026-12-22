@@ -104,7 +104,7 @@ v3.1 매수타이밍 점수 엔진 (A 추세추종 / B 바닥회복 / C 박스�
 데이터 소스(키 불필요): 랭킹=companiesmarketcap, 시세·일봉·52주=Yahoo chart API,
                          영업이익=Yahoo fundamentals-timeseries API, 외국인 수급=네이버 증권 모바일
 """
-import requests, json, time, os, csv, datetime, re
+import requests, json, time, os, csv, datetime, re, collections
 import fund_rules            # 실적 기간 종료일·다음 보고서 기한·낡음(4번, dart·us_earnings 와 같은 공용 규칙)
 
 # ── 장중(미확정) 봉 판정 ─────────────────────────────────────
@@ -129,6 +129,16 @@ LISTED_MIN_SEC = 365 * 86400   # 마지막 확정 봉 시각 − 상장 시각�
 MIN_HISTORY_BARS = 21          # 점수 계산에 필요한 최소 확정 봉 수(20일선 · 오늘을 뺀 직전 20봉 저점)
 HISTORY_SHORT = {}             # 티커 → 확정 봉이 모자라 fetch_history 가 None 을 준 사유(봉 수 · 첫 봉 날짜 · 상장일 · 문구)
 SKIP_FETCH_FAIL = "시세 수집 실패"   # scores.json skipped 사유: 응답 오류 · 쓸 종가 없음 · 그 밖의 예외
+
+# ── 지수와 종목의 기준일 맞춤 ────────────────────────────────
+# 야후 지수 일봉은 직전 세션의 종가가 비는 일이 잦다(한국은 0시부터 오전, 때로 오후까지). 날짜별 지수 종가를 scores.json
+# index_closes 에 쌓아 빈 날을 메우고, 각 행은 자기 마지막 봉 날짜의 지수 추세를 쓴다.
+INDEX_SYMBOL = {"kr": "^KS11", "us": "^GSPC"}   # 점수에 쓰는 지수(발굴 탭 gems_timing.INDEX 와 같다)
+INDEX_KEEP = 60              # index_closes 에 남기는 최근 세션 수
+INDEX_STORE = None           # {기호: {날짜: 종가}}. main 은 직전 scores.json 에서 넣는다. None = 아직 안 읽음({} 와 다르다)
+INDEX_CHARTS = None          # main 이 {} 로 켜면 지수 응답을 기호마다 한 번만 받는다(추세·카드·저장이 같은 계열)
+INDEX_DIAG = {}              # 시장 → {reason, raw_last}: index_trend 가 None 을 준 사유(data_quality 로 간다)
+LAG_CRITICAL_HOURS = 3       # 확정 세션 마감 뒤 이 시간이 지나도 종목 시세가 그 전 날짜면 치명
 
 def _tz(market):
     from zoneinfo import ZoneInfo
@@ -475,6 +485,7 @@ def fetch_history(sym, market, candle_days=120):
         "ohlc": ohlc[-candle_days:],
         "yahoo_name": (meta.get("shortName") or "").strip(),
         "last_ts": bars[-1][0],    # 마지막 '확정' 캔들 시각(역행 방지 가드용)
+        "dates": [_epoch_date(b[0], market) for b in bars[-30:]],   # 최근 30봉 날짜 — 지수에 '있어야 할 세션' 계산용
         "bars_52w": len(yr),       # 52주 고저를 잰 창(위 cutoff)의 확정 봉 수 — 신규 상장은 240봉보다 훨씬 적다
         "listed_ts": listed_ts,    # 야후 meta.firstTradeDate(초) — 상장 1년 미만 판정(listed_under_1y)용
         "listed_date": listed_date,  # 그 날짜(시장 현지 'YYYY-MM-DD'), 없으면 None
@@ -882,29 +893,36 @@ def stop_loss_gate(slp, market="kr"):
     if slp <= cap: return "warn", f"손절폭 {slp}% (경고)"
     return "over", f"손절폭 {slp}% ({cap}% 초과 — 과대)"
 
-def _index_series(res, market):
-    """지수 확정 봉 [(ts, o, h, l, c, v)]와 폴백 적용 여부.
-    장 마감 직후 마지막 일봉 close가 아직 null(미확정 표기)이면 meta.regularMarketPrice를 그 세션의
-    종가로 덧붙인다(지수값이 전일에 멈추던 버그 보정). 단, 그 세션이 '확정'(CONFIRMED)일 때만 —
-    장중에는 실시간 지수를 종가로 붙이지 않는다. 날짜 비교는 거래소 현지 시간대 기준
-    (예전엔 KST 고정이라 미국 지수에서 전일 종가가 새 거래일로 복제되기도 했음)."""
-    bars = _bars(res, market)
-    meta = res.get("meta", {})
-    rmp, rmt = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
-    if not (bars and rmp and rmp > 0 and rmt):
-        return bars, False
-    tz = _tz(market)
-    rd = datetime.datetime.fromtimestamp(rmt, tz).date()
-    ld = datetime.datetime.fromtimestamp(bars[-1][0], tz).date()
+def _index_series(res, market, stored=None, upto=None):
+    """지수 계열 [(날짜 'YYYY-MM-DD', o, h, l, c, 출처)](날짜순)과 야후 원본의 마지막 봉 날짜 raw_last. 날짜는 거래소 현지 기준.
+    출처: 'bar' 야후 확정 일봉 · 'store' index_closes 저장값 · 'meta' 개장 전 보정. 같은 날은 bar > store > meta.
+    · meta 보정: 장 마감 직후 마지막 일봉 close 가 아직 null(미확정 표기)이면 meta.regularMarketPrice 를 그 세션의 종가로
+      덧붙인다(지수값이 전일에 멈추던 버그 보정). 그 세션이 '확정'(CONFIRMED)일 때만 — 장중에는 실시간 지수를 종가로 붙이지
+      않는다(예전엔 KST 고정이라 미국 지수에서 전일 종가가 새 거래일로 복제되기도 했음).
+    · upto 뒤 날짜는 버린다(None 이면 그대로).
+    · raw_last: 종가가 null 인 봉과 meta 로 확인한 세션도 '있는 봉'으로 센다. 확정 세션 뒤(장중)는 세지 않는다."""
+    by_date = {_epoch_date(t, market): (o, h, l, c, "bar") for t, o, h, l, c, _v in _bars(res, market)}
+    yahoo_last = max(by_date) if by_date else None
+    for d, c in (stored or {}).items():
+        by_date.setdefault(d, (None, None, None, c, "store"))
     cut = CONFIRMED.get(market)
-    if cut is not None:
-        ok = ld < rd <= cut
-    else:   # 세션 판정 실패 시 종전 조건(마지막 원본 봉이 null)으로만 보정
-        raw = res["indicators"]["quote"][0]["close"]
-        ok = bool(raw) and raw[-1] is None and rd > ld
-    if ok:
-        return bars + [(rmt, None, None, None, rmp, None)], True
-    return bars, False
+    cut = cut.isoformat() if cut else None
+    meta = res.get("meta") or {}
+    rmp, rmt = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
+    meta_day = None
+    if yahoo_last and rmp and rmp > 0 and rmt:
+        rd = _epoch_date(rmt, market)
+        if cut is not None:
+            ok = yahoo_last < rd <= cut
+        else:   # 세션 판정 실패 시 종전 조건(마지막 원본 봉이 null)으로만 보정
+            closes = res["indicators"]["quote"][0]["close"]
+            ok = bool(closes) and closes[-1] is None and rd > yahoo_last
+        if ok:
+            meta_day = rd
+            by_date.setdefault(rd, (None, None, None, rmp, "meta"))
+    seen = [_epoch_date(t, market) for t in res.get("timestamp") or []] + [meta_day]
+    raw_last = max((d for d in seen if d and (cut is None or d <= cut)), default=None)
+    return [(d, *by_date[d]) for d in sorted(by_date) if upto is None or d <= upto], raw_last
 
 def _yf_chart(sym, tries=3, timeout=20):
     """Yahoo chart 결과(result[0]). 일시 오류(429·타임아웃 등)는 백오프 재시도 — 지수처럼
@@ -918,13 +936,78 @@ def _yf_chart(sym, tries=3, timeout=20):
             time.sleep(2 * (i + 1))
     raise last
 
-def index_trend(sym, market):
-    # v2.9: 시장지수 추세. 20일선 위/아래 + 20일선 기울기로 점수(0~15)·약세 게이트 산출.
+def _index_chart(sym):
+    """지수 chart 응답. INDEX_CHARTS 가 켜져 있으면(main) 기호마다 한 번만 받는다."""
+    if INDEX_CHARTS is None:
+        return _yf_chart(sym)
+    if sym not in INDEX_CHARTS:
+        INDEX_CHARTS[sym] = _yf_chart(sym)
+    return INDEX_CHARTS[sym]
+
+def _clean_store(x):
+    """index_closes 모양 {기호: {'YYYY-MM-DD': 양수 종가}}만 남긴다(날짜순). 그 밖의 값·깨진 모양은 버린다."""
+    out = {}
+    for sym, days in (x.items() if isinstance(x, dict) else ()):
+        if not isinstance(days, dict):
+            continue
+        good = {d: days[d] for d in sorted(k for k in days if isinstance(k, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", k))
+                if isinstance(days[d], (int, float)) and not isinstance(days[d], bool) and 0 < days[d] < float("inf")}
+        if good:
+            out[sym] = good
+    return out
+
+def _index_store():
+    """지수 저장소. main 을 거치지 않는 호출(발굴 탭)은 처음 한 번 현재 폴더의 scores.json 에서 읽는다(없거나 깨졌으면 빈 것)."""
+    global INDEX_STORE
+    if INDEX_STORE is None:
+        d = _load_json("scores.json")
+        INDEX_STORE = _clean_store(d.get("index_closes") if isinstance(d, dict) else None)
+    return INDEX_STORE
+
+def _expected_sessions(market, end, sessions=None, n=25):
+    """지수에 '있어야 할 세션' — end 까지 최근 n개. sessions(종목 다수가 봉을 가진 날짜)가 있으면 그것으로 센다.
+    거래소 달력은 없을 때만 쓴다(exchange_calendars 4.13.2 는 2026-06-03·07-17 한국 휴장을 모른다)."""
+    if sessions is not None:
+        days = sorted(d for d in sessions if d <= end)
+    else:
+        try:
+            import exchange_calendars as xc, pandas as pd
+            e = pd.Timestamp(end)
+            cal = xc.get_calendar(MARKET_CAL[market])
+            days = [s.date().isoformat() for s in cal.sessions_in_range(e - pd.Timedelta(days=60), e)]
+        except Exception:
+            days = []
+    return days[-n:]
+
+def _index_fail(market, reason, raw_last):
+    INDEX_DIAG[market] = {"reason": f"{reason} — 직전 데이터 유지", "raw_last": raw_last}
+    return None
+
+def index_trend(sym, market, upto=None, sessions=None, strict=False):
+    """v2.9: 시장지수 추세. 20일선 위/아래 + 20일선 기울기로 점수(0~15)·약세 게이트 산출.
+    · 계열 = 야후 확정 일봉 + index_closes 저장값 + 개장 전 meta 보정, upto(기본 확정 세션)까지. CONFIRMED 를 모르면
+      기본값으로는 자르지 않고, 마지막 날짜도 검사하지 않는다.
+    · strict(main): 마지막 날짜가 upto 에 닿지 못하면 None(직전 데이터 유지). 아니면(발굴 탭의 2인자 호출) 가진 봉으로
+      계산하고 trade_date 로 실제 기준일을 밝힌다.
+    · 최근 25세션의 빈 날은 있는 종가로 계산하고 missing 에 적는다. sessions 는 _expected_sessions 참고.
+    · None 이면 INDEX_DIAG[market] 에 사유와 raw_last 를 남긴다."""
+    INDEX_DIAG.pop(market, None)
+    cut = CONFIRMED.get(market)
+    if upto is None and cut is not None:
+        upto = cut.isoformat()
+    store = _index_store()          # try 밖에서 읽는다 — 읽기 쪽 오류를 '지수 수집 실패'로 삼키지 않게
+    raw_last = None
     try:
-        res = _yf_chart(sym)
-        bars, _ = _index_series(res, market)   # 확정 봉 + 마감 직후 미확정 일봉 폴백
-        cl = [b[4] for b in bars]
-        if len(cl) < 25: return None
+        res = _index_chart(sym)
+        pts, raw_last = _index_series(res, market, store.get(sym), upto)
+        last = pts[-1][0] if pts else None
+        if strict and cut is not None and last != upto:
+            has_bar = upto in [_epoch_date(t, market) for t in res.get("timestamp") or []]
+            why = "야후 빈 봉" if has_bar else "야후에 그날 봉 없음"
+            return _index_fail(market, f"지수 {upto} 종가 없음({why}, 저장값 없음)", raw_last)
+        cl = [p[4] for p in pts]
+        if len(cl) < 25:
+            return _index_fail(market, f"지수 일봉 부족({len(cl)}개)", raw_last)
         ma20 = sum(cl[-20:]) / 20
         ma20_prev = sum(cl[-25:-5]) / 20
         close = cl[-1]; rising = ma20 > ma20_prev; above = close > ma20
@@ -932,10 +1015,15 @@ def index_trend(sym, market):
         elif above:            sc, weak = 10, False
         elif rising:           sc, weak = 7,  False
         else:                  sc, weak = 3,  True
+        have = {p[0] for p in pts}
+        missing = [d for d in _expected_sessions(market, last, sessions) if pts[0][0] <= d < last and d not in have]
         return {"score": sc, "weak": weak, "above": above, "rising": rising,
-                "close": round(close, 2), "ma20": round(ma20, 1)}
+                "close": round(close, 2), "ma20": round(ma20, 1),
+                "trade_date": last,                                          # 이 추세의 기준일
+                "filled": [p[0] for p in pts[-25:] if p[5] == "store"],      # 저장값으로 메운 날
+                "missing": missing, "raw_last": raw_last}
     except Exception:
-        return None
+        return _index_fail(market, "지수 수집 실패", raw_last)
 
 # 유형별 기준점수 (보수적: B를 더 높게)
 PASS_CUT = 60       # (레거시 호환용 별칭)
@@ -1142,8 +1230,9 @@ def final_gate_v3(typ3, total, h, m, rec, slp, mkt_weak, up, disp, market="kr"):
     return "below", GATE_LABEL_V3["below"], "기준 미달"
 
 # ── 한 종목 ─────────────────────────────────────────────────
-def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False):
-    h = fetch_history(stock["ticker"], market)
+def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False, h=None):
+    if h is None:                                  # build_market 은 1단계에서 받은 히스토리를 넘긴다
+        h = fetch_history(stock["ticker"], market)
     if not h: return None
     if candles is not None and h.get("ohlc"):
         candles[stock["ticker"]] = h["ohlc"]
@@ -1322,29 +1411,102 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False):
     }
     return row
 
-def build_market(market, top, fx, inp, stocks=None, candles=None, mkt=None, report=None, universe=False):
-    """report(dict)를 주면 행이 만들어지지 않은 종목을 report['skipped'] 에 모은다(main → scores.json skipped):
-    {ticker, name, rank, bars, reason}. 확정 봉이 모자라면 HISTORY_SHORT 의 사유, 응답 오류·예외는 '시세 수집 실패'.
-    화면에는 순위 결번(06 → 08)으로만 보이던 종목이다. universe=True(main 만)는 실적 기간 낡음에 유니버스 기한을 쓴다."""
-    rows, skipped = [], []
-    for s in (stocks or fetch_ranking(market, top)):
-        HISTORY_SHORT.pop(s["ticker"], None)
-        rec = None
+def _row_date(h, market):
+    """히스토리의 마지막 확정 봉 날짜 'YYYY-MM-DD'(거래소 현지). 시각이 없으면 None."""
+    ts = h.get("last_ts")
+    return _epoch_date(ts, market) if ts else None
+
+def _majority_dates(hists):
+    """종목 절반 넘게 봉을 가진 날짜(날짜순). 'dates' 가 있는 히스토리가 없으면(발굴 시험의 가짜 등) None → 거래소 달력."""
+    lists = [set(h["dates"]) for h in hists if h.get("dates")]
+    if not lists:
+        return None
+    count = collections.Counter(d for days in lists for d in days)
+    return sorted(d for d, n in count.items() if n * 2 > len(lists))
+
+def _trends_by_date(market, hists, mkt, strict):
+    """build_market 2단계: 종목 마지막 봉 날짜별 지수 추세. returns (날짜 → 추세, report 에 넣을 값).
+    · 받은 mkt 를 그대로 쓰는 경우: trade_date 가 없거나(발굴 시험의 가짜 값), 날짜가 같고 missing 이 비었을 때.
+    · 그 밖은 index_trend(upto=그 날짜, sessions=종목 다수의 날짜)로 다시 계산한다.
+    · 다시 계산하지 못하면: strict 가 아니면 mkt. strict 면 기준일(종목이 가장 많은 날짜, 동률이면 늦은 날짜)은 시장 전체가
+      None(검증이 직전 데이터 유지), 소수 날짜는 기준일 추세를 쓴다(fallback)."""
+    dates = collections.Counter(d for d in (_row_date(h, market) for h in hists) if d)
+    base = max(dates, key=lambda d: (dates[d], d)) if dates else None
+    sessions = _majority_dates(hists)
+    info = {"base_date": base, "dates": dict(dates), "fallback": [], "diag": {}}
+    trends = {}
+    for d in sorted(dates, key=lambda d: (d != base, d)):          # 기준일 먼저
+        if mkt is not None and ("trade_date" not in mkt or (mkt["trade_date"] == d and not mkt.get("missing"))):
+            trends[d] = mkt
+            continue
         try:
-            r = build_row(s, market, fx, inp, candles, mkt, universe=universe)
-            if not r: rec = HISTORY_SHORT.get(s["ticker"]) or {}
+            t = index_trend(INDEX_SYMBOL[market], market, upto=d, sessions=sessions, strict=strict)
         except Exception as e:
-            print(f"  ! {s['ticker']}: {e}")
-            r, rec = None, {}                           # 예외는 봉 수 사유와 상관없이 시세 수집 실패
+            print(f"  ! 지수 추세 재계산 실패({market} {d}): {e}")
+            t = None
+        if t is None:
+            if not strict or (mkt is not None and mkt.get("trade_date") == d):
+                t = mkt
+            elif d != base:
+                t = trends[base]
+                info["fallback"].append(d)
+            else:
+                info["diag"] = dict(INDEX_DIAG.get(market) or {})
+                return {x: None for x in dates}, info
+        trends[d] = t
+    return trends, info
+
+def _trend_note(t):
+    """report['trends'] 한 칸(날짜별 추세의 요약)."""
+    if not t:
+        return None
+    return {"trade_date": t.get("trade_date"), "score": t.get("score"), "weak": t.get("weak"),
+            "filled": t.get("filled") or [], "missing": t.get("missing") or []}
+
+def build_market(market, top, fx, inp, stocks=None, candles=None, mkt=None, report=None, universe=False, strict=False):
+    """두 단계: 시세를 먼저 모두 받고, 행마다 자기 마지막 봉 날짜의 지수 추세로 만든다(_trends_by_date).
+    report(dict)를 주면 행이 만들어지지 않은 종목을 report['skipped'] 에 모은다(main → scores.json skipped):
+    {ticker, name, rank, bars, reason}. 확정 봉이 모자라면 HISTORY_SHORT 의 사유, 응답 오류·예외는 '시세 수집 실패'.
+    화면에는 순위 결번(06 → 08)으로만 보이던 종목이다. 같이 넣는 지수 값: mkt(market_trend 에 쓸 기준일 추세) · base_date ·
+    dates(날짜별 종목 수) · trends · fallback · raw_last · index_reason(추세를 못 만든 사유).
+    universe=True(main 만)는 실적 기간 낡음에 유니버스 기한을 쓴다. strict=True(main)는 지수 기준일을 못 맞추면 추세 없이 만든다."""
+    # mkt 없이 시작하면 부른 쪽 index_trend 가 None 을 준 사유가 남아 있을 수 있다 — 아래 재계산이 지우기 전에 옮겨 둔다.
+    first_diag = dict(INDEX_DIAG.get(market) or {}) if mkt is None else {}
+    rows, skipped, fetched = [], [], []
+    for s in (stocks or fetch_ranking(market, top)):              # 1단계: 시세
+        HISTORY_SHORT.pop(s["ticker"], None)
+        h, rec = None, {}
+        try:
+            h = fetch_history(s["ticker"], market)
+            if not h: rec = HISTORY_SHORT.get(s["ticker"]) or {}
+        except Exception as e:
+            print(f"  ! {s['ticker']}: {e}")                     # 예외는 봉 수 사유와 상관없이 시세 수집 실패
+        fetched.append((s, h, rec))
+        time.sleep(0.4)
+    hists = [h for _, h, _ in fetched if h]
+    trends, info = _trends_by_date(market, hists, mkt, strict) if hists else ({}, {})   # 2단계: 날짜별 지수
+    base = info.get("base_date")
+    base_mkt = trends[base] if base in trends else mkt
+    for s, h, rec in fetched:
+        r = None
+        if h:
+            try:
+                trend = trends.get(_row_date(h, market), base_mkt)
+                r = build_row(s, market, fx, inp, candles, trend, universe=universe, h=h)
+            except Exception as e:
+                print(f"  ! {s['ticker']}: {e}")
         if r:
             rows.append(r)
         else:
             skipped.append({"ticker": s["ticker"], "name": s.get("name"), "rank": s.get("rank"),
                             "bars": int(rec.get("bars") or 0), "reason": rec.get("reason") or SKIP_FETCH_FAIL})
             print(f"  · 행 없음 {s['ticker']}(시총 {s.get('rank')}): {skipped[-1]['reason']}")
-        time.sleep(0.4)
     if report is not None:
-        report["skipped"] = skipped
+        diag = info.get("diag") or first_diag
+        report.update(skipped=skipped, mkt=base_mkt, base_date=base, dates=info.get("dates", {}),
+                      trends={d: _trend_note(t) for d, t in trends.items()}, fallback=info.get("fallback", []),
+                      raw_last=(base_mkt or {}).get("raw_last") or diag.get("raw_last"),
+                      index_reason=None if base_mkt else diag.get("reason"))
     return rows
 
 INDICES = {
@@ -1352,28 +1514,34 @@ INDICES = {
     "us": [("S&P 500", "^GSPC"), ("나스닥", "^IXIC")],
 }
 
-def fetch_index(sym, market, candle_days=120):
+def fetch_index(sym, market, candle_days=120, upto=None):
+    """시황 카드와 지수 차트. index_trend 와 같은 계열(저장값 보충)을 같은 기준일(upto, 기본 확정 세션)까지 쓴다."""
+    store = _index_store()
+    cut = CONFIRMED.get(market)
+    if upto is None and cut is not None:
+        upto = cut.isoformat()
     try:
-        res = _yf_chart(sym)
-        bars, pended = _index_series(res, market)   # 확정 봉 + 마감 직후 미확정 일봉 폴백
-        cl = [b[4] for b in bars]
-        if len(cl) < 2: return None
-        ohlc = [[round(b[1], 2), round(b[2], 2), round(b[3], 2), round(b[4], 2)]
-                for b in bars if None not in (b[1], b[2], b[3])]
-        # 폴백으로 당일 종가를 덧붙인 경우, 일봉 OHLC(고·저)가 비어 있으므로 전일종가~현재가로 캔들 합성
-        if pended and ohlc:
-            prevc, last = cl[-2], cl[-1]
-            ohlc.append([round(prevc, 2), round(max(prevc, last), 2), round(min(prevc, last), 2), round(last, 2)])
-        return {"val": round(cl[-1], 2), "chg": round((cl[-1]-cl[-2])/cl[-2]*100, 2), "ohlc": ohlc[-candle_days:]}
+        pts, _ = _index_series(_index_chart(sym), market, store.get(sym), upto)
+        if len(pts) < 2: return None
+        ohlc = []
+        for i, (_d, o, h, l, c, src) in enumerate(pts):
+            if None not in (o, h, l):
+                ohlc.append([round(o, 2), round(h, 2), round(l, 2), round(c, 2)])
+            elif src != "bar" and i:     # 저장값·meta 로 메운 날: 일봉 고·저가 없어 전일 종가 → 종가로 캔들 합성
+                prevc = pts[i-1][4]
+                ohlc.append([round(prevc, 2), round(max(prevc, c), 2), round(min(prevc, c), 2), round(c, 2)])
+        last, prev = pts[-1][4], pts[-2][4]
+        return {"val": round(last, 2), "chg": round((last-prev)/prev*100, 2), "ohlc": ohlc[-candle_days:],
+                "trade_date": pts[-1][0]}
     except Exception:
         return None
 
-def market_brief(rows, market, idx_candles=None):
+def market_brief(rows, market, idx_candles=None, upto=None):
     idx = []
     for name, sym in INDICES.get(market, []):
-        d = fetch_index(sym, market)
+        d = fetch_index(sym, market, upto=upto)
         if d:
-            idx.append({"name": name, "val": d["val"], "chg": d["chg"]})
+            idx.append({"name": name, "val": d["val"], "chg": d["chg"], "trade_date": d["trade_date"]})
             if idx_candles is not None and d.get("ohlc"):
                 idx_candles[name] = d["ohlc"]
         time.sleep(0.3)
@@ -1381,6 +1549,30 @@ def market_brief(rows, market, idx_candles=None):
     up = sum(1 for c in chgs if c > 0); down = sum(1 for c in chgs if c < 0)
     avg = round(sum(chgs)/len(chgs), 2) if chgs else 0.0
     return {"indices": idx, "up": up, "down": down, "avg": avg, "n": len(chgs)}
+
+def merge_index_closes(store, charts):
+    """직전 index_closes 에 이번 실행의 지수 응답(charts {기호: chart result})을 합친다(main → scores.json index_closes).
+    확정 세션까지만 넣고, CONFIRMED 를 모르는 시장은 쓰지 않는다(장중 값이 남지 않게). 실제 일봉 종가가 저장값과 meta
+    보정값보다 앞서고, meta 보정값은 저장값이 없는 날에만 넣는다. 야후가 빼먹은 날은 남긴다. 최근 INDEX_KEEP 세션."""
+    out = _clean_store(store)
+    for market, pairs in INDICES.items():
+        cut = CONFIRMED.get(market)
+        for _name, sym in pairs:
+            res = (charts or {}).get(sym)
+            if cut is None or res is None:
+                continue
+            try:
+                pts, _ = _index_series(res, market, upto=cut.isoformat())
+            except Exception as e:
+                print(f"  ! 지수 종가 저장 건너뜀({sym}): {e}")
+                continue
+            days = dict(out.get(sym, {}))
+            for d, _o, _h, _l, c, src in pts:
+                if src == "bar" or d not in days:
+                    days[d] = round(c, 2)
+            if days:
+                out[sym] = {d: days[d] for d in sorted(days)[-INDEX_KEEP:]}
+    return out
 
 # ── 데이터 역행 방지 가드 ────────────────────────────────────
 # 야후 chart API가 간헐적으로(특히 미국장 마감 직후 20:4x UTC = KST 새벽 첫 실행 시간대)
@@ -1493,18 +1685,54 @@ def _repair_indices(data, candles_data, old, old_candles, mk):
     data["market"][mk] = mb
     return missing
 
+def _hours_since_close(mk, session, now=None):
+    """session(확정 세션 날짜) 장 마감에서 now(기본 지금)까지 지난 시간. 판정할 수 없으면 None."""
+    try:
+        import exchange_calendars as xc, pandas as pd
+        close = xc.get_calendar(MARKET_CAL[mk]).session_close(pd.Timestamp(session))
+        return ((now if now is not None else pd.Timestamp.now(tz="UTC")) - close).total_seconds() / 3600
+    except Exception:
+        return None
+
+def _index_date_notes(mk, rep, guarded, now=None):
+    """지수·종목 기준일 사유 [(메시지, 치명 여부)]. rep = build_market(report=) 의 report, guarded = 역행 가드가 되돌린 시장."""
+    notes = []
+    used = [t for t in (rep.get("trends") or {}).values() if t]
+    filled = sorted({d for t in used for d in t["filled"]})
+    missing = sorted({d for t in used for d in t["missing"]})
+    if filled:
+        notes.append((f"지수 빈 봉 {'·'.join(filled)} 저장값으로 보충", False))
+    if missing:
+        notes.append((f"지수 중간 빈 날 {'·'.join(missing)} — 있는 종가로 계산", False))
+    for d in rep.get("fallback") or []:
+        notes.append((f"지수 {d} 추세 계산 실패 — {rep.get('base_date')} 추세로 계산", False))
+    dates = rep.get("dates") or {}
+    if len(dates) > 1:
+        parts = ", ".join(f"{d[5:7]}/{d[8:]} {n}종목" for d, n in sorted(dates.items(), reverse=True))
+        notes.append((f"종목 시세 날짜 {len(dates)}개({parts}) — 날짜별 지수로 계산", False))
+    # 종목 시세 지연: 지수 원본에 더 늦은 봉이 있을 때만(달력이 휴장을 거래일로 알아 생기는 가짜 지연 제외).
+    # 역행 가드가 되돌린 시장은 직전 행을 그대로 내므로 지연이 화면에 나가지 않는다 — 건너뛴다.
+    conf, base, raw = CONFIRMED.get(mk), rep.get("base_date"), rep.get("raw_last")
+    if conf and base and raw and not guarded and base < conf.isoformat() and raw > base:
+        n = _sessions_behind(mk, datetime.date.fromisoformat(base), conf) or 1
+        since = _hours_since_close(mk, conf, now)
+        notes.append((f"종목 시세 {n}세션 지연(확정 {conf:%m/%d}, 시세 {base[5:7]}/{base[8:]})",
+                      since is not None and since >= LAG_CRITICAL_HOURS))
+    return notes
+
 def validate_output(data, candles_data, old, old_candles, top, extra, fresh):
     quality, critical, warnings = {}, [], []
     for mk, g in _GUARD.items():
         rows = data.get(mk) or []
         n = len(rows)
         fr = fresh.get(mk) or {}
+        rep = (extra.get("market_report") or {}).get(mk) or {}     # build_market(report=) 의 지수 기준일 정보
         hard, soft = [], []                     # soft: (메시지, 치명 여부)
         # ① 출력 자체 검사(가드 반영 후) — 하드면 직전 데이터로 복원
         if n < 0.8 * top:
             hard.append(f"출력 행 수 {n}/{top}")
         if not (data.get("market_trend") or {}).get(mk):
-            hard.append("시장지수 추세 없음(점수 입력)")
+            hard.append(rep.get("index_reason") or "시장지수 추세 없음(점수 입력)")
         if n:
             bad = sum(1 for r in rows if (r.get("stop_loss_pct") or 0) >= 50)
             if bad > 0.2 * n:
@@ -1539,6 +1767,7 @@ def validate_output(data, candles_data, old, old_candles, top, extra, fresh):
             soft.append((f"데이터 {behind}세션 지연(확정 {CONFIRMED.get(mk)})", True))
         if (data.get("stale_guard") or {}).get(mk):
             soft.append(("역행 가드 발동 — 직전 데이터 유지", False))
+        soft += _index_date_notes(mk, rep, bool((data.get("stale_guard") or {}).get(mk)), extra.get("now"))
         # ⑤ 실적 기간 낡음(4번) — 비치명 경고만(실패 메일·critical 에 넣지 않는다). 최종 행(복원 반영)으로 센다.
         stale = [str(r.get("ticker")) for r in (data.get(mk) or []) if isinstance(r, dict) and r.get("fund_stale") is True]
         if stale:
@@ -1569,10 +1798,13 @@ def _carry_universe(old, mk, top):
             for i, r in enumerate(rows[:top]) if r.get("ticker")]
 
 def main():
+    global INDEX_STORE, INDEX_CHARTS
     top = int(os.environ.get("SCORE_TOP", "50"))
     old = _load_json("scores.json") or {}          # 이월·가드·헬스 누적의 기준
     old_candles = _load_json("candles.json") or {}
     today = _today_kst()
+    INDEX_STORE = _clean_store(old.get("index_closes"))   # 지수 날짜별 종가(직전 파일) — 야후의 빈 봉을 메운다
+    INDEX_CHARTS = {}                                     # 지수 응답은 기호마다 한 번만(추세·시황 카드·저장이 같은 계열)
 
     # 시장별 마지막 확정 세션 — 이보다 뒤 날짜의 봉(장중 미확정)은 종목·지수·수급 모두에서 제외
     session = {}
@@ -1637,9 +1869,10 @@ def main():
     flow_status = foreign_flow_fallback(kr_stocks, inp, kr_flow)
 
     candles = {}  # 캔들차트용 종목 OHLC 모음 (candles.json)
-    kr_mkt = index_trend("^KS11", "kr")   # v2.9: 시장지수 추세(코스피) — A 시장약세 게이트·B 시장안정 입력
-    kr_rep, us_rep = {}, {}               # 행이 만들어지지 않은 종목(scores.json skipped)
-    kr_rows = build_market("kr", top, fx, inp, stocks=kr_stocks, candles=candles, mkt=kr_mkt, report=kr_rep, universe=True)
+    kr_mkt = index_trend(INDEX_SYMBOL["kr"], "kr", strict=True)   # v2.9: 시장지수 추세(코스피) — A 시장약세 게이트·B 시장안정 입력
+    kr_rep, us_rep = {}, {}               # 행이 만들어지지 않은 종목(scores.json skipped)·지수 기준일(행마다 자기 날짜)
+    kr_rows = build_market("kr", top, fx, inp, stocks=kr_stocks, candles=candles, mkt=kr_mkt, report=kr_rep, universe=True,
+                           strict=True)
 
     # 미국 종목: 랭킹 → 영업이익 YoY(야후, CSV 수동값은 덮어씀) → 이월
     us_stocks = fetch_ranking("us", top)
@@ -1659,11 +1892,13 @@ def main():
     if us_carry:
         print(f"펀더 이월: 미국 {us_carry}종목 직전값 사용")
 
-    us_mkt = index_trend("^GSPC", "us")   # v2.9: 시장지수 추세(S&P500)
-    us_rows = build_market("us", top, fx, inp, stocks=us_stocks, candles=candles, mkt=us_mkt, report=us_rep, universe=True)
+    us_mkt = index_trend(INDEX_SYMBOL["us"], "us", strict=True)   # v2.9: 시장지수 추세(S&P500)
+    us_rows = build_market("us", top, fx, inp, stocks=us_stocks, candles=candles, mkt=us_mkt, report=us_rep, universe=True,
+                           strict=True)
     print("시황 지수 수집 중…")
     idx_candles = {}  # 캔들차트용 지수 OHLC 모음
-    market = {"kr": market_brief(kr_rows, "kr", idx_candles), "us": market_brief(us_rows, "us", idx_candles)}
+    market = {"kr": market_brief(kr_rows, "kr", idx_candles, upto=kr_rep.get("base_date")),
+              "us": market_brief(us_rows, "us", idx_candles, upto=us_rep.get("base_date"))}
 
     # 휴장일 감지 → 갱신 시각 옆 안내 + 구조화 필드
     kr_closed, kr_hol, us_closed, us_hol = holiday_status()
@@ -1688,12 +1923,14 @@ def main():
         "kr_closed": kr_closed, "kr_holiday": kr_hol,
         "us_closed": us_closed, "us_holiday": us_hol,
         "score_version": "v3.1",
-        "market_trend": {"kr": kr_mkt, "us": us_mkt},
+        "market_trend": {"kr": kr_rep.get("mkt"), "us": us_rep.get("mkt")},   # 종목 기준일의 추세(trade_date)
         "market": market,
         "kr": kr_rows,
         "us": us_rows,
         # 순위에 있었지만 행이 만들어지지 않은 종목 [{ticker, name, rank, bars, reason}] — 화면 '순위에서 빠진 종목' 줄
         "skipped": {"kr": kr_rep.get("skipped", []), "us": us_rep.get("skipped", [])},
+        # 지수 날짜별 종가(지수 4개, 최근 60세션) — 다음 실행이 야후의 빈 봉을 메운다. 시장이 복원된 실행에서도 남는다.
+        "index_closes": merge_index_closes(old.get("index_closes"), INDEX_CHARTS),
     }
     # 캔들차트용 데이터 — 지연 로드용 별도 파일(용량 절약 위해 압축 저장)
     candles_data = {"as_of": stamp, "stocks": candles, "indices": idx_candles}
@@ -1706,7 +1943,8 @@ def main():
                                          {"ranking_source": ranking_source, "fx_source": fx_source,
                                           "foreign_flow_status": flow_status,
                                           "dart_expected": bool(os.environ.get("DART_API_KEY")),
-                                          "dart_filled": dart_filled}, fresh)
+                                          "dart_filled": dart_filled,
+                                          "market_report": {"kr": kr_rep, "us": us_rep}}, fresh)
     # 각 시장 데이터가 실제로 가리키는 거래일(가드·복원 반영 후)
     data["trade_date"] = {mk: (lambda d: d.isoformat() if d else None)(_trade_date(_last_ts(data.get(mk)), mk))
                           for mk in ("kr", "us")}

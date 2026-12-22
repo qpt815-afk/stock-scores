@@ -58,9 +58,10 @@ import lint_copy  # noqa: E402
 from screener import copy_guard  # noqa: E402
 
 PROTECTED = ("scores.json", "candles.json", "inputs.csv")
-ENGINE_GLOBALS = ("CONFIRMED", "INPUT_ISSUES", "HISTORY_SHORT")   # 시험마다 되돌릴 engine 모듈 전역
+ENGINE_GLOBALS = ("CONFIRMED", "INPUT_ISSUES", "HISTORY_SHORT", "INDEX_DIAG", "INDEX_STORE", "INDEX_CHARTS")   # 시험마다 되돌릴 전역
 READS_SCORES = ("_load_json", "main")              # 불리면 예외: scores.json·candles.json 을 읽는 함수
 _REAL_MAIN = engine.main                           # import 때의 진짜 main. 부르지 않고, 막기가 빠졌는지 볼 때만 쓴다
+_REAL_LOAD_JSON = engine._load_json                # 1번 발굴 경로 시험만 임시 폴더에서 다시 쓴다
 _MODULE_PATCHES = []
 _REPO_HASHES = {}
 
@@ -133,11 +134,21 @@ def _guarded_load_inputs(orig):
     return load_inputs
 
 
+_UNKNOWN_URLS = []                                 # 가짜 응답이 없던 요청(시험이 끝날 때 EngineCase 가 본다)
+
+
+def _unknown_url(url):
+    """가짜 대역이 모르는 주소를 받았다. engine 의 except 가 이 예외를 삼켜도 시험이 실패하도록 주소를 적어 둔다."""
+    _UNKNOWN_URLS.append(url)
+    raise AssertionError(f"test_dev_engine: 가짜 응답이 없는 요청: {url}")
+
+
 class EngineCase(unittest.TestCase):
     """engine 시험의 공통 격리. 하위 클래스가 setUp 을 덮으면 super().setUp() 을 먼저 부른다."""
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(self._no_unknown_urls, len(_UNKNOWN_URLS))
         for name in ENGINE_GLOBALS:
             if hasattr(engine, name):
                 obj = getattr(engine, name)
@@ -155,6 +166,11 @@ class EngineCase(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         return new
+
+    def _no_unknown_urls(self, start):
+        seen = sorted(set(_UNKNOWN_URLS[start:]))
+        del _UNKNOWN_URLS[start:]
+        self.assertEqual(seen, [], "가짜 응답이 없는 요청이 있었다")
 
 
 # ── 가짜 야후 일봉 ───────────────────────────────────────────────────────────
@@ -212,7 +228,7 @@ class FakeHTTP:
     def get(self, url, headers=None, timeout=None, **_kwargs):
         self.urls.append(url)
         if url not in self.routes:
-            raise AssertionError(f"test_dev_engine: 가짜 응답이 없는 요청: {url}")
+            _unknown_url(url)
         return _Resp(self.routes[url])
 
 
@@ -417,12 +433,29 @@ class HarnessTest(EngineCase):
         # assertNotIn(…, os.environ) 은 실패하면 환경 전체(다른 비밀 값 포함)를 찍는다. 있는지만 본다.
         self.assertFalse("DART_API_KEY" in os.environ, "DART_API_KEY 가 시험 환경에 남아 있다(값은 찍지 않음)")
 
+    def test_swallowed_unknown_url_still_fails_the_test(self):
+        # engine 은 요청 오류를 except 로 삼키는 곳이 많다. 가짜 응답이 빠진 시험이 '수집 실패' 갈래를 타고 통과하면 안 된다.
+        class Swallows(EngineCase):
+            def runTest(self):
+                for fake in (FakeHTTP({}), FakeFlowHTTP({}), FakeFundHTTP()):
+                    with contextlib.suppress(Exception):
+                        fake.get(f"https://example.invalid/{type(fake).__name__}")
+
+        result = unittest.TestResult()
+        Swallows().run(result)
+        self.assertEqual((result.testsRun, len(result.failures), result.errors), (1, 1, []))
+        for name in ("FakeHTTP", "FakeFlowHTTP", "FakeFundHTTP"):
+            self.assertIn(f"https://example.invalid/{name}", result.failures[0][1])
+
     def test_engine_globals_are_restored(self):
         before = {n: copy.deepcopy(getattr(engine, n)) for n in ENGINE_GLOBALS}
         ids = {n: id(getattr(engine, n)) for n in ENGINE_GLOBALS}
         engine.CONFIRMED["kr"] = D_LAST                  # 제자리 변경
         engine.INPUT_ISSUES.append("시험")
         engine.HISTORY_SHORT["000001.KS"] = {"bars": 3}
+        engine.INDEX_DIAG["kr"] = {"reason": "시험"}
+        engine.INDEX_STORE = {"^KS11": {}}               # None(아직 안 읽음) → 다시 None 으로
+        engine.INDEX_CHARTS = {}
         engine.CONFIRMED = {"us": D_LAST}                # 다시 묶기
         engine.INPUT_ISSUES = ["다시 묶은 값"]
         engine.HISTORY_SHORT = {"다시 묶은 값": {}}
@@ -928,6 +961,7 @@ class ShortHistoryCase(EngineCase):
 
     def setUp(self):
         super().setUp()
+        engine.INDEX_STORE = {}                    # 1번: 지수 저장소는 시험이 넣는다(빈 것)
         engine.CONFIRMED = {"kr": D_LAST, "us": US_LAST}
         self.patch(engine, "datetime", windows_like_datetime())          # 1970년 전 상장일도 윈도우처럼 다룬다
 
@@ -1077,7 +1111,8 @@ class SkippedMarketTest(ShortHistoryCase):
                 engine.YF.format(sym="ANT"): yahoo_chart_on(ANT_DATES, ANT_CLOSES, "us", bar_ts(ANT_DATES[0], "us")),
                 engine.YF.format(sym="TSTF"): OSError("시험: 야후 응답 없음"),
                 engine.YF.format(sym="TSTZ"): empty,
-                engine.YF.format(sym="TSTQ"): yahoo_chart_on(ANT_DATES[-5:], ANT_CLOSES[-5:], "us", FTD_1962)}
+                engine.YF.format(sym="TSTQ"): yahoo_chart_on(ANT_DATES[-5:], ANT_CLOSES[-5:], "us", FTD_1962),
+                **index_routes("us")}
 
     def test_skipped_entries(self):
         # 계획서 3번 시험 1: 종가 19개 → 행이 없고 skipped 에 티커·이름·순위·봉 수·사유. 시세 수집 실패도 사유 '시세 수집 실패'.
@@ -1856,6 +1891,7 @@ class AMaxScoreTest(EngineRowCase):
 
     def index_trend_on(self, closes):
         """가짜 지수 일봉으로 index_trend 를 돌린다(한국 지수 기호, 확정 세션 D_LAST)."""
+        engine.INDEX_STORE = {}                    # 1번: 지수 저장소는 시험이 넣는다(빈 것)
         sym = "^KS11"
         http = FakeHTTP({engine.YF.format(sym=sym): yahoo_chart(closes)})
         self.patch(engine.requests, "get", http.get)
@@ -2045,7 +2081,7 @@ class FakeFlowHTTP(FakeHTTP):
     def get(self, url, headers=None, timeout=None, **_kwargs):
         self.urls.append(url)
         if url not in self.routes:
-            raise AssertionError(f"test_dev_engine: 가짜 응답이 없는 요청: {url}")
+            _unknown_url(url)
         return _FlowResp(self.routes[url])
 
 
@@ -2625,7 +2661,7 @@ class FakeFundHTTP:
             return _FlowResp(self.dart.get(key, self.dart_default))
         self.calls.append((url, p))
         if url not in self.routes:
-            raise AssertionError(f"test_dev_engine: 가짜 응답이 없는 요청: {url}")
+            _unknown_url(url)
         return _FlowResp(self.routes[url])
 
     def dart_slots(self, corp):
@@ -2643,6 +2679,7 @@ class FundCase(EngineCase):
 
     def setUp(self):
         super().setUp()
+        engine.INDEX_STORE = {}                    # 1번: 지수 저장소는 시험이 넣는다(빈 것)
         engine.CONFIRMED = {"kr": D_LAST, "us": US_LAST}
         self.patch(dart, "date", fixed_date_class(DART_TODAY))
         self.patch(dart, "load_corp_map", lambda key: dict(CORP))
@@ -3170,7 +3207,7 @@ class FundRowTest(FundCase):
                                    ("정상", {"kr": D_LAST, "us": US_LAST}, ["000157.KS"])):
             with self.subTest(case=label):
                 engine.CONFIRMED = conf
-                self.serve(routes={engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in odd})
+                self.serve(routes={**{engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in odd}, **index_routes("kr")})
                 rep = {}
                 rows = engine.build_market("kr", len(stocks), 1450.0, copy.deepcopy(odd), stocks=stocks, candles={}, mkt=None,
                                            report=rep)
@@ -3243,7 +3280,7 @@ class FundRowTest(FundCase):
         self.need_kw(engine.build_market, "universe")
         engine.CONFIRMED = {"kr": D_LAST, "us": US_STALE_DAY}
         inp = {"000131.KS": dict(DART_H1, op_profit_yoy=5.0, foreign_flow="buy"), "NVDA": dict(NVDA_FRESH)}
-        self.serve(routes={engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in inp})
+        self.serve(routes={**{engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in inp}, **index_routes("kr", "us")})
         got = {}
         for uni in (True, False):
             for market, t in (("kr", "000131.KS"), ("us", "NVDA")):
@@ -3359,7 +3396,7 @@ class FundConfirmedNoneTest(FundCase):
         self.carry(kr, inp, None, origins=("dart",), universe=True)
         self.carry(us, inp, None, universe=True)
         self.assertEqual({t: bool(inp[t].get("fund_refetch")) for t in inp}, {"000131.KS": False, "000132.KS": True, "NVDA": False})
-        self.serve(routes={engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in inp})
+        self.serve(routes={**{engine.YF.format(sym=t): yahoo_chart(UPTREND) for t in inp}, **index_routes("kr", "us")})
         self.need_kw(engine.build_market, "universe")
         rep_k, rep_u = {}, {}
         kr_rows = engine.build_market("kr", 2, 1450.0, inp, stocks=kr, candles={}, mkt=None, report=rep_k, universe=True)
@@ -4072,6 +4109,547 @@ class FundBasisScreenTest(BasisCase):
                     self.assertEqual(copy_guard.find_words(line), [], line)
                     self.assertIsNone(RANK_WORD.search(line), line)
                     self.assertEqual([w for w in ("최고", "상승", "수익률", "상승률", "−") if w in line], [], line)
+
+
+# ── 1번 지수·종목 기준일 어긋남 (계획서 1번 · 결정 J1) ──────────────────────────────────
+# 지수 종가는 2026-12-17 22:28 KST 에 받은 야후 1년 일봉의 실제 값(둘째 자리 반올림)이다. 빈 날의 가짜 응답은 12/18 관측 모양을
+# 따른다: 봉(타임스탬프)은 남고 종가만 null(시가·고가·저가·거래량은 남음), meta 에는 정규장 값이 그대로 있다.
+KS11 = {
+    "2026-11-02": 5859.08, "2026-11-03": 5648.79, "2026-11-04": 5683.8, "2026-11-05": 5383.8, "2026-11-06": 5059.69,
+    "2026-11-09": 5018.85, "2026-11-10": 5239.13, "2026-11-11": 5375.36, "2026-11-12": 5342.73, "2026-11-13": 5290.53,
+    "2026-11-16": 5100.5, "2026-11-17": 4968.48, "2026-11-18": 5067.44, "2026-11-19": 5137.89, "2026-11-20": 4869.96,
+    "2026-11-23": 4708.54, "2026-11-24": 5006.03, "2026-11-25": 4697.51, "2026-11-26": 4711.21, "2026-11-27": 4915.68,
+    "2026-11-30": 5221.17, "2026-12-01": 5284.58, "2026-12-02": 5348.86, "2026-12-03": 5518.27, "2026-12-04": 5241.55,
+    "2026-12-07": 5223.94, "2026-12-08": 5328.41, "2026-12-09": 5260.88, "2026-12-10": 5351.09, "2026-12-11": 5064.32,
+    "2026-12-14": 5131.24, "2026-12-15": 5010.04, "2026-12-16": 5039.69, "2026-12-17": 5153.66}
+KQ11 = {"2026-12-08": 729.53, "2026-12-09": 724.63, "2026-12-10": 733.78, "2026-12-11": 707.88, "2026-12-14": 734.17,
+        "2026-12-15": 740.52, "2026-12-16": 732.52}
+GSPC = {
+    "2026-11-02": 7541.4, "2026-11-03": 7568.92, "2026-11-04": 7688.62, "2026-11-05": 7353.73, "2026-11-06": 7376.86,
+    "2026-11-09": 7549.94, "2026-11-10": 7520.93, "2026-11-11": 7619.38, "2026-11-12": 7592.4, "2026-11-13": 7561.67,
+    "2026-11-16": 7416.59, "2026-11-17": 7340.53, "2026-11-18": 7323.63, "2026-11-19": 7175.83, "2026-11-20": 6910.39,
+    "2026-11-23": 7237.17, "2026-11-24": 7201.09, "2026-11-25": 7182.78, "2026-11-27": 7297.49, "2026-11-30": 7344.73,
+    "2026-12-01": 7404.2, "2026-12-02": 7401.26, "2026-12-03": 7405.98, "2026-12-04": 7297.07, "2026-12-07": 7222.54,
+    "2026-12-08": 7257.08, "2026-12-09": 7258.07, "2026-12-10": 7046.57, "2026-12-11": 7066.17, "2026-12-14": 6984.58,
+    "2026-12-15": 6893.46, "2026-12-16": 6974.08}
+INDEX_BLANK_1215 = "지수 2026-12-15 종가 없음(야후 빈 봉, 저장값 없음) — 직전 데이터 유지"
+LAG_US = "종목 시세 1세션 지연(확정 12/16, 시세 12/15)"
+LAG_KR = "종목 시세 1세션 지연(확정 12/15, 시세 12/14)"
+# 달력(exchange_calendars 4.13.2)이 모르는 2026-06-03 한국 휴장을 넣은 4~6월 가짜 거래일
+JUNE_HOLIDAYS = frozenset(datetime.date(*t) for t in ((2026, 5, 1), (2026, 5, 5), (2026, 5, 25), (2026, 6, 3)))
+
+
+def _day(s):
+    return datetime.date.fromisoformat(s)
+
+
+def kst(s):
+    return datetime.datetime.fromisoformat(s).replace(tzinfo=engine.KST)
+
+
+def ny(s):
+    return datetime.datetime.fromisoformat(s).replace(tzinfo=NY)
+
+
+def june_table(last):
+    return {d.isoformat(): 5000.0 + i for i, d in enumerate(weekdays(datetime.date(2026, 4, 1), _day(last), JUNE_HOLIDAYS))}
+
+
+def idx_chart(closes, market, last, null=(), drop=(), meta=None):
+    """지수 chart 응답: closes 의 last 까지. null 날은 봉은 있고 종가만 비고, drop 날은 봉이 아예 없다.
+    meta = (regularMarketTime 시각, regularMarketPrice) — 없으면 그 값이 없는 응답."""
+    days = sorted(d for d in closes if d <= last and d not in drop)
+    vals = [closes[d] for d in days]
+    quote = {"open": list(vals), "high": [round(v * 1.005, 2) for v in vals], "low": [round(v * 0.995, 2) for v in vals],
+             "close": [None if d in null else closes[d] for d in days], "volume": [400_000] * len(days)}
+    m = {"shortName": "TEST"}
+    if meta:
+        m.update(regularMarketTime=int(meta[0].timestamp()), regularMarketPrice=meta[1])
+    return {"chart": {"result": [{"meta": m, "timestamp": [bar_ts(_day(d), market) for d in days],
+                                  "indicators": {"quote": [quote]}}]}}
+
+
+def index_routes(*markets):
+    """build_market(mkt=None) 이 종목 날짜의 지수 추세를 다시 계산하며 받는 지수 응답 {주소: 응답}(1번)."""
+    charts = {"kr": ("^KS11", KS11), "us": ("^GSPC", GSPC)}
+    return {engine.YF.format(sym=charts[m][0]): idx_chart(charts[m][1], m, "2026-12-16") for m in markets}
+
+
+def raw(payload):
+    return payload["chart"]["result"][0]
+
+
+def trading_days(table, last, n):
+    """table(실제 거래일)의 last 까지 n개 — 모자라면 그 앞은 평일로 채운다(지수의 '있어야 할 세션'과 날짜가 맞게)."""
+    days = sorted(_day(d) for d in table if d <= last)[-n:]
+    d = days[0] - datetime.timedelta(days=1)
+    while len(days) < n:
+        if d.weekday() < 5:
+            days.insert(0, d)
+        d -= datetime.timedelta(days=1)
+    return days
+
+
+def stock_chart(table, market, last, null_last=False):
+    """유형 A(UPTREND) 종목 응답 — last 까지. null_last 면 last 봉은 남고 종가만 null(12/18 관측 모양)."""
+    payload = yahoo_chart_on(trading_days(table, last, len(UPTREND)), UPTREND, market)
+    if null_last:
+        raw(payload)["indicators"]["quote"][0]["close"][-1] = None
+    return payload
+
+
+class IndexCase(EngineCase):
+    """1번 시험 공통: 가짜 지수·종목 응답, 확정 세션, 직접 넣는 지수 저장소(기본은 빈 것)."""
+
+    CARDS = {"kr": ("코스피", "코스닥"), "us": ("S&P 500", "나스닥")}
+
+    def setUp(self):
+        super().setUp()
+        engine.CONFIRMED = {"kr": D_LAST, "us": US_LAST}
+        self.store({})
+
+    def store(self, value):
+        p = mock.patch.object(engine, "INDEX_STORE", value, create=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def serve(self, routes):
+        """routes = {기호: 응답}."""
+        http = FakeHTTP({engine.YF.format(sym=s): p for s, p in routes.items()})
+        self.patch(engine.requests, "get", http.get)
+        return http
+
+    def need(self, name):
+        fn = getattr(engine, name, None)
+        if fn is None:
+            self.fail(f"engine.{name} 이 없다(계획서 1번)")
+        return fn
+
+    def need_params(self, fn, *names):
+        have = inspect.signature(fn).parameters
+        missing = [n for n in names if n not in have]
+        if missing:
+            self.fail(f"engine.{fn.__name__} 에 {'·'.join(missing)} 인자가 없다(계획서 1번)")
+
+    @staticmethod
+    def strict_kw(fn):
+        """main 처럼 strict=True. 인자가 없는 수정 전 코드는 그대로 불러 값 비교에서 실패하게 한다."""
+        return {"strict": True} if "strict" in inspect.signature(fn).parameters else {}
+
+    def stocks(self, market, groups, table, null_last=False):
+        """groups = [(마지막 봉 날짜, 종목 수)] → (stocks, {티커: 응답}, inp)."""
+        stocks, routes, inp = [], {}, {}
+        for last, n in groups:
+            for _ in range(n):
+                i = len(stocks)
+                t = f"{300 + i:06d}.KS" if market == "kr" else f"TSX{i:02d}"
+                stocks.append({"rank": i + 1, "name": t, "ticker": t})
+                routes[t] = stock_chart(table, market, last, null_last)
+                inp[t] = ShortHistoryCase.inp_for(t, market)
+        return stocks, routes, inp
+
+    def market(self, market, stocks, inp, mkt, **kw):
+        rep = {}
+        rows = engine.build_market(market, len(stocks), 1450.0, inp, stocks=stocks, candles={}, mkt=mkt, report=rep, **kw)
+        return rows, rep
+
+    def checked(self, market, rows, rep, old_rows=None, now=None):
+        """main 처럼 data → 역행 가드 → 출력 검증. 다른 시장은 정상 50행. → (data, 그 시장 data_quality, health.critical)."""
+        other = "us" if market == "kr" else "kr"
+        cards = {m: {"indices": [{"name": n} for n in names]} for m, names in self.CARDS.items()}
+        mt = dict(SkippedRestoreTest.MT)
+        other_rows = _rows(other, engine.CONFIRMED.get(other) or US_LAST, 50)
+        if old_rows is None:                                  # 직전 파일은 일주일 앞 — 역행 가드가 돌지 않는다
+            last = _day(engine._epoch_date(max(r["last_ts"] for r in rows), market))
+            old_rows = _rows(market, last - datetime.timedelta(days=7), 50)
+        data = {market: rows, other: other_rows, "market": copy.deepcopy(cards),
+                "market_trend": {market: rep.get("mkt"), other: dict(mt)}, "skipped": {"kr": [], "us": []}}
+        old = {market: old_rows, other: copy.deepcopy(other_rows), "market": copy.deepcopy(cards),
+               "market_trend": {"kr": dict(mt), "us": dict(mt)}}
+        import pandas as pd
+        extra = {"ranking_source": {"kr": "live", "us": "live"}, "fx_source": "live", "foreign_flow_status": "ok",
+                 "dart_expected": False, "dart_filled": 0, "market_report": {market: rep},
+                 "now": now if now is not None else pd.Timestamp("2026-12-16 00:00", tz="UTC")}
+        fresh = engine.fresh_summary(data, 50)
+        data, cd = engine.apply_regression_guard(data, {"stocks": {}, "indices": {}}, old, {"stocks": {}, "indices": {}})
+        data, _ = engine.validate_output(data, cd, old, {"stocks": {}, "indices": {}}, 50, extra, fresh)
+        return data, data["data_quality"][market], data["health"]["critical"]
+
+
+class IndexTrendDateTest(IndexCase):
+    """index_trend: 계열 = 야후 일봉 + 저장값 + 개장 전 meta 보정, upto(기본 확정 세션)에서 자른다. 새 키 trade_date·filled·
+    missing·raw_last, 못 만들면 사유를 INDEX_DIAG 에."""
+
+    KEYS = ("trade_date", "close", "ma20", "score", "weak")
+
+    def blank_1215(self):
+        # 12/15 종가만 빈 응답을 12/16 10:00 KST(장중)에 받았다. 12/16 장중 봉은 확정 세션(12/15) 뒤라 버려진다.
+        return idx_chart(KS11, "kr", "2026-12-16", null=("2026-12-15",), meta=(kst("2026-12-16T10:00"), 5030.0))
+
+    def test_store_fills_the_blank_previous_close(self):
+        engine.CONFIRMED = {"kr": D_LAST}
+        self.store({"^KS11": {"2026-12-15": 5010.04}})
+        self.serve({"^KS11": self.blank_1215()})
+        out = engine.index_trend("^KS11", "kr")
+        self.assertEqual({k: out.get(k) for k in self.KEYS},
+                         {"trade_date": "2026-12-15", "close": 5010.04, "ma20": 5104.9, "score": 3, "weak": True})
+        self.assertEqual((out.get("filled"), out.get("missing"), out.get("raw_last")), (["2026-12-15"], [], "2026-12-15"))
+
+    def test_strict_without_a_value_returns_none_and_records_why(self):
+        self.need_params(engine.index_trend, "strict")
+        engine.CONFIRMED = {"kr": D_LAST}
+        self.serve({"^KS11": self.blank_1215()})
+        self.assertIsNone(engine.index_trend("^KS11", "kr", strict=True))
+        self.assertEqual(engine.INDEX_DIAG.get("kr"), {"reason": INDEX_BLANK_1215, "raw_last": "2026-12-15"})
+        self.store({"^KS11": {"2026-12-15": 5010.04}})            # 성공한 호출은 그 시장 기록을 지운다
+        self.assertEqual(engine.index_trend("^KS11", "kr", strict=True)["trade_date"], "2026-12-15")
+        self.assertNotIn("kr", engine.INDEX_DIAG)
+
+    def test_other_reasons(self):
+        self.need_params(engine.index_trend, "strict")
+        engine.CONFIRMED = {"kr": D_LAST}
+        short = {d: v for d, v in KS11.items() if "2026-12-01" <= d <= "2026-12-15"}
+        cases = {
+            "봉 없음": (idx_chart(KS11, "kr", "2026-12-14", meta=(kst("2026-12-14T18:00"), 5131.24)), True,
+                      "지수 2026-12-15 종가 없음(야후에 그날 봉 없음, 저장값 없음) — 직전 데이터 유지", "2026-12-14"),
+            "수집 실패": (OSError("시험: 야후 응답 없음"), False, "지수 수집 실패 — 직전 데이터 유지", None),
+            "일봉 부족": (idx_chart(short, "kr", "2026-12-15"), False, f"지수 일봉 부족({len(short)}개) — 직전 데이터 유지",
+                       "2026-12-15")}
+        for name, (payload, strict, reason, raw_last) in cases.items():
+            with self.subTest(case=name):
+                self.serve({"^KS11": payload})
+                self.assertIsNone(engine.index_trend("^KS11", "kr", strict=strict))
+                self.assertEqual(engine.INDEX_DIAG.get("kr"), {"reason": reason, "raw_last": raw_last})
+
+    def test_two_argument_call_without_a_value_uses_what_exists(self):
+        # 발굴 탭 2인자 호출(strict 아님): 복원 단계가 없으므로 None 대신 가진 봉으로 계산하고 실제 기준일을 밝힌다.
+        engine.CONFIRMED = {"kr": D_LAST}
+        self.serve({"^KS11": self.blank_1215()})
+        out = engine.index_trend("^KS11", "kr")
+        self.assertEqual({k: out.get(k) for k in self.KEYS},
+                         {"trade_date": "2026-12-14", "close": 5131.24, "ma20": 5102.9, "score": 10, "weak": False})
+        self.assertEqual((out.get("filled"), out.get("raw_last")), ([], "2026-12-15"))
+
+    def test_meta_before_the_open_fills_and_is_saved(self):
+        # 12/16 개장 전: meta 는 12/15 마감 값 → 지금처럼 보정하고, 저장 대상에도 든다(저녁 실행이 실패한 날의 유일한 출처).
+        engine.CONFIRMED = {"kr": D_LAST}
+        res = idx_chart(KS11, "kr", "2026-12-15", null=("2026-12-15",), meta=(kst("2026-12-15T15:33"), 5010.04))
+        self.serve({"^KS11": res})
+        out = engine.index_trend("^KS11", "kr")
+        self.assertEqual((out.get("trade_date"), out["close"], out["score"], out.get("filled")), ("2026-12-15", 5010.04, 3, []))
+        merged = self.need("merge_index_closes")({}, {"^KS11": raw(res)})
+        self.assertEqual((merged["^KS11"]["2026-12-15"], max(merged["^KS11"])), (5010.04, "2026-12-15"))
+
+    def middle_gap(self):
+        # 12/16 마감 뒤 실행: 12/16 은 있고 12/15 만 빈 '중간 빈 날'(12/16 18:25 실행 모양).
+        engine.CONFIRMED = {"kr": datetime.date(2026, 12, 16)}
+        return idx_chart(KS11, "kr", "2026-12-16", null=("2026-12-15",), meta=(kst("2026-12-16T18:00"), 5039.69))
+
+    def test_middle_blank_day_is_filled_from_the_store(self):
+        self.serve({"^KS11": self.middle_gap()})
+        self.store({"^KS11": {"2026-12-15": 5010.04}})
+        out = engine.index_trend("^KS11", "kr")
+        self.assertEqual((out.get("ma20"), out.get("trade_date"), out.get("filled"), out.get("missing")),
+                         (5103.5, "2026-12-16", ["2026-12-15"], []))
+
+    def test_middle_blank_day_without_a_value_is_listed(self):
+        # 결정 J1: 있는 종가로 계산하고(strict 여도 기준일은 맞으므로 None 이 아니다) 못 메운 날을 missing 에 적는다.
+        self.serve({"^KS11": self.middle_gap()})
+        out = engine.index_trend("^KS11", "kr", **self.strict_kw(engine.index_trend))
+        self.assertEqual((out.get("ma20"), out.get("trade_date"), out.get("filled"), out.get("missing")),
+                         (5106.4, "2026-12-16", [], ["2026-12-15"]))
+        # '있어야 할 세션'을 종목 날짜로 주면 그것으로 센다(달력이 아니라)
+        self.need_params(engine.index_trend, "sessions")
+        days = [d for d in sorted(KS11) if d <= "2026-12-16" and d != "2026-12-15"]
+        self.assertEqual(engine.index_trend("^KS11", "kr", sessions=days)["missing"], [])
+
+    def test_unknown_confirmed_session_cuts_checks_and_saves_nothing(self):
+        self.need_params(engine.index_trend, "strict")
+        engine.CONFIRMED = {"kr": None}
+        res = idx_chart(KS11, "kr", "2026-12-16", meta=(kst("2026-12-16T10:00"), 5039.69))
+        self.serve({"^KS11": res})
+        out = engine.index_trend("^KS11", "kr", strict=True)
+        self.assertEqual((out["trade_date"], out["close"]), ("2026-12-16", 5039.69))
+        self.assertEqual(self.need("merge_index_closes")({}, {"^KS11": raw(res)}), {})
+
+    def test_history_carries_its_recent_bar_dates(self):
+        self.serve({"000031.KS": yahoo_chart(UPTREND)})
+        h = engine.fetch_history("000031.KS", "kr")
+        self.assertEqual(h.get("dates"), [d.isoformat() for d in sessions(30)])
+
+
+class IndexStoreTest(IndexCase):
+    """index_closes 합치기 규칙과 main 을 거치지 않는 읽기(발굴 탭)."""
+
+    def blank(self):
+        return idx_chart(KS11, "kr", "2026-12-16", null=("2026-12-15",), meta=(kst("2026-12-16T10:00"), 5030.0))
+
+    def test_merge_rules(self):
+        merge = self.need("merge_index_closes")
+        engine.CONFIRMED = {"kr": D_LAST, "us": None}
+        older = {d.isoformat(): 1000.0 + i
+                 for i, d in enumerate(weekdays(datetime.date(2026, 8, 3), datetime.date(2026, 10, 30)))}
+        old = {"^KS11": {**older, "2026-12-08": 999.0, "2026-12-11": 5064.32, "2026-12-15": 5010.04},
+               "^GSPC": {"2026-12-14": 6984.58}}
+        ks = idx_chart(KS11, "kr", "2026-12-16", null=("2026-12-15",), drop=("2026-12-11",),
+                       meta=(kst("2026-12-16T10:00"), 5030.0))
+        out = merge(old, {"^KS11": raw(ks), "^GSPC": raw(idx_chart(GSPC, "us", "2026-12-16"))})
+        kept = out["^KS11"]
+        self.assertEqual(max(kept), "2026-12-15")                 # 확정 세션 뒤(장중 12/16)는 저장하지 않는다
+        self.assertEqual(kept["2026-12-08"], 5328.41)             # 실제 봉이 저장값보다 앞선다
+        self.assertEqual(kept["2026-12-11"], 5064.32)             # 야후가 빼먹은 날은 남는다
+        self.assertEqual(kept["2026-12-15"], 5010.04)             # 이번 응답이 비어도 저장값이 남는다
+        self.assertEqual((len(kept), list(kept) == sorted(kept)), (60, True))   # 최근 60세션, 날짜순
+        self.assertEqual(out["^GSPC"], old["^GSPC"])              # 확정 세션을 모르는 시장은 쓰지 않는다
+
+    def test_meta_never_replaces_a_saved_value_but_a_real_bar_does(self):
+        merge = self.need("merge_index_closes")
+        engine.CONFIRMED = {"kr": D_LAST}
+        blank = raw(idx_chart(KS11, "kr", "2026-12-15", null=("2026-12-15",), meta=(kst("2026-12-15T15:33"), 5000.0)))
+        self.assertEqual(merge({"^KS11": {"2026-12-15": 5010.04}}, {"^KS11": blank})["^KS11"]["2026-12-15"], 5010.04)
+        first = merge({}, {"^KS11": blank})                       # meta 만 있으면 meta 값을 저장
+        self.assertEqual(first["^KS11"]["2026-12-15"], 5000.0)
+        full = raw(idx_chart(KS11, "kr", "2026-12-15"))           # 다음 실행의 실제 봉
+        self.assertEqual(merge(first, {"^KS11": full})["^KS11"]["2026-12-15"], 5010.04)
+
+    def test_broken_store_is_ignored(self):
+        merge = self.need("merge_index_closes")
+        engine.CONFIRMED = {"kr": D_LAST}
+        for old in (None, [], "x", {"^KS11": None}, {"^KS11": [1]},
+                    {"^KS11": {"2026-12-15": None, "2026-12-14": -1, "bad": 1.0, "2026-12-11": "5"}}):
+            with self.subTest(old=old):
+                self.assertEqual(merge(old, {}), {})
+
+    def test_unread_store_in_a_test_fails_instead_of_reading_the_repo_file(self):
+        # 시험이 저장소를 안 넣으면(아직 안 읽음 = None) scores.json 을 읽으려다 바로 실패한다
+        self.serve({"^KS11": self.blank()})
+        self.store(None)
+        with self.assertRaisesRegex(AssertionError, "_load_json"):
+            engine.index_trend("^KS11", "kr")
+
+    def test_two_argument_call_reads_scores_json_of_the_current_folder_once(self):
+        # 발굴 탭 경로: main 없이 2인자 호출 → 현재 폴더 scores.json 의 index_closes 를 처음 한 번 읽는다.
+        self.patch(engine, "_load_json", _REAL_LOAD_JSON)
+        engine.CONFIRMED = {"kr": D_LAST}
+        self.serve({"^KS11": self.blank()})
+        cases = {"저장값": (json.dumps({"index_closes": {"^KS11": {"2026-12-15": 5010.04}}}), "2026-12-15"),
+                 "파일 없음": (None, "2026-12-14"), "깨진 파일": ("{not json", "2026-12-14"),
+                 "필드 없음": ("{}", "2026-12-14"), "목록": ("[1]", "2026-12-14")}
+        for name, (text, want) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as td:
+                if text is not None:
+                    Path(td, "scores.json").write_text(text, encoding="utf-8")
+                cwd = os.getcwd()
+                os.chdir(td)
+                try:
+                    self.store(None)
+                    self.assertEqual(engine.index_trend("^KS11", "kr").get("trade_date"), want)
+                    Path("scores.json").write_text("{}", encoding="utf-8")       # 다시 읽지 않는다
+                    self.assertEqual(engine.index_trend("^KS11", "kr").get("trade_date"), want)
+                finally:
+                    os.chdir(cwd)
+
+
+class IndexMarketDateTest(IndexCase):
+    """build_market 두 단계(행마다 자기 날짜의 지수) · report · validate_output · 지수 카드."""
+
+    def first_call(self, sym, market):
+        return engine.index_trend(sym, market, **self.strict_kw(engine.index_trend))     # main 1단계
+
+    def build(self, market, stocks, inp, mkt):
+        return self.market(market, stocks, inp, mkt, **self.strict_kw(engine.build_market))
+
+    def mixed(self):
+        engine.CONFIRMED = {"kr": D_LAST, "us": US_LAST}
+        stocks, routes, inp = self.stocks("kr", [("2026-12-15", 33), ("2026-12-14", 17)], KS11)
+        self.serve({**routes, "^KS11": idx_chart(KS11, "kr", "2026-12-15", meta=(kst("2026-12-15T18:00"), 5010.04))})
+        return stocks, inp
+
+    def test_each_row_uses_the_trend_of_its_own_date(self):
+        stocks, inp = self.mixed()
+        rows, rep = self.build("kr", stocks, inp, self.first_call("^KS11", "kr"))
+        self.assertEqual({r["ticker"]: r["market_trend"] for r in rows},
+                         {s["ticker"]: 3 if i < 33 else 10 for i, s in enumerate(stocks)})
+        self.assertEqual((rep.get("base_date"), rep.get("dates")), ("2026-12-15", {"2026-12-15": 33, "2026-12-14": 17}))
+        self.assertEqual({k: (rep.get("mkt") or {}).get(k) for k in ("trade_date", "score")},
+                         {"trade_date": "2026-12-15", "score": 3})
+        self.assertEqual({d: t["score"] for d, t in rep["trends"].items()}, {"2026-12-15": 3, "2026-12-14": 10})
+        data, dq, _ = self.checked("kr", rows, rep)
+        self.assertEqual(dq, {"status": "WARN",
+                              "reasons": ["종목 시세 날짜 2개(12/15 33종목, 12/14 17종목) — 날짜별 지수로 계산"]})
+        self.assertEqual(data["market_trend"]["kr"]["trade_date"], "2026-12-15")
+
+    def test_minority_date_trend_failure_uses_the_base_date_trend(self):
+        stocks, inp = self.mixed()
+        real = engine.index_trend
+        self.patch(engine, "index_trend",
+                   lambda sym, market, *a, **kw: None if kw.get("upto") == "2026-12-14" else real(sym, market, *a, **kw))
+        rows, rep = self.build("kr", stocks, inp, None)
+        self.assertEqual({r["market_trend"] for r in rows}, {3})
+        data, dq, critical = self.checked("kr", rows, rep)
+        self.assertEqual(dq["status"], "WARN")
+        self.assertIn("지수 2026-12-14 추세 계산 실패 — 2026-12-15 추세로 계산", dq["reasons"])
+        self.assertEqual((len(data["kr"]), critical), (50, []))          # 복원하지 않는다
+
+    def test_recomputed_trend_replaces_a_failed_first_call(self):
+        stocks, routes, inp = self.stocks("kr", [("2026-12-15", 50)], KS11)
+        self.serve({**routes, "^KS11": idx_chart(KS11, "kr", "2026-12-15", meta=(kst("2026-12-15T18:00"), 5010.04))})
+        rows, rep = self.build("kr", stocks, inp, None)
+        self.assertEqual({r["market_trend"] for r in rows}, {3})
+        data, dq, _ = self.checked("kr", rows, rep)
+        self.assertEqual(dq, {"status": "OK", "reasons": []})
+        self.assertEqual((data["market_trend"]["kr"] or {}).get("trade_date"), "2026-12-15")
+
+    def test_unmatched_base_date_keeps_previous_data_with_the_reason(self):
+        stocks, routes, inp = self.stocks("kr", [("2026-12-15", 50)], KS11)
+        self.serve({**routes, "^KS11": idx_chart(KS11, "kr", "2026-12-16", null=("2026-12-15",),
+                                                 meta=(kst("2026-12-16T10:00"), 5030.0))})
+        rows, rep = self.build("kr", stocks, inp, self.first_call("^KS11", "kr"))
+        old = _rows("kr", datetime.date(2026, 12, 14), 50)
+        data, dq, _ = self.checked("kr", rows, rep, old_rows=old)
+        self.assertEqual(data["kr"], old)                                 # 직전 데이터 유지
+        self.assertEqual(dq["status"], "DEGRADED")
+        self.assertIn(INDEX_BLANK_1215, dq["reasons"])
+        self.assertEqual((rep.get("mkt"), rep.get("index_reason"), rep.get("raw_last")),
+                         (None, INDEX_BLANK_1215, "2026-12-15"))
+
+    def test_store_fill_and_unfilled_gap_are_reported_but_not_restored(self):
+        engine.CONFIRMED = {"kr": datetime.date(2026, 12, 16), "us": US_LAST}
+        stocks, routes, inp = self.stocks("kr", [("2026-12-16", 50)], KS11)
+        self.serve({**routes, "^KS11": idx_chart(KS11, "kr", "2026-12-16", null=("2026-12-15",),
+                                                 meta=(kst("2026-12-16T18:00"), 5039.69))})
+        for store, ma20, reason in (({"^KS11": {"2026-12-15": 5010.04}}, 5103.5, "지수 빈 봉 2026-12-15 저장값으로 보충"),
+                                    ({}, 5106.4, "지수 중간 빈 날 2026-12-15 — 있는 종가로 계산")):
+            with self.subTest(store=bool(store)):
+                self.store(store)
+                rows, rep = self.build("kr", stocks, inp, self.first_call("^KS11", "kr"))
+                data, dq, critical = self.checked("kr", rows, rep)
+                self.assertEqual(data["market_trend"]["kr"]["ma20"], ma20)
+                self.assertEqual(dq, {"status": "WARN", "reasons": [reason]})
+                self.assertEqual((len(data["kr"]), critical), (50, []))
+
+    def test_us_stocks_one_session_behind(self):
+        import pandas as pd
+        stocks, routes, inp = self.stocks("us", [("2026-12-15", 50)], GSPC)
+        self.serve({**routes, "^GSPC": idx_chart(GSPC, "us", "2026-12-16", meta=(ny("2026-12-16T16:36"), 6974.08))})
+        rows, rep = self.build("us", stocks, inp, self.first_call("^GSPC", "us"))
+        self.assertEqual((rep.get("base_date"), (rep.get("mkt") or {}).get("trade_date"), rep.get("raw_last")),
+                         ("2026-12-15", "2026-12-15", "2026-12-16"))
+        for at, want in (("2026-12-16T19:00", [f"미국: {LAG_US}"]), ("2026-12-16T18:59", [])):   # 16:00 마감 3시간 뒤부터 치명
+            with self.subTest(now=at):
+                data, dq, critical = self.checked("us", copy.deepcopy(rows), rep,
+                                                  now=pd.Timestamp(at, tz="America/New_York"))
+                self.assertEqual(dq, {"status": "WARN", "reasons": [LAG_US]})
+                self.assertEqual(critical, want)
+                self.assertEqual(data["market_trend"]["us"]["trade_date"], "2026-12-15")
+
+    def test_winter_dawn_guard_restore_is_not_reported_as_lag(self):
+        import pandas as pd
+        now = pd.Timestamp("2026-12-16 02:00", tz="Asia/Seoul")
+        stocks, routes, inp = self.stocks("kr", [("2026-12-15", 50)], KS11, null_last=True)
+        for label, meta in (("meta 값 있음", (kst("2026-12-15T15:33"), 5010.04)), ("meta 값 없음", None)):
+            with self.subTest(case=label):
+                self.serve({**routes, "^KS11": idx_chart(KS11, "kr", "2026-12-15", null=("2026-12-15",), meta=meta)})
+                rows, rep = self.build("kr", stocks, inp, self.first_call("^KS11", "kr"))
+                self.assertEqual({engine._epoch_date(r["last_ts"], "kr") for r in rows}, {"2026-12-14"})
+                self.assertEqual((rep.get("base_date"), rep.get("raw_last")), ("2026-12-14", "2026-12-15"))
+                # 역행 가드가 되돌린 실행(직전 파일은 전날 저녁의 12/15 데이터): 지연 사유 없음
+                data, dq, critical = self.checked("kr", copy.deepcopy(rows), rep, old_rows=_rows("kr", D_LAST, 50), now=now)
+                self.assertIn("kr", data.get("stale_guard") or {})
+                self.assertEqual([m for m in dq["reasons"] + critical if "지연" in m], [])
+                # 가드가 돌지 않으면(직전 파일도 12/14) 지연 사유가 남는다
+                data, dq, critical = self.checked("kr", copy.deepcopy(rows), rep,
+                                                  old_rows=_rows("kr", datetime.date(2026, 12, 14), 50), now=now)
+                self.assertIn(LAG_KR, dq["reasons"])
+                self.assertIn(f"한국: {LAG_KR}", critical)
+
+    def june(self, confirmed, last):
+        engine.CONFIRMED = {"kr": _day(confirmed), "us": US_LAST}
+        table = june_table(last)
+        stocks, routes, inp = self.stocks("kr", [(last, 50)], table)
+        self.serve({**routes, "^KS11": idx_chart(table, "kr", last, meta=(kst(f"{last}T18:00"), table[last]))})
+        return stocks, inp
+
+    def test_holiday_unknown_to_the_calendar_as_the_confirmed_session(self):
+        # 달력은 06-03 을 거래일로 안다 → 확정 06-03, 실제 마지막 거래일 06-02: 지연·빈 날·하드 사유 없이 다시 계산한다.
+        import pandas as pd
+        stocks, inp = self.june("2026-06-03", "2026-06-02")
+        rows, rep = self.build("kr", stocks, inp, None)
+        self.assertEqual(((rep.get("mkt") or {}).get("trade_date"), rep.get("index_reason")), ("2026-06-02", None))
+        _data, dq, critical = self.checked("kr", rows, rep, old_rows=_rows("kr", datetime.date(2026, 6, 1), 50),
+                                           now=pd.Timestamp("2026-06-04 10:00", tz="Asia/Seoul"))
+        self.assertEqual((dq, critical), ({"status": "OK", "reasons": []}, []))
+
+    def test_holiday_unknown_to_the_calendar_inside_the_window(self):
+        stocks, inp = self.june("2026-06-10", "2026-06-10")
+        mkt = self.first_call("^KS11", "kr")
+        self.assertEqual(mkt.get("missing"), ["2026-06-03"])              # 1단계는 달력으로 센다
+        rows, rep = self.build("kr", stocks, inp, mkt)
+        self.assertEqual((rep.get("mkt") or {}).get("missing"), [])        # 2단계에서 종목 날짜로 다시 세면 없다
+        _data, dq, _ = self.checked("kr", rows, rep, old_rows=_rows("kr", datetime.date(2026, 6, 9), 50))
+        self.assertEqual(dq, {"status": "OK", "reasons": []})
+
+    def test_unknown_confirmed_session_adds_no_new_reason(self):
+        engine.CONFIRMED = {"kr": None, "us": US_LAST}
+        stocks, routes, inp = self.stocks("kr", [("2026-12-15", 50)], KS11)
+        self.serve({**routes, "^KS11": idx_chart(KS11, "kr", "2026-12-16", meta=(kst("2026-12-16T10:00"), 5039.69))})
+        rows, rep = self.build("kr", stocks, inp, self.first_call("^KS11", "kr"))
+        self.assertEqual((rep.get("base_date"), (rep.get("mkt") or {}).get("trade_date")), ("2026-12-15", "2026-12-15"))
+        _data, dq, critical = self.checked("kr", rows, rep)
+        self.assertEqual(critical, ["한국: 거래소 세션 판정 실패 — 장중 봉 차단이 꺼진 상태"])
+        self.assertEqual([r for r in dq["reasons"] if "지연" in r or "지수" in r], [])
+
+    def test_gems_shaped_call_keeps_the_given_trend(self):
+        # 발굴 테스트 모양: index_trend 는 2인자만 받는 가짜, mkt 에는 trade_date 가 없다 → 다시 부르지 않고 그대로 쓴다.
+        calls = []
+        self.patch(engine, "index_trend", lambda sym, mk: calls.append(sym) or dict(G_MKT))
+        stocks = stk("000301.KS", "000302.KS")
+        for label, hist, want in (("히스토리 없음", None, []), ("히스토리 있음(dates 없음)", g_hist(G_UPTREND), [10, 10])):
+            with self.subTest(case=label):
+                self.patch(engine, "fetch_history", lambda sym, market, candle_days=120, h=hist: h)
+                rows, rep = self.market("kr", stocks, {}, dict(G_MKT))
+                self.assertEqual((rep.get("mkt"), calls), (G_MKT, []))
+                self.assertEqual([r.get("market_trend") for r in rows], want)
+
+    def test_market_cards_use_the_same_series_and_date(self):
+        engine.CONFIRMED = {"kr": D_LAST}
+        self.store({"^KS11": {"2026-12-15": 5010.04}, "^KQ11": {"2026-12-15": 740.52}})
+        blank = lambda table, live: idx_chart(table, "kr", "2026-12-16", null=("2026-12-15",),
+                                              meta=(kst("2026-12-16T10:00"), live))
+        self.serve({"^KS11": blank(KS11, 5030.0), "^KQ11": blank(KQ11, 735.0)})
+        candles = {}
+        out = engine.market_brief([], "kr", candles)
+        self.assertEqual([(i["name"], i["val"], i["chg"], i.get("trade_date")) for i in out["indices"]],
+                         [("코스피", 5010.04, -2.36, "2026-12-15"), ("코스닥", 740.52, 0.86, "2026-12-15")])
+        self.assertEqual(candles["코스피"][-1], [5131.24, 5131.24, 5010.04, 5010.04])      # 메운 날: 전일 종가 → 종가
+        self.assertEqual(candles["코스피"][-2][3], 5131.24)
+        self.need_params(engine.market_brief, "upto")
+        out = engine.market_brief([], "kr", {}, upto="2026-12-14")                          # 행의 기준일에서 자른다
+        self.assertEqual([(i["val"], i["trade_date"]) for i in out["indices"]],
+                         [(5131.24, "2026-12-14"), (734.17, "2026-12-14")])
+
+
+class IndexMainWiringTest(EngineCase):
+    """main 은 부르지 않는다(저장소 파일을 덮어쓴다). 소스에서 strict · report 의 추세 · index_closes 저장을 본다."""
+
+    def test_main_wiring(self):
+        tree = ast.parse(inspect.getsource(_REAL_MAIN))
+        calls = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) in ("index_trend", "build_market", "market_brief"):
+                kw = {k.arg: k.value for k in n.keywords}
+                want = "upto" if n.func.id == "market_brief" else "strict"
+                calls.setdefault(n.func.id, []).append(ast.unparse(kw[want]) if want in kw else None)
+        self.assertEqual(calls, {"index_trend": ["True", "True"], "build_market": ["True", "True"],
+                                 "market_brief": ["kr_rep.get('base_date')", "us_rep.get('base_date')"]})
+        data = next(n for n in ast.walk(tree) if isinstance(n, ast.Dict)
+                    and any(getattr(k, "value", None) == "market_trend" for k in n.keys))
+        pairs = {k.value: ast.unparse(v) for k, v in zip(data.keys, data.values)}
+        self.assertEqual(pairs["market_trend"], "{'kr': kr_rep.get('mkt'), 'us': us_rep.get('mkt')}")
+        self.assertEqual(pairs.get("index_closes"), "merge_index_closes(old.get('index_closes'), INDEX_CHARTS)")
+        source = inspect.getsource(_REAL_MAIN)
+        for need in ("INDEX_STORE = _clean_store(old.get(", "INDEX_CHARTS = {}", "market_report"):
+            self.assertIn(need, source)
 
 
 if __name__ == "__main__":
