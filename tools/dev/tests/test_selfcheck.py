@@ -673,5 +673,197 @@ class Threads(unittest.TestCase):
         self.assertNotIn(sc.FAIL, [c.status for c in sc.check_threads(self.QUEUE, self.NOW)])
 
 
+# ───────────────────────────── Task 4: 바깥 ─────────────────────────────
+import http.server   # noqa: E402
+import threading     # noqa: E402
+
+PRIVACY = "<html><body>개인정보처리방침 2026-10-14 판</body></html>\n"
+INDEX = "<!DOCTYPE html><html><body>매수 스카우터 웹앱</body></html>\n"
+PING_JS = ('var CONFIG = {\n    SUPABASE_URL: "https://proj.supabase.co",\n'
+           '    SUPABASE_KEY: "sb_publishable_TESTKEY",\n    APP_VERSION: "web"\n  };\n')
+
+
+def R(status, body=b"", error=""):
+    return sc.Resp(status, body.encode("utf-8") if isinstance(body, str) else body, error)
+
+
+class FakeFetch:
+    """주소의 일부 → 응답. 지정하지 않은 주소는 '정상' 응답을 돌려준다."""
+    def __init__(self, **over):
+        self.over, self.calls = over, []
+
+    def __call__(self, url, method="GET", headers=None, data=None):
+        self.calls.append({"url": url, "method": method, "headers": headers or {}, "data": data})
+        for key, resp in self.over.items():
+            if key in url:
+                return resp
+        if "supabase.co" in url:
+            return R(403, '{"message":"bad token"}')
+        if "play.google.com" in url:
+            return R(200, "<title>매수 스카우터 - 주식 매수 타이밍 점수 - Google Play 앱</title>")
+        if "github.io" in url:
+            return R(200, INDEX)
+        if url.endswith("privacy.html"):
+            return R(200, PRIVACY)
+        if url.endswith("app-ads.txt"):
+            return R(200, "google.com, pub-3072905039105762, DIRECT, f08c47fec0942fa0\n")
+        if "raw.githubusercontent.com" in url:
+            return R(200, '{"as_of": "2026-12-23 19:22"}')
+        return R(200, "<title>매수 스카우터 — 앱으로 이동 중</title>")
+
+
+class Sites(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="mssite-")
+        self.root = Path(self._tmp.name)
+        (self.root / "privacy.html").write_text(PRIVACY, encoding="utf-8")
+        (self.root / "index.html").write_text(INDEX, encoding="utf-8")
+        (self.root / "ping.js").write_text(PING_JS, encoding="utf-8")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def sites(self, **over):
+        self.fetch = FakeFetch(**over)
+        return sc.check_sites(self.fetch, self.root)
+
+    def test_sites_all_ok(self):
+        r = self.sites()
+        self.assertEqual(bad(r), {})
+        self.assertEqual({c.id for c in r}, {"site.home", "site.web", "site.shortlink", "site.appads", "site.privacy",
+                                             "site.webapp", "site.play", "site.supabase"})
+        post = [c for c in self.fetch.calls if c["method"] == "POST"]
+        self.assertEqual(len(post), 1)                      # Supabase 주소 · 키는 ping.js 에서 읽는다(한 곳에서만 관리)
+        self.assertEqual(post[0]["url"], "https://proj.supabase.co/rest/v1/rpc/ms_weekly")
+        self.assertEqual(post[0]["headers"].get("apikey"), "sb_publishable_TESTKEY")
+
+    def test_site_down_is_fail_confirm(self):
+        for resp in (R(None, error="timed out"), R(500), R(404)):
+            c = by_id(self.sites(**{"maesuscouter.kr/web/": resp}))["site.web"]
+            self.assertEqual(c.status, sc.FAIL, resp)
+            self.assertTrue(c.confirm)                      # 처음 한 번은 재확인(일시 오류로 알림이 가지 않게)
+        c = by_id(self.sites(**{"app-ads.txt": R(404)}))["site.appads"]
+        self.assertEqual((c.status, c.confirm), (sc.FAIL, True))
+        self.assertEqual(by_id(self.sites(**{"app-ads.txt": R(200, "empty")}))["site.appads"].status, sc.WARN)
+        self.assertEqual(by_id(self.sites(**{"maesuscouter.kr/web/": R(200, "<title>parked domain</title>")}))["site.web"].status,
+                         sc.WARN)
+
+    def test_privacy_differs_warn(self):
+        c = by_id(self.sites(**{"privacy.html": R(200, "<html>2026-07-21 판</html>")}))["site.privacy"]
+        self.assertEqual(c.status, sc.WARN)                  # 2026-10-14 실제 사고: 사이트가 옛 판을 보여 줌
+        self.assertIn("저장소", c.title)
+        c = by_id(self.sites(**{"privacy.html": R(404)}))["site.privacy"]
+        self.assertEqual((c.status, c.confirm), (sc.FAIL, True))
+        self.assertEqual(bad(self.sites(**{"privacy.html": R(200, PRIVACY.replace("\n", "\r\n"))})), {})   # 줄바꿈 차이는 같은 것
+
+    def test_webapp_differs_warn(self):
+        c = by_id(self.sites(**{"github.io": R(200, "<html>옛 화면</html>")}))["site.webapp"]
+        self.assertEqual(c.status, sc.WARN)
+        self.assertEqual(by_id(self.sites(**{"github.io": R(None, error="dns")}))["site.webapp"].status, sc.FAIL)
+
+    def test_play_404_fail_other_warn(self):
+        c = by_id(self.sites(**{"play.google.com": R(404)}))["site.play"]
+        self.assertEqual((c.status, c.confirm), (sc.FAIL, True))
+        self.assertIn("404", c.detail)
+        for resp in (R(429), R(None, error="timed out"), R(503), R(200, "<title>Google Play</title>")):
+            self.assertEqual(by_id(self.sites(**{"play.google.com": resp}))["site.play"].status, sc.WARN, resp)   # 봇 차단일 수 있어 주의까지만
+
+    def test_supabase_no_response_fail_403_ok_404_fail(self):
+        c = by_id(self.sites(**{"supabase.co": R(None, error="Name or service not known")}))["site.supabase"]
+        self.assertEqual((c.status, c.confirm), (sc.FAIL, True))      # 2026-09~10 실제 사고: 무료 프로젝트 일시중지
+        self.assertIn("Name or service not known", c.detail)
+        self.assertEqual(by_id(self.sites(**{"supabase.co": R(404)}))["site.supabase"].status, sc.FAIL)
+        self.assertEqual(by_id(self.sites(**{"supabase.co": R(503)}))["site.supabase"].status, sc.WARN)
+        for ok in (403, 401, 200):
+            self.assertEqual(by_id(self.sites(**{"supabase.co": R(ok)}))["site.supabase"].status, sc.OK, ok)
+
+    def test_supabase_config_missing_warn(self):
+        (self.root / "ping.js").unlink()
+        self.assertEqual(bad(self.sites()), {"site.supabase": sc.WARN})
+
+    def test_repo_copy_missing_does_not_fail(self):
+        (self.root / "privacy.html").unlink()
+        (self.root / "index.html").unlink()
+        self.assertEqual(bad(self.sites()), {})
+
+    def test_cdn(self):
+        r = sc.check_cdn(FakeFetch())
+        self.assertEqual([(c.id, c.status) for c in r], [("cdn", sc.OK)])
+        r = sc.check_cdn(FakeFetch(**{"/gems.json": R(200, "<html>not json"), "/candles.json": R(404)}))   # '/' 로 gems_candles.json 과 구분
+        self.assertEqual(bad(r), {"cdn.gems.json": sc.FAIL, "cdn.candles.json": sc.FAIL})
+        self.assertTrue(all(c.confirm for c in r))
+        f = FakeFetch()
+        sc.check_cdn(f)
+        self.assertEqual(sorted(c["url"].rsplit("/", 1)[-1].split("?")[0] for c in f.calls), sorted(sc.EXPECT_DATA))
+
+    def test_cert_under_14_days_warn(self):
+        self.assertEqual(bad(sc.check_cert(13)), {"site.cert": sc.WARN})
+        self.assertEqual(bad(sc.check_cert(0)), {"site.cert": sc.WARN})
+        self.assertEqual([(c.id, c.status) for c in sc.check_cert(14)], [("site.cert", sc.OK)])
+        self.assertEqual(sc.check_cert(None), [])
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def _send(self, code, body):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.server.hits.append(("GET", self.path))
+        if self.path == "/flaky":
+            self.server.flaky += 1
+            return self._send(503 if self.server.flaky < 3 else 200, b"ok-after-retry")
+        self._send(404 if self.path == "/missing" else 200, ("본문 " + self.path).encode("utf-8"))
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        self.server.hits.append(("POST", self.path, self.rfile.read(n), self.headers.get("apikey")))
+        self._send(403, b"denied")
+
+    def log_message(self, *a):
+        pass
+
+
+class HttpFetch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        cls.srv.hits, cls.srv.flaky = [], 0
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def test_get_ok_and_http_error_keep_status(self):
+        r = sc.http_fetch(self.base + "/hello", sleep=lambda s: None)
+        self.assertEqual((r.status, r.body.decode("utf-8")), (200, "본문 /hello"))
+        r = sc.http_fetch(self.base + "/missing", sleep=lambda s: None)
+        self.assertEqual(r.status, 404)                     # 404 는 다시 시도하지 않고 그대로 돌려준다
+        self.assertEqual([h for h in self.srv.hits if h[1] == "/missing"], [("GET", "/missing")])
+
+    def test_post_sends_body_and_headers(self):
+        r = sc.http_fetch(self.base + "/rpc", method="POST", headers={"apikey": "K"}, data=b'{"a":1}', sleep=lambda s: None)
+        self.assertEqual(r.status, 403)
+        self.assertIn(("POST", "/rpc", b'{"a":1}', "K"), self.srv.hits)
+
+    def test_retries_5xx_then_succeeds(self):
+        waits = []
+        r = sc.http_fetch(self.base + "/flaky", tries=3, sleep=waits.append)
+        self.assertEqual((r.status, r.body), (200, b"ok-after-retry"))
+        self.assertEqual(len(waits), 2)
+
+    def test_unreachable_returns_none_status(self):
+        waits = []
+        r = sc.http_fetch("http://127.0.0.1:9/none", tries=2, timeout=2, sleep=waits.append)
+        self.assertIsNone(r.status)
+        self.assertTrue(r.error)
+        self.assertEqual(len(waits), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

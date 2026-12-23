@@ -24,9 +24,16 @@ Claude 예약작업이 매일 아침 그것을 읽어 형석님께 알린다. �
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
+import socket
+import ssl
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -644,3 +651,174 @@ def check_threads(queue, now: dt.datetime) -> list:
         else:
             waiting += 1
     return out or [Check("threads.queue", G_THREADS, "스레드 예약 글", OK, f"게시 {posted}건 · 대기 {waiting}건")]
+
+
+# ───────────────────────────── 바깥(사이트 · 스토어 · Supabase · CDN) ─────────────────────────────
+G_SITE = "바깥"
+SITE = "https://maesuscouter.kr"
+WEBAPP_URL = "https://qpt815-afk.github.io/stock-scores/"
+PLAY_URL = "https://play.google.com/store/apps/details?id=com.havacompany.maesuscouter&hl=ko&gl=KR"
+RAW_BASE = "https://raw.githubusercontent.com/qpt815-afk/stock-scores/main/"    # 앱이 데이터를 받아 가는 주소
+APP_NAME = "매수 스카우터"
+CERT_WARN_DAYS = 14
+USER_AGENT = "Mozilla/5.0 (compatible; maesuscouter-selfcheck/1.0; +https://github.com/qpt815-afk/stock-scores)"
+
+
+class Resp(NamedTuple):
+    status: object     # HTTP 상태 코드. 연결조차 못 했으면 None
+    body: bytes
+    error: str = ""
+
+
+def http_fetch(url, method="GET", headers=None, data=None, timeout=20, tries=3, sleep=time.sleep) -> Resp:
+    """주소를 한 번 읽는다. 연결 실패와 5xx 는 잠깐 쉬었다 다시 시도하고(2초 · 5초), 4xx 는 그대로 돌려준다."""
+    last = Resp(None, b"", "시도하지 않음")
+    for i in range(max(1, tries)):
+        if i:
+            sleep((2, 5, 10)[min(i - 1, 2)])
+        req = urllib.request.Request(url, data=data, method=method,
+                                     headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return Resp(r.status, r.read())
+        except urllib.error.HTTPError as e:
+            last = Resp(e.code, e.read() or b"", str(e))
+            if e.code < 500:
+                return last
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            last = Resp(None, b"", str(getattr(e, "reason", e)))
+    return last
+
+
+def cert_days_left(host, timeout=10):
+    """host 의 TLS 인증서 만료까지 남은 날. 알 수 없으면 None."""
+    try:
+        with socket.create_connection((host, 443), timeout=timeout) as raw:
+            with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as s:
+                return int((ssl.cert_time_to_seconds(s.getpeercert()["notAfter"]) - time.time()) // 86400)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _text(b: bytes) -> str:
+    return b.decode("utf-8", "replace")
+
+
+def _same(a: bytes, b: bytes) -> bool:
+    return a.replace(b"\r\n", b"\n").strip() == b.replace(b"\r\n", b"\n").strip()
+
+
+def _page(id_, name, resp, impact, hint, must=None) -> Check:
+    """우리 사이트의 페이지 하나: 200 이 아니면 🚨(재확인 뒤), 열리는데 있어야 할 글이 없으면 ⚠️."""
+    if resp.status != 200:
+        why = f"HTTP {resp.status}" if resp.status else f"응답 없음({resp.error})"
+        return Check(id_, G_SITE, f"{name} 이(가) 열리지 않음", FAIL, why, impact, hint, confirm=True)
+    if must and must not in _text(resp.body):
+        return Check(id_, G_SITE, f"{name} 내용이 예상과 다름", WARN, f"열리지만 '{must}' 가 없음 ({len(resp.body)}바이트)", hint=hint)
+    return Check(id_, G_SITE, name, OK, f"열림 ({len(resp.body)}바이트)")
+
+
+def _repo_bytes(repo_root, name):
+    try:
+        return (Path(repo_root) / name).read_bytes()
+    except OSError:
+        return None
+
+
+def _supabase_config(repo_root):
+    """Supabase 주소 · 공개 키는 ping.js 한 곳에서만 관리한다(앱이 쓰는 값과 같은 것을 본다)."""
+    src = _text(_repo_bytes(repo_root, "ping.js") or b"")
+    url = re.search(r'SUPABASE_URL:\s*"(https://[^"]+)"', src)
+    key = re.search(r'SUPABASE_KEY:\s*"([^"]+)"', src)
+    return (url.group(1).rstrip("/"), key.group(1)) if url and key else None
+
+
+def check_sites(fetch, repo_root) -> list:
+    hint_site = "maesuscouter-site 저장소의 배포 상태와 도메인 연결 확인 — 클로드에게 \"사이트가 안 열려, 확인해 줘\""
+    out = [
+        _page("site.home", "첫 화면(maesuscouter.kr)", fetch(SITE + "/"), "홍보 링크로 들어온 사람이 빈 화면을 봄", hint_site, "매수"),
+        _page("site.web", "앱 안내 페이지(/web/)", fetch(SITE + "/web/"), "웹 → 앱 안내가 끊김", hint_site, APP_NAME),
+        _page("site.shortlink", "짧은 링크(/ytc)", fetch(SITE + "/ytc"), "쇼츠 · 블로그의 짧은 링크가 끊김", hint_site),
+        _page("site.appads", "app-ads.txt", fetch(SITE + "/app-ads.txt"), "AdMob 광고 게재가 제한될 수 있음", hint_site, "google.com, pub-"),
+    ]
+
+    r = fetch(SITE + "/privacy.html")
+    c = _page("site.privacy", "개인정보처리방침", r, "Play 정책상 이 주소가 항상 열려야 함", hint_site)
+    mine = _repo_bytes(repo_root, "privacy.html")
+    if c.status == OK and mine is not None and not _same(r.body, mine):
+        c = Check("site.privacy", G_SITE, "사이트의 개인정보처리방침이 저장소 판과 다름", WARN,
+                  f"사이트 {len(r.body)}바이트 · 저장소 {len(mine)}바이트 — 한쪽만 고쳐졌을 수 있음(2026-10-14 에 실제 발생)",
+                  hint="두 저장소(stock-scores · maesuscouter-site)의 privacy.html 을 같은 판으로 맞추기")
+    out.append(c)
+
+    r = fetch(WEBAPP_URL)
+    c = _page("site.webapp", "웹앱(github.io)", r, "앱 없이 웹으로 보는 사람이 화면을 못 봄",
+              "깃허브 Pages 배포(pages-build-deployment) 실행 기록 확인")
+    mine = _repo_bytes(repo_root, "index.html")
+    if c.status == OK and mine is not None and not _same(r.body, mine):
+        c = Check("site.webapp", G_SITE, "웹앱 화면이 저장소와 다름", WARN,
+                  f"웹앱 {len(r.body)}바이트 · 저장소 {len(mine)}바이트 — 방금 바꿨다면 배포 중일 수 있음",
+                  hint="계속 다르면 깃허브 Pages 배포 실행 기록 확인")
+    out.append(c)
+
+    r = fetch(PLAY_URL)
+    if r.status == 404:
+        out.append(Check("site.play", G_SITE, "플레이스토어 등록 페이지가 없음", FAIL, "HTTP 404",
+                         "앱이 스토어에서 내려갔을 수 있음 — 새 설치 불가",
+                         "Play Console 의 앱 상태와 구글이 보낸 정책 메일 확인", confirm=True))
+    elif r.status != 200:
+        out.append(Check("site.play", G_SITE, "플레이스토어 페이지를 확인하지 못함", WARN,
+                         (f"HTTP {r.status}" if r.status else f"응답 없음({r.error})") + " — 자동 접속 차단일 수 있음"))
+    elif APP_NAME not in _text(r.body):
+        out.append(Check("site.play", G_SITE, "플레이스토어 페이지 내용이 예상과 다름", WARN, f"열리지만 '{APP_NAME}' 가 없음"))
+    else:
+        out.append(Check("site.play", G_SITE, "플레이스토어 등록 페이지", OK, "열림"))
+
+    cfg = _supabase_config(repo_root)
+    if not cfg:
+        out.append(Check("site.supabase", G_SITE, "Supabase 주소를 찾지 못함", WARN, "ping.js 에서 SUPABASE_URL · SUPABASE_KEY 를 읽지 못함"))
+    else:
+        # push-alerts.yml 의 '깨우기'와 같은 요청: 토큰을 일부러 틀리게 보내 403 이 오면 프로젝트가 살아 있는 것
+        r = fetch(cfg[0] + "/rest/v1/rpc/ms_weekly", method="POST", data=b'{"stats_token":"selfcheck"}',
+                  headers={"apikey": cfg[1], "Content-Type": "application/json"})
+        impact = "앱 사용 신호(핑)가 쌓이지 않아 주간 리포트 숫자가 비게 됨(2026-09~10 에 4주간 실제 발생)"
+        if r.status is None:
+            out.append(Check("site.supabase", G_SITE, "Supabase 가 응답하지 않음", FAIL, f"응답 없음({r.error}) — 일시중지됐을 수 있음",
+                             impact, "Supabase 대시보드에서 프로젝트 상태를 확인하고 일시중지면 Restore", confirm=True))
+        elif r.status == 404:
+            out.append(Check("site.supabase", G_SITE, "Supabase 에 집계 함수가 없음", FAIL, "ms_weekly → HTTP 404",
+                             impact, "supabase_measure_patch.sql 이 적용돼 있는지 확인", confirm=True))
+        elif r.status >= 500:
+            out.append(Check("site.supabase", G_SITE, "Supabase 서버 오류", WARN, f"HTTP {r.status}"))
+        else:
+            out.append(Check("site.supabase", G_SITE, "Supabase", OK, f"응답함(HTTP {r.status} · 403 이면 정상)"))
+    return out
+
+
+def check_cdn(fetch) -> list:
+    """앱이 실제로 받아 가는 주소(raw.githubusercontent)에서 데이터 파일이 열리고 JSON 으로 읽히는지."""
+    out = []
+    for f in EXPECT_DATA:
+        r = fetch(f"{RAW_BASE}{f}?t={int(time.time())}")
+        problem = None
+        if r.status != 200:
+            problem = f"HTTP {r.status}" if r.status else f"응답 없음({r.error})"
+        else:
+            try:
+                json.loads(r.body)
+            except ValueError:
+                problem = f"JSON 으로 읽히지 않음({len(r.body)}바이트)"
+        if problem:
+            out.append(Check(f"cdn.{f}", G_SITE, f"앱이 받는 주소에서 {f} 을(를) 읽지 못함", FAIL, problem,
+                             "앱이 이 데이터를 받지 못해 해당 화면이 비거나 옛 값으로 보임",
+                             "깃허브 상태(githubstatus.com)와 저장소 공개 설정 확인", confirm=True))
+    return out or [Check("cdn", G_SITE, "앱이 받는 데이터 주소", OK, f"{len(EXPECT_DATA)}개 파일 모두 열리고 읽힘")]
+
+
+def check_cert(days_left) -> list:
+    if days_left is None:
+        return []
+    if days_left < CERT_WARN_DAYS:
+        return [Check("site.cert", G_SITE, f"maesuscouter.kr 인증서가 {days_left}일 뒤 만료", WARN,
+                      "보통 자동 갱신되지만 이 시점까지 안 됐으면 확인 필요", hint="도메인 · 호스팅의 인증서 자동 갱신 상태 확인")]
+    return [Check("site.cert", G_SITE, "maesuscouter.kr 인증서", OK, f"만료까지 {days_left}일")]
