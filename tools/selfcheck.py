@@ -455,3 +455,192 @@ def check_inventory(repo_root) -> list:
     return [Check(f"data.inventory.{f}", G_DATA, f"앱이 쓰는 데이터 파일 {f} 이 점검 목록에 없음", WARN,
                   "앱 코드에는 있는데 자기 점검이 보지 않는 파일",
                   hint="tools/selfcheck.py 의 EXPECT_DATA 에 등록하고 판정을 추가(데이터가 아니면 IGNORE_JSON 에)") for f in unknown]
+
+
+# ───────────────────────────── 로봇(깃허브 워크플로) ─────────────────────────────
+G_ROBOT = "로봇"
+
+# 키는 워크플로 파일 이름. 새 워크플로를 만들면 여기에 등록한다(등록하지 않으면 시험이 실패하고, 점검도 ⚠️ 로 알린다).
+#   gap_h: (주의, 문제) — 마지막 성공에서 이만큼(시간) 지나면. 문제 기준이 None 이면 주의까지만.
+#   critical: False 면 가장 높아도 ⚠️ (홍보 · 개발용)
+#   on_change: 코드가 바뀔 때만 도는 것(간격을 보지 않고 최근 실패만 본다)
+#   ontime_kst: 외부 스케줄러(cron-job.org)가 workflow_dispatch 로 정시에 돌리는 시각
+#   manual / self: 판정하지 않는다
+EXPECT_WORKFLOWS = {
+    "daily-scores.yml": {"label": "점수 갱신", "gap_h": (14, 26), "critical": True, "ontime_kst": ("05:47", "19:13"),
+                         "impact": "앱 점수가 갱신되지 않거나 일부 시장이 옛 데이터로 남음"},
+    "push-alerts.yml": {"label": "푸시 알림", "gap_h": (14, 26), "critical": True,
+                        "impact": "점수 변동 알림 · 아침 브리핑이 나가지 않음"},
+    "gems-timing.yml": {"label": "발굴 타이밍", "gap_h": (14, 26), "critical": True,
+                        "impact": "발굴 카드의 타이밍 점수 · 차트가 갱신되지 않음"},
+    "gems-weekly.yml": {"label": "주간 발굴", "gap_h": (8 * 24, 10 * 24), "critical": True,
+                        "impact": "발굴 목록이 지난주 것 그대로"},
+    "threads-post.yml": {"label": "스레드 예약 글", "gap_h": (14, None), "critical": False,
+                         "impact": "예약한 스레드 글이 올라가지 않음(앱에는 영향 없음)"},
+    "web-smoke.yml": {"label": "코드 검사", "on_change": True, "critical": False,
+                      "impact": "검사에 실패한 코드가 main 에 있음"},
+    "pages-build-deployment": {"label": "웹앱 배포", "on_change": True, "critical": False,
+                               "impact": "웹앱(github.io)에 최신 화면이 반영되지 않았을 수 있음"},
+    "ios-testflight.yml": {"label": "아이폰 빌드", "manual": True},
+    "self-check.yml": {"label": "자기 점검", "self": True},
+}
+ONTIME_TOLERANCE_MIN = 15
+ONTIME_WINDOW_H = 26
+_FAILED = ("failure", "timed_out", "startup_failure", "action_required")
+
+
+def list_workflow_files(repo_root) -> list:
+    return sorted(p.name for p in (Path(repo_root) / ".github" / "workflows").glob("*.y*ml"))
+
+
+def _run_time(r):
+    return parse_iso(r.get("created_at")) if isinstance(r, dict) else None
+
+
+def check_workflows(wf_list, runs_by_file, workflow_files, now: dt.datetime) -> list:
+    """wf_list: 깃허브 워크플로 목록(name · path · state). runs_by_file: 파일 이름 → 최근 실행(최신순, main 가지).
+    둘 중 하나라도 None 이면 API 를 읽지 못한 것 — 'robot.api' ⚠️ 하나만 낸다(로봇별 직전 판정을 지우지 않는다)."""
+    if not isinstance(wf_list, list) or not isinstance(runs_by_file, dict):
+        return [Check("robot.api", G_ROBOT, "깃허브 실행 기록을 읽지 못함", WARN,
+                      "API 응답이 없거나 한도 초과 — 로봇 항목은 직전 판정을 그대로 둠")]
+    out = [Check(f"robot.unregistered.{f}", G_ROBOT, f"점검 목록에 없는 워크플로 {f}", WARN,
+                 "저장소에는 있는데 자기 점검이 보지 않는 로봇",
+                 hint="tools/selfcheck.py 의 EXPECT_WORKFLOWS 에 등록(예약 실행이면 기대 간격 gap_h 도)")
+           for f in sorted(workflow_files or []) if f not in EXPECT_WORKFLOWS]
+    states = {w["path"].rsplit("/", 1)[-1]: w.get("state") for w in wf_list
+              if isinstance(w, dict) and isinstance(w.get("path"), str)}
+    for f, exp in EXPECT_WORKFLOWS.items():
+        if exp.get("manual") or exp.get("self"):
+            continue
+        label, id_ = exp["label"], f"robot.{f}"
+        cap = FAIL if exp.get("critical") else WARN
+        impact = exp.get("impact", "")
+        hint = f"깃허브 Actions 의 '{label}' 실행 기록 확인 — 클로드에게 \"{label} 로봇이 이상해, 원인 찾아서 고쳐 줘\""
+        state = states.get(f)
+        if state is not None and state != "active":
+            out.append(Check(id_, G_ROBOT, f"{label} 로봇이 깃허브에서 꺼져 있음", cap, f"상태 {state}", impact,
+                             "깃허브 Actions 에서 해당 워크플로의 'Enable workflow' 를 눌러 다시 켜기"))
+            continue
+        runs = runs_by_file.get(f)
+        if not isinstance(runs, list):
+            out.append(Check(id_, G_ROBOT, f"{label} 로봇의 실행 기록을 읽지 못함", WARN, "API 가 이 워크플로의 기록을 주지 않음"))
+            continue
+        runs = [r for r in runs if isinstance(r, dict)]
+        done = [r for r in runs if r.get("status") == "completed" and r.get("conclusion") not in ("skipped", "cancelled", None)
+                and _run_time(r)]
+        if not done:
+            if any(r.get("conclusion") == "skipped" for r in runs):
+                out.append(Check(id_, G_ROBOT, f"{label} 로봇이 건너뜀 상태", WARN,
+                                 "최근 실행이 전부 건너뜀 — 저장소 변수(GEMS_PAUSED 등)로 멈춰 둔 것으로 보임"))
+            elif exp.get("on_change"):
+                out.append(Check(id_, G_ROBOT, f"{label} 로봇", OK, "최근 실행 없음(코드가 바뀔 때만 돎)"))
+            else:
+                out.append(Check(id_, G_ROBOT, f"{label} 로봇의 실행 기록이 없음", WARN, "최근 기록에 끝난 실행이 없음"))
+            continue
+        streak = next((i for i, r in enumerate(done) if r.get("conclusion") == "success"), len(done))
+        last_ok = _run_time(done[streak]) if streak < len(done) else None
+        ok_txt = f"마지막 성공 {fmt_kst(last_ok)}" if last_ok else "최근 기록에 성공 없음"
+        if streak >= 1:
+            first_fail, last_fail = _run_time(done[streak - 1]), _run_time(done[0])
+            if streak >= 2:
+                out.append(Check(id_, G_ROBOT, f"{label} 로봇이 {streak}회 연속 실패", cap,
+                                 f"첫 실패 {fmt_kst(first_fail)} · 마지막 실패 {fmt_kst(last_fail)} · {ok_txt}", impact, hint))
+            else:
+                out.append(Check(id_, G_ROBOT, f"{label} 로봇이 최근 1회 실패", WARN,
+                                 f"실패 {fmt_kst(last_fail)} · {ok_txt} · 다음에도 실패하면 올림", hint=hint))
+        elif exp.get("on_change"):
+            out.append(Check(id_, G_ROBOT, f"{label} 로봇", OK, ok_txt))
+        else:
+            gap = age_hours(last_ok, now)
+            warn_h, fail_h = exp["gap_h"]
+            status = cap if fail_h and gap > fail_h else WARN if gap > warn_h else OK
+            if status == OK:
+                out.append(Check(id_, G_ROBOT, f"{label} 로봇", OK, f"{ok_txt} ({fmt_span(gap)} 전)"))
+            else:
+                out.append(Check(id_, G_ROBOT, f"{label} 로봇이 {fmt_span(gap)}째 돌지 않음", status,
+                                 f"{ok_txt} · 기준 {fmt_span(warn_h)}", impact, hint))
+        if exp.get("ontime_kst"):
+            out.append(_ontime_check(f, exp, runs, now))
+    return out
+
+
+def _ontime_check(f, exp, runs, now):
+    """외부 스케줄러의 정시 실행이 들어오는지. 끊기면 깃허브 지연 실행(몇 시간 늦음)만 남아 푸시가 늦어진다."""
+    slots = [int(s[:2]) * 60 + int(s[3:]) for s in exp["ontime_kst"]]
+    n = 0
+    for r in runs:
+        t = _run_time(r)
+        if r.get("event") != "workflow_dispatch" or not t or not 0 <= age_hours(t, now) <= ONTIME_WINDOW_H:
+            continue
+        k = t.astimezone(KST)
+        n += any(abs(k.hour * 60 + k.minute - s) <= ONTIME_TOLERANCE_MIN for s in slots)
+    times = " · ".join(exp["ontime_kst"])
+    if n:
+        return Check(f"robot.{f}.ontime", G_ROBOT, f"{exp['label']} 정시 실행", OK, f"최근 {ONTIME_WINDOW_H}시간에 {n}회 ({times} KST)")
+    return Check(f"robot.{f}.ontime", G_ROBOT, f"{exp['label']} 정시 실행이 {ONTIME_WINDOW_H}시간째 없음", WARN,
+                 f"{times} KST 에 외부 스케줄러(cron-job.org)가 돌려야 하는데 기록이 없음 — 지금은 깃허브 지연 실행만 도는 중",
+                 "아침 브리핑 · 점수 알림이 몇 시간씩 늦어질 수 있음(2026-11 에 실제로 3~10시간 지연)",
+                 "cron-job.org 의 실행 기록과 거기 넣은 깃허브 토큰의 만료를 확인")
+
+
+# ───────────────────────────── 푸시 · 스레드 ─────────────────────────────
+G_PUSH, G_THREADS = "푸시", "스레드"
+BRIEF_JUDGE_HOUR = 16     # 아침 브리핑 창(평일 08:00~15:30 KST)이 닫힌 뒤에 그날 것을 판정한다
+
+
+def check_push(push_state, scores, now: dt.datetime):
+    """평일 아침 브리핑이 나갔는지. 판정할 수 없는 때(주말 · 16시 전 · 오늘 점수가 없어 휴장 여부를 모름)는 None —
+    None 이면 직전 판정을 그대로 둔다(어제 저녁에 본 '안 나감'이 다음 날 아침 알림 때까지 남는다)."""
+    k = now.astimezone(KST)
+    if k.weekday() >= 5 or k.hour < BRIEF_JUDGE_HOUR:
+        return None
+    as_of = parse_kst(scores.get("as_of")) if isinstance(scores, dict) else None
+    if as_of is None or as_of.date() != k.date():
+        return None
+    today, day = k.date().isoformat(), f"{k.month}/{k.day}({_WEEKDAY[k.weekday()]})"
+    if not isinstance(push_state, dict):
+        return [Check("push.brief", G_PUSH, "푸시 기록 파일을 읽지 못함", WARN, "tools/push_state.json 이 없거나 깨짐")]
+    brief = push_state.get("brief") if isinstance(push_state.get("brief"), dict) else {}
+    if brief.get("kr") == today:
+        return [Check("push.brief", G_PUSH, "아침 브리핑", OK, f"{day} 발송 기록 있음")]
+    us_closed = bool(scores.get("us_closed")) and scores.get("us_holiday") != "주말"   # 평일의 '주말' 표시는 휴장이 아님(push_alerts 와 같음)
+    if scores.get("kr_closed") and us_closed:
+        return [Check("push.brief", G_PUSH, "아침 브리핑", OK, f"{day} 두 시장 모두 휴장 — 브리핑 없는 날")]
+    return [Check("push.brief", G_PUSH, f"{day} 아침 브리핑이 나가지 않음", FAIL,
+                  f"마지막 발송 기록 {brief.get('kr') or '없음'} · 평일 08:30 KST 에 나가야 함(늦어도 15:30)",
+                  "푸시를 켠 사용자가 아침 브리핑을 받지 못함",
+                  "깃허브 Actions 의 'Push alerts' 그날 실행 로그에서 '[brief] 생략' 사유 확인 — 클로드에게 \"아침 브리핑이 안 나갔어, 원인 찾아 줘\"")]
+
+
+_THREADS_BAD = {"failed": "게시 실패", "expired": "기한 만료(48시간 넘게 못 올림)", "blocked": "차단(글자 수 · 링크 · 금지 표현)"}
+THREADS_OVERDUE_H = 3
+
+
+def check_threads(queue, now: dt.datetime) -> list:
+    """스레드 예약 글 대기열(promo/threads_queue.json). 홍보용이라 가장 높아도 ⚠️."""
+    posts = queue.get("posts") if isinstance(queue, dict) else None
+    if not isinstance(posts, list):
+        return [Check("threads.queue", G_THREADS, "스레드 대기열을 읽지 못함", WARN, "promo/threads_queue.json 이 없거나 깨짐")]
+    out, posted, waiting = [], 0, 0
+    for p in posts:
+        if not isinstance(p, dict) or p.get("id") is None:
+            continue
+        pid, st = str(p["id"]), p.get("status")
+        try:
+            due = dt.datetime.fromisoformat(str(p.get("publish_at"))).replace(tzinfo=KST)
+        except ValueError:
+            due = None
+        when = f"예약 {fmt_kst(due)}" if due else "예약 시각 없음"
+        if st in _THREADS_BAD:
+            out.append(Check(f"threads.post.{pid}", G_THREADS, f"스레드 예약 글 {pid} {_THREADS_BAD[st]}", WARN,
+                             f"{when}" + (f" · 오류 {p['error']}" if p.get("error") else ""),
+                             hint="promo/threads_queue.json 에서 그 글의 status 를 지우면 다시 올림 — 클로드에게 \"실패한 스레드 글 확인해 줘\""))
+        elif st == "posted":
+            posted += 1
+        elif due and age_hours(due, now) > THREADS_OVERDUE_H:
+            out.append(Check(f"threads.post.{pid}", G_THREADS, f"스레드 예약 글 {pid} 이 {fmt_span(age_hours(due, now))} 지나도록 안 올라감",
+                             WARN, f"{when} · 상태 {st or '대기'}",
+                             hint="깃허브 Actions 의 'Threads promo posts' 실행 기록과 토큰 만료 확인"))
+        else:
+            waiting += 1
+    return out or [Check("threads.queue", G_THREADS, "스레드 예약 글", OK, f"게시 {posted}건 · 대기 {waiting}건")]

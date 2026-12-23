@@ -420,5 +420,258 @@ class Inventory(unittest.TestCase):
             self.assertEqual(bad(sc.check_inventory(Path(d))), {"data.inventory": sc.WARN})   # 앱 파일이 하나도 없음
 
 
+# ───────────────────────────── Task 3: 로봇 · 푸시 · 스레드 ─────────────────────────────
+def run(event, conclusion, created: dt.datetime, status="completed") -> dict:
+    iso = created.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"event": event, "status": status, "conclusion": conclusion, "created_at": iso,
+            "run_started_at": iso, "updated_at": iso, "head_branch": "main"}
+
+
+def wf_list(states=None) -> list:
+    states = states or {}
+    return [{"name": f, "state": states.get(f, "active"),
+             "path": "dynamic/pages/pages-build-deployment" if f == "pages-build-deployment" else f".github/workflows/{f}"}
+            for f in sc.EXPECT_WORKFLOWS]
+
+
+def green_runs() -> dict:
+    """2026-12-23(수) 22:40 KST 기준, 12/23 실제 실행 기록과 같은 모양의 '전부 정상'."""
+    d = lambda h, mi: kst(2026, 12, 23, h, mi)   # noqa: E731
+    return {
+        "daily-scores.yml": [run("workflow_dispatch", "success", d(19, 13)), run("schedule", "success", d(9, 47)),
+                             run("workflow_dispatch", "success", d(5, 47)), run("schedule", "success", d(2, 32))],
+        "push-alerts.yml": [run("workflow_run", "success", d(19, 22)), run("schedule", "success", d(12, 17))],
+        "gems-timing.yml": [run("workflow_run", "success", d(19, 22)), run("workflow_run", "success", d(9, 57))],
+        "gems-weekly.yml": [run("schedule", "success", kst(2026, 12, 20, 10, 24))],
+        "threads-post.yml": [run("schedule", "success", d(19, 30)), run("workflow_run", "success", d(19, 22))],
+        "web-smoke.yml": [run("push", "success", kst(2026, 12, 17, 0, 27))],
+        "pages-build-deployment": [run("dynamic", "success", d(19, 32)), run("dynamic", "cancelled", d(19, 22))],
+    }
+
+
+WF_FILES = ["daily-scores.yml", "gems-timing.yml", "gems-weekly.yml", "ios-testflight.yml", "push-alerts.yml",
+            "threads-post.yml", "web-smoke.yml"]
+
+
+class Workflows(unittest.TestCase):
+    NOW = kst(2026, 12, 23, 22, 40)
+
+    def check(self, runs=None, states=None, files=None, now=None):
+        return sc.check_workflows(wf_list(states), green_runs() if runs is None else runs,
+                                  WF_FILES if files is None else files, now or self.NOW)
+
+    def test_wf_all_green(self):
+        r = self.check()
+        self.assertEqual(bad(r), {})
+        self.assertEqual({c.id for c in r}, {"robot.daily-scores.yml", "robot.daily-scores.yml.ontime", "robot.push-alerts.yml",
+                                             "robot.gems-timing.yml", "robot.gems-weekly.yml", "robot.threads-post.yml",
+                                             "robot.web-smoke.yml", "robot.pages-build-deployment"})
+
+    def test_wf_two_failures_fail_one_warn(self):
+        runs = green_runs()
+        runs["daily-scores.yml"][0]["conclusion"] = "failure"
+        c = by_id(self.check(runs))["robot.daily-scores.yml"]
+        self.assertEqual(c.status, sc.WARN)
+        self.assertIn("1회 실패", c.title)
+        runs["daily-scores.yml"][1]["conclusion"] = "failure"
+        c = by_id(self.check(runs))["robot.daily-scores.yml"]
+        self.assertEqual(c.status, sc.FAIL)
+        self.assertEqual(c.title, "점수 갱신 로봇이 2회 연속 실패")
+        self.assertIn("첫 실패 12/23(수) 09:47", c.detail)
+        self.assertIn("마지막 성공 12/23(수) 05:47", c.detail)
+        self.assertTrue(c.impact and c.hint)
+
+    def test_wf_startup_failure_and_timeout_count_as_failure(self):
+        runs = green_runs()
+        runs["push-alerts.yml"] = [run("workflow_run", "timed_out", kst(2026, 12, 23, 19, 22)),
+                                   run("workflow_run", "startup_failure", kst(2026, 12, 23, 9, 57))]
+        c = by_id(self.check(runs))["robot.push-alerts.yml"]
+        self.assertEqual(c.status, sc.FAIL)
+        self.assertIn("성공 없음", c.detail)
+
+    def test_wf_threads_capped_at_warn(self):
+        runs = green_runs()
+        runs["threads-post.yml"] = [run("schedule", "failure", kst(2026, 12, 23, h, 30)) for h in (19, 15, 11)]
+        c = by_id(self.check(runs))["robot.threads-post.yml"]
+        self.assertEqual(c.status, sc.WARN)       # 홍보용이라 가장 높아도 주의
+        self.assertIn("3회 연속 실패", c.title)
+
+    def test_wf_gap_warn_and_fail(self):
+        for hours, want in ((13, sc.OK), (15, sc.WARN), (27, sc.FAIL)):
+            runs = green_runs()
+            runs["gems-timing.yml"] = [run("workflow_run", "success", self.NOW - hours * H)]
+            c = by_id(self.check(runs))["robot.gems-timing.yml"]
+            self.assertEqual(c.status, want, hours)
+        self.assertIn("27시간째 돌지 않음", c.title)
+        for days, want in ((6, sc.OK), (9, sc.WARN), (11, sc.FAIL)):
+            runs = green_runs()
+            runs["gems-weekly.yml"] = [run("schedule", "success", self.NOW - days * D)]
+            self.assertEqual(by_id(self.check(runs))["robot.gems-weekly.yml"].status, want, days)
+        runs = green_runs()                       # 스레드는 오래 안 돌아도 주의까지만
+        runs["threads-post.yml"] = [run("schedule", "success", self.NOW - 5 * D)]
+        self.assertEqual(by_id(self.check(runs))["robot.threads-post.yml"].status, sc.WARN)
+
+    def test_wf_disabled_is_fail(self):
+        c = by_id(self.check(states={"push-alerts.yml": "disabled_inactivity"}))["robot.push-alerts.yml"]
+        self.assertEqual(c.status, sc.FAIL)
+        self.assertIn("꺼져", c.title)
+        self.assertIn("disabled_inactivity", c.detail)
+
+    def test_wf_no_ontime_dispatch_warn(self):
+        runs = green_runs()
+        for r_ in runs["daily-scores.yml"]:
+            r_["event"] = "schedule"              # 외부 스케줄러가 죽고 깃허브 지연 실행만 도는 상태
+        r = by_id(self.check(runs))
+        self.assertEqual(r["robot.daily-scores.yml"].status, sc.OK)
+        self.assertEqual(r["robot.daily-scores.yml.ontime"].status, sc.WARN)
+        self.assertIn("05:47", r["robot.daily-scores.yml.ontime"].detail)
+
+    def test_wf_ontime_window(self):
+        runs = green_runs()
+        runs["daily-scores.yml"] = [run("workflow_dispatch", "success", kst(2026, 12, 23, 19, 25)),   # +12분: 인정
+                                    run("schedule", "success", kst(2026, 12, 23, 9, 47))]
+        self.assertEqual(by_id(self.check(runs))["robot.daily-scores.yml.ontime"].status, sc.OK)
+        runs["daily-scores.yml"][0] = run("workflow_dispatch", "success", kst(2026, 12, 23, 14, 0))    # 수동 실행: 정시 아님
+        self.assertEqual(by_id(self.check(runs))["robot.daily-scores.yml.ontime"].status, sc.WARN)
+        runs["daily-scores.yml"][0] = run("workflow_dispatch", "success", kst(2026, 12, 22, 19, 13))   # 27시간 전: 창 밖
+        self.assertEqual(by_id(self.check(runs))["robot.daily-scores.yml.ontime"].status, sc.WARN)
+
+    def test_wf_unregistered_file_warn(self):
+        r = self.check(files=WF_FILES + ["new-robot.yml"])
+        self.assertEqual(bad(r), {"robot.unregistered.new-robot.yml": sc.WARN})
+        self.assertIn("EXPECT_WORKFLOWS", by_id(r)["robot.unregistered.new-robot.yml"].hint)
+
+    def test_wf_api_unavailable_single_warn(self):
+        for wl, runs in ((None, None), (wf_list(), None), (None, green_runs())):
+            r = sc.check_workflows(wl, runs, WF_FILES, self.NOW)
+            self.assertEqual(bad(r), {"robot.api": sc.WARN})
+            self.assertEqual([c.id for c in r], ["robot.api"])   # 로봇별 판정을 내지 않는다(직전 판정을 지우지 않게)
+
+    def test_wf_runs_missing_for_one(self):
+        runs = green_runs()
+        del runs["gems-weekly.yml"]
+        self.assertEqual(bad(self.check(runs)), {"robot.gems-weekly.yml": sc.WARN})
+
+    def test_wf_skipped_runs_warn(self):
+        runs = green_runs()
+        runs["gems-timing.yml"] = [run("workflow_run", "skipped", kst(2026, 12, 23, 19, 22))]
+        c = by_id(self.check(runs))["robot.gems-timing.yml"]
+        self.assertEqual(c.status, sc.WARN)
+        self.assertIn("건너뜀", c.title)
+
+    def test_wf_on_change_without_runs_ok_and_failure_warn(self):
+        runs = green_runs()
+        runs["web-smoke.yml"] = []
+        runs["pages-build-deployment"] = [run("dynamic", "cancelled", kst(2026, 12, 23, 19, 22)),
+                                          run("dynamic", "failure", kst(2026, 12, 23, 19, 21))]
+        r = by_id(self.check(runs))
+        self.assertEqual(r["robot.web-smoke.yml"].status, sc.OK)
+        self.assertEqual(r["robot.pages-build-deployment"].status, sc.WARN)   # 취소(겹친 배포)는 세지 않고 그 앞의 실패를 본다
+
+    def test_wf_malformed_runs(self):
+        runs = green_runs()
+        runs["daily-scores.yml"] = [None, 3, {"status": 3}, {"status": "completed", "conclusion": "success", "created_at": "어제"},
+                                    run("workflow_dispatch", "success", kst(2026, 12, 23, 19, 13))]
+        runs["push-alerts.yml"] = "문자열"
+        r = by_id(self.check(runs))
+        self.assertEqual(r["robot.daily-scores.yml"].status, sc.OK)
+        self.assertEqual(r["robot.push-alerts.yml"].status, sc.WARN)
+        r = sc.check_workflows([None, {"path": 3}, "x"], green_runs(), WF_FILES, self.NOW)
+        self.assertTrue(all(c.status in (sc.OK, sc.WARN, sc.FAIL) for c in r))
+
+    def test_wf_registered_matches_repo(self):
+        """저장소의 워크플로 파일이 전부 점검 목록에 등록돼 있어야 한다.
+        실패하면: 새 워크플로를 tools/selfcheck.py 의 EXPECT_WORKFLOWS 에 넣는다(예약 실행이면 기대 간격 gap_h 도)."""
+        files = {p.name for p in (devlib.REPO_ROOT / ".github" / "workflows").glob("*.y*ml")}
+        self.assertEqual(files - set(sc.EXPECT_WORKFLOWS), set())
+        self.assertEqual(sc.list_workflow_files(devlib.REPO_ROOT), sorted(files))
+
+
+class Push(unittest.TestCase):
+    NOW = kst(2026, 12, 23, 19, 40)     # 수요일 저녁
+    SCORES = {"as_of": "2026-12-23 19:22", "kr_closed": False, "us_closed": False, "us_holiday": None}
+
+    def test_push_brief_sent_ok(self):
+        r = sc.check_push({"brief": {"kr": "2026-12-23"}}, self.SCORES, self.NOW)
+        self.assertEqual([(c.id, c.status) for c in r], [("push.brief", sc.OK)])
+
+    def test_push_brief_missing_after_16_fail(self):
+        r = sc.check_push({"brief": {"kr": "2026-12-22"}}, self.SCORES, self.NOW)
+        self.assertEqual(bad(r), {"push.brief": sc.FAIL})
+        self.assertEqual(r[0].title, "12/23(수) 아침 브리핑이 나가지 않음")
+        self.assertIn("2026-12-22", r[0].detail)
+        self.assertEqual(bad(sc.check_push({"brief": {}}, self.SCORES, kst(2026, 12, 23, 16, 0))), {"push.brief": sc.FAIL})
+
+    def test_push_before_16_or_weekend_none(self):
+        state = {"brief": {"kr": "2026-12-22"}}
+        self.assertIsNone(sc.check_push(state, self.SCORES, kst(2026, 12, 23, 15, 59)))   # 브리핑 창(~15:30)이 닫히기 전
+        self.assertIsNone(sc.check_push(state, self.SCORES, kst(2026, 12, 23, 7, 40)))
+        self.assertIsNone(sc.check_push(state, dict(self.SCORES, as_of="2026-12-26 19:22"), kst(2026, 12, 26, 19, 40)))   # 토요일
+
+    def test_push_both_closed_ok(self):
+        closed = dict(self.SCORES, as_of="2026-12-25 19:22", kr_closed=True, us_closed=True, us_holiday="성탄절")
+        r = sc.check_push({"brief": {"kr": "2026-12-24"}}, closed, kst(2026, 12, 25, 19, 40))   # 금요일 성탄절
+        self.assertEqual([(c.id, c.status) for c in r], [("push.brief", sc.OK)])
+        self.assertIn("휴장", r[0].detail)
+        # 한국만 휴장이면 브리핑은 나가야 한다 · 평일의 미국 '주말' 표시는 휴장으로 치지 않는다(push_alerts 와 같은 규칙)
+        for extra in ({"us_closed": False}, {"us_closed": True, "us_holiday": "주말"}):
+            s = dict(closed, **extra)
+            self.assertEqual(bad(sc.check_push({"brief": {"kr": "2026-12-24"}}, s, kst(2026, 12, 25, 19, 40))),
+                             {"push.brief": sc.FAIL}, extra)
+
+    def test_push_stale_scores_none(self):
+        stale = dict(self.SCORES, as_of="2026-12-22 19:22")    # 오늘 점수가 없으면 휴장 여부를 알 수 없다 → 판정 보류(점수 항목이 알린다)
+        self.assertIsNone(sc.check_push({"brief": {"kr": "2026-12-22"}}, stale, self.NOW))
+        self.assertIsNone(sc.check_push({"brief": {"kr": "2026-12-22"}}, None, self.NOW))
+
+    def test_push_state_missing_warn(self):
+        for junk in (None, [], {"brief": 3}):
+            r = sc.check_push(junk, self.SCORES, self.NOW)
+            self.assertIn(bad(r), ({"push.brief": sc.WARN}, {"push.brief": sc.FAIL}), junk)
+        self.assertEqual(bad(sc.check_push(None, self.SCORES, self.NOW)), {"push.brief": sc.WARN})
+
+
+class Threads(unittest.TestCase):
+    NOW = kst(2026, 12, 23, 22, 40)
+    QUEUE = {"posts": [
+        {"id": "2026-W51-1", "publish_at": "2026-12-15T20:30", "text": "가", "status": "posted", "posted_at": "2026-12-16T13:26:37+09:00"},
+        {"id": "2026-W51-2", "publish_at": "2026-12-17T20:30", "text": "나", "status": "posted", "posted_at": "2026-12-17T20:30:42+09:00"},
+        {"id": "2026-W51-3", "publish_at": "2026-12-19T20:30", "text": "다", "status": "failed", "error": "HTTP 400: Fatal"}]}
+
+    def test_threads_failed_post_warn(self):
+        r = sc.check_threads(self.QUEUE, self.NOW)      # 2026-12-19 실제 실패
+        self.assertEqual(bad(r), {"threads.post.2026-W51-3": sc.WARN})
+        c = by_id(r)["threads.post.2026-W51-3"]
+        self.assertIn("HTTP 400: Fatal", c.detail)
+        self.assertIn("12/19(토) 20:30", c.detail)
+        self.assertTrue(c.hint)
+
+    def test_threads_expired_and_blocked_warn(self):
+        q = {"posts": [{"id": "a", "publish_at": "2026-12-19T20:30", "status": "expired"},
+                       {"id": "b", "publish_at": "2026-12-19T20:30", "status": "blocked", "error": "금지 표현"}]}
+        self.assertEqual(bad(sc.check_threads(q, self.NOW)), {"threads.post.a": sc.WARN, "threads.post.b": sc.WARN})
+
+    def test_threads_overdue_queued_warn(self):
+        q = {"posts": [{"id": "late", "publish_at": "2026-12-23T17:30", "text": "가"},
+                       {"id": "soon", "publish_at": "2026-12-23T20:30", "text": "나", "status": "queued"},
+                       {"id": "future", "publish_at": "2026-12-25T20:30", "text": "다"}]}
+        r = sc.check_threads(q, self.NOW)
+        self.assertEqual(bad(r), {"threads.post.late": sc.WARN})
+        self.assertIn("5시간", by_id(r)["threads.post.late"].title)
+
+    def test_threads_all_posted_ok(self):
+        q = {"posts": self.QUEUE["posts"][:2]}
+        r = sc.check_threads(q, self.NOW)
+        self.assertEqual([(c.id, c.status) for c in r], [("threads.queue", sc.OK)])
+        self.assertEqual([(c.id, c.status) for c in sc.check_threads({"posts": []}, self.NOW)], [("threads.queue", sc.OK)])
+
+    def test_threads_malformed(self):
+        for junk in (None, [], {"posts": 3}, "x"):
+            self.assertEqual(bad(sc.check_threads(junk, self.NOW)), {"threads.queue": sc.WARN}, junk)
+        r = sc.check_threads({"posts": [None, 3, {"status": "failed"}, {"id": "x", "publish_at": "어제"}]}, self.NOW)
+        self.assertTrue(all(c.status in (sc.OK, sc.WARN) for c in r))    # 스레드는 가장 높아도 주의
+        self.assertNotIn(sc.FAIL, [c.status for c in sc.check_threads(self.QUEUE, self.NOW)])
+
+
 if __name__ == "__main__":
     unittest.main()
