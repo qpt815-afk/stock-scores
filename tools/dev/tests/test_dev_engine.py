@@ -4702,7 +4702,7 @@ class IndexMainWiringTest(EngineCase):
 #   vol_provisional(행의 거래일이 마지막 확정 세션이고, 다음 날 07:00 KST 전이거나 다음 거래일 09:00 KST 전에 야후와 네이버의 그날
 #   거래량이 다름. 확정 세션을 모르면 모든 한국 행). 07:00 = 12/18·12/19 아침에 관측한 야후 확정 06:50 + 폴 간격 10분.
 FLOW_KEYS = ("flow_as_of", "flow_includes_td", "vol_provisional")
-VOL_LINE = "거래량·수급은 잠정(장 마감 후 거래가 끝나기 전 값)"      # 계획서 6번 화면 문구 그대로
+VOL_LINE = "거래량·수급은 잠정(확정 전 값일 수 있음)"              # 6번 화면 문구(사용자 지정, 계획서 예시에서 바꿈)
 V_SAME = 1_500_000                              # 가짜 야후 마지막 봉 거래량(yahoo_chart 의 last_vol)과 같은 값
 V_DIFF = 1_400_000                              # 네이버가 다른 값
 D_PREV = datetime.date(2026, 12, 14)            # D_LAST 앞 세션
@@ -4711,7 +4711,7 @@ FRI, HOL_EVE, YEAR_END = datetime.date(2026, 12, 18), datetime.date(2026, 12, 24
 
 
 def vol_reason(n):
-    return f"당일 거래량·수급 잠정 {n}종목(장 마감 후 거래 진행 중)"   # 계획서 6번 예시 문구 그대로
+    return f"당일 거래량·수급 잠정 {n}종목(확정 전 값일 수 있음)"       # 화면 문구와 같은 표현
 
 
 def naver_rows(last=D_LAST, volumes=None, flows=BUY5):
@@ -5111,7 +5111,7 @@ class VolScreenTest(VolCase):
     def test_texts_pass_copy_checks(self):
         prof = lint_copy.get_profile("repo")
         sym_words = [w for pair in prof.symmetry for w in pair]
-        self.assertEqual(vol_reason(3), "당일 거래량·수급 잠정 3종목(장 마감 후 거래 진행 중)")
+        self.assertEqual(vol_reason(3), "당일 거래량·수급 잠정 3종목(확정 전 값일 수 있음)")
         for t in (VOL_LINE, vol_reason(1), vol_reason(50)):
             with self.subTest(text=t):
                 self.assertEqual(lint_copy.check_text(t), [])

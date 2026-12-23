@@ -805,7 +805,7 @@ const fundNote = x => {
 };
 // 상세의 잠정 줄(6번): 거래일이 마지막 확정 세션이고 거래량·수급이 아직 바뀔 수 있는 한국 행(엔진의 vol_provisional).
 // 미국 행·필드가 없는 옛 데이터는 줄이 없다.
-const volNote = x => x && x.vol_provisional === true ? "거래량·수급은 잠정(장 마감 후 거래가 끝나기 전 값)" : null;
+const volNote = x => x && x.vol_provisional === true ? "거래량·수급은 잠정(확정 전 값일 수 있음)" : null;
 // ── 9번 점수 탭 순수 함수 끝 ──
 const Pill = ({
   gate,

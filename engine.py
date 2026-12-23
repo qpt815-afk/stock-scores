@@ -1857,7 +1857,7 @@ def validate_output(data, candles_data, old, old_candles, top, extra, fresh):
         # ⑥ 거래량·수급 잠정(6번, 한국 행에만 있는 표시) — 비치명. 알림은 DEGRADED 만 보류하므로 보류하지 않는다. 최종 행으로 센다.
         prov = sum(1 for r in (data.get(mk) or []) if isinstance(r, dict) and r.get("vol_provisional") is True)
         if prov:
-            soft.append((f"당일 거래량·수급 잠정 {prov}종목(장 마감 후 거래 진행 중)", False))
+            soft.append((f"당일 거래량·수급 잠정 {prov}종목(확정 전 값일 수 있음)", False))
         if _confirmed_ref(mk) is None:
             soft.append((FUND_SKIP_TEXT, False))
         status = "DEGRADED" if hard else ("WARN" if soft else "OK")
