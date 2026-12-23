@@ -1076,5 +1076,46 @@ class Main(unittest.TestCase):
         self.assertIn("--now", err)
 
 
+# ───────────────────────────── Task 6: 워크플로 파일 ─────────────────────────────
+import re   # noqa: E402
+
+WORKFLOWS_DIR = devlib.REPO_ROOT / ".github" / "workflows"
+
+
+class WorkflowFile(unittest.TestCase):
+    def setUp(self):
+        self.y = (WORKFLOWS_DIR / "self-check.yml").read_text(encoding="utf-8")
+
+    def test_workflow_file_shape(self):
+        self.assertIn('python3 tools/selfcheck.py --prev "$RUNNER_TEMP/prev.json" --out "$RUNNER_TEMP/status"', self.y)
+        self.assertEqual(re.findall(r'cron:\s*"([^"]+)"', self.y), ["7 22 * * *", "37 11 * * *"])   # 07:07 · 20:37 KST 예비
+        self.assertIn("workflow_dispatch:", self.y)
+        self.assertNotIn("secrets.", self.y)                         # 새 비밀값 없음
+
+    def test_workflow_permissions_are_minimal(self):
+        block = re.search(r"^permissions:\n((?:  \S.*\n)+)", self.y, re.M).group(1)
+        self.assertEqual(sorted(ln.split("#")[0].strip() for ln in block.splitlines()), ["actions: read", "contents: write"])
+
+    def test_workflow_never_pushes_to_main(self):
+        pushes = [ln.strip() for ln in self.y.splitlines() if "git push" in ln]
+        self.assertEqual(len(pushes), 1)
+        self.assertTrue(pushes[0].endswith(" selfcheck-status"), pushes[0])     # 결과 가지에만 덮어쓴다
+        self.assertNotIn("main", pushes[0])
+        self.assertNotIn("git pull", self.y)
+
+    def test_workflow_triggers_name_real_workflows(self):
+        """workflow_run 은 '이름'으로 걸린다 — 그 워크플로의 name 이 바뀌면 조용히 안 돌게 되므로 여기서 대조한다."""
+        trig = re.search(r"workflow_run:\n\s+workflows:\s*\[(.+)\]", self.y).group(1)
+        wanted = re.findall(r'"([^"]+)"', trig)
+        self.assertEqual(wanted, ["Daily v2.2 Scores", "Gems timing (발굴 타이밍 점수)"])
+        names = {re.search(r"^name:\s*(.+?)\s*$", p.read_text(encoding="utf-8"), re.M).group(1)
+                 for p in WORKFLOWS_DIR.glob("*.y*ml")}
+        for w in wanted:
+            self.assertIn(w, names)
+
+    def test_workflow_is_registered_as_self(self):
+        self.assertTrue(sc.EXPECT_WORKFLOWS["self-check.yml"].get("self"))
+
+
 if __name__ == "__main__":
     unittest.main()
