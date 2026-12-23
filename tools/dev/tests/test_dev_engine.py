@@ -4099,12 +4099,13 @@ class FundBasisScreenTest(BasisCase):
     def test_fund_and_stop_sort_rows_wrap_so_the_prefix_and_type_show(self):
         # 360px 미리보기: 알약이 '손절폭과대'면 요약 칸이 106px 뿐이라 '펀더 +999% 이상 · 유형B'(135px)가 잘렸다.
         # 손절폭 정렬의 '손절폭 N% · 유형Y'·'20일 저점 이탈 · 유형Y' 도 같은 이유로 잘렸다(실데이터 한국 23/50행).
-        # 펀더·손절폭 정렬의 A·B·C 행(긴 접두어가 붙는 행)만 요약 줄을 두 줄까지 쓴다. 다른 정렬·검토제외·데이터대기는 한 줄 그대로.
+        # 펀더·손절폭 정렬의 A·B·C 행(긴 접두어가 붙는 행)과 점수가 있는 검토제외 행(어느 정렬이든)만 요약 줄을 두 줄까지 쓴다.
+        # 다른 정렬의 A·B·C 행과 데이터대기는 한 줄 그대로.
         rows = [_srow(1, "A", gate="ok"), _srow(2), _srow(3, "C", gate="setup"),
                 _srow(4, "EXCLUDE", gate="exclude", total=0, exclude_reason="시장 약세"), _srow(5, gate="pending", total=None)]
         body = ("process.stdout.write(JSON.stringify(typeof drvClass !== \"function\" ? null : "
                 "[\"total\", \"op_profit_yoy\", \"chg_pct\", \"stop_loss_pct\", \"rank\"].map(k => DATA.map(x => drvClass(x, k)))));\n")
-        one = ["drv"] * 5
+        one = ["drv", "drv", "drv", "drv wrap", "drv"]
         for rel, html in _screens():
             with self.subTest(screen=rel):
                 rule = re.search(r"^\s*\.drv\.wrap\{([^}]*)\}", html, re.M)
@@ -4113,9 +4114,35 @@ class FundBasisScreenTest(BasisCase):
                 for decl in ("white-space:normal", "word-break:keep-all", "display:-webkit-box", "-webkit-line-clamp:2",
                              "-webkit-box-orient:vertical"):
                     self.assertIn(decl, css)
-                wrap = ["drv wrap"] * 3 + ["drv"] * 2
+                wrap = ["drv wrap"] * 4 + ["drv"]
                 self.assertEqual(_run_score_tab(self, html, rows, body), [one, wrap, one, wrap, one])
                 self.assertEqual(html.count("className: drvClass(x, sortKey)"), 1, "요약 줄에 drvClass 가 연결되지 않았다")
+
+    def test_rank_sort_break_b_row_wraps_so_the_break_warning_shows(self):
+        # 360px 미리보기: 시총순에서는 접두어 '시총 12 · ' 때문에 이탈일 B 행이 '유형B · 20일 …' 에서 잘려 이탈 표시가 안 보였다
+        # (계획서 2번: 이탈 행 요약의 '20일 저점 이탈'은 잘리지 않는다). 시총순은 이 행만 두 줄까지 — A·C 의 이탈일 행은 요약 줄에
+        # 이탈 문구가 없고, 이탈이 아닌 B 는 지금처럼 한 줄. 종합·등락률은 접두어가 없어 한 줄에 다 보인다.
+        rows = [_srow(12, broke_low_20d=True), _srow(3, "A", broke_low_20d=True), _srow(4, "C", broke_low_20d=True), _srow(6)]
+        body = ("process.stdout.write(JSON.stringify([\"total\", \"chg_pct\", \"rank\"]"
+                ".map(k => DATA.map(x => drvClass(x, k)))));\n")
+        one = ["drv"] * 4
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual(_run_score_tab(self, html, rows, body), [one, one, ["drv wrap", "drv", "drv", "drv"]])
+
+    def test_exclude_row_wraps_in_every_sort(self):
+        # 360px·393px 미리보기: 검토제외 알약이 넓어 '검토제외 · 최근 20일 저점 이탈'·'검토제외 · 상장 1년 미만' 처럼 사유가 잘렸다
+        # (계획서 2번: '20일 저점 이탈'은 잘리지 않는다. 3번: 새 사유 '상장 1년 미만'은 잘리지 않게 짧게 정했으나 잘린다).
+        # 점수가 있는 검토제외 행은 어느 정렬에서도 두 줄까지. 데이터대기(점수 없음)는 지금처럼 한 줄.
+        rows = [_srow(rank, "EXCLUDE", gate=gate, total=total,
+                      exclude_reason_code=code, exclude_reason=engine.EXCLUDE_TEXT[code])
+                for rank, gate, total, code in [(i, "exclude", 0, c) for i, c in enumerate(engine.EXCLUDE_TEXT, 1)]
+                + [(len(engine.EXCLUDE_TEXT) + 1, "pending", None, "BROKEN_LOW")]]
+        body = ("process.stdout.write(JSON.stringify([\"total\", \"op_profit_yoy\", \"chg_pct\", \"stop_loss_pct\", \"rank\"]"
+                ".map(k => DATA.map(x => drvClass(x, k)))));\n")
+        for rel, html in _screens():
+            with self.subTest(screen=rel):
+                self.assertEqual(_run_score_tab(self, html, rows, body), [["drv wrap"] * len(engine.EXCLUDE_TEXT) + ["drv"]] * 5)
 
     def test_texts_pass_copy_checks(self):
         for rel, html in _screens():
