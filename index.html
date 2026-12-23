@@ -953,7 +953,7 @@ function App() {
     className: "hd-top"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "kicker"
-  }, tab === "gems" ? "Hidden Gems · Beta" : tab === "brief" ? "Daily Market Brief · v3.1" : "Buy-Timing Score · v3.1"), /*#__PURE__*/React.createElement("div", {
+  }, tab === "gems" ? "Hidden Gems · Beta" : tab === "brief" ? "Daily Market Brief · v3.2" : "Buy-Timing Score · v3.2"), /*#__PURE__*/React.createElement("div", {
     className: "title"
   }, tab === "gems" ? "숨은 우량주 발굴" : tab === "brief" ? "오늘의 브리핑" : "매수타이밍 점수"), /*#__PURE__*/React.createElement("div", {
     className: "date"
@@ -1061,7 +1061,7 @@ function App() {
     className: "brief-h"
   }, /*#__PURE__*/React.createElement("h3", null, "오늘의 요약"), /*#__PURE__*/React.createElement("span", {
     className: "vtag"
-  }, "v3.1")), /*#__PURE__*/React.createElement("div", {
+  }, "v3.2")), /*#__PURE__*/React.createElement("div", {
     className: "brief-b"
   }, market === "kr" ? /*#__PURE__*/React.createElement(React.Fragment, null, "환율 ", /*#__PURE__*/React.createElement("b", null, fmt(data.fx_usdkrw), "원"), " · 한국 상위 ", byRank.length, "종목 중 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 60 / B 70 / C 75점 이상). 참고용 정보예요.") : /*#__PURE__*/React.createElement(React.Fragment, null, "환율 ", /*#__PURE__*/React.createElement("b", null, fmt(data.fx_usdkrw), "원"), usFxPenalty ? "이라 미국주 환율 페널티 적용 중. 기준충족 " : " · 미국 상위 " + byRank.length + "종목 중 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 70 / B 65 / C 75점 이상).")), buyList.length > 0 && /*#__PURE__*/React.createElement("div", {
     className: "buychips"
@@ -1114,7 +1114,7 @@ function App() {
     style: {
       marginTop: 6
     }
-  }, /*#__PURE__*/React.createElement("b", null, "수급위험"), ": 미국 종목과 그날 외국인 수급을 받지 못한 한국 종목은 수급 자료가 없어 중립 5점에 변동성 -3 · 방어주 +2 · 수입 비중 -2(환율 1,520원 이상)만 반영 · 상세 칸에 '자료 없음(중립 5점)'으로 표시"), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("b", null, "수급위험"), ": 미국 종목과 그날 외국인 수급을 받지 못한 한국 종목은 수급 자료가 없어 중립 5점에 변동성 -3 · 방어주 +2 · 수입 비중 -2(환율 1,520원 이상)만 반영 · 유형 A 상세의 수급위험 칸에 '자료 없음(중립 5점)'으로 표시"), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6
     }
@@ -1261,7 +1261,7 @@ function App() {
     }, x.gate_reason || (x.gate === "ok" && "✅ 기준충족 — 점수 기준을 충족했습니다(참고용).") || (x.gate === "hot" && "⚠️ 과열주의 — 종합점수는 높지만 이격도가 과열입니다.") || (x.gate === "below" && "대기 — 점수 기준 미달 구간.") || (x.gate === "pending" && "데이터대기 — 영업이익(펀더멘털) 데이터 산정 전."))));
   })), /*#__PURE__*/React.createElement("div", {
     className: "foot"
-  }, "시세·지수는 매 평일 자동 갱신. 점수는 v3.1 체계로 산출한 참고용 정보이며 투자 조언이 아닙니다. ", /*#__PURE__*/React.createElement("a", {
+  }, "시세·지수는 매 평일 자동 갱신. 점수는 v3.2 체계로 산출한 참고용 정보이며 투자 조언이 아닙니다. ", /*#__PURE__*/React.createElement("a", {
     href: "privacy.html",
     style: { color: "inherit", textDecoration: "underline" }
   }, "개인정보처리방침"))), /*#__PURE__*/React.createElement("div", {

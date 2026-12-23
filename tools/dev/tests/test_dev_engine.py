@@ -25,6 +25,7 @@ import ast
 import contextlib
 import copy
 import datetime
+import importlib.util
 import inspect
 import io
 import itertools
@@ -2051,7 +2052,7 @@ RISK_LABEL = {"high_vol": "변동성 -3", "defensive": "방어주 +2", "import_h
 RISK_NOTE_BARE = "자료 없음"                    # 화면이 모르는 가감 코드가 오면 '중립 5점 + 가감' 식을 단정하지 않는다
 RISK_NOTE_JS = '["수급위험", x.market_risk ?? "—", 10, riskNote(x)]'    # 상세 A 수급위험 칸 옆(2번 손절 칸 '저점 이탈'과 같은 자리)
 RISK_HELP = ("미국 종목과 그날 외국인 수급을 받지 못한 한국 종목은 수급 자료가 없어 중립 5점에 변동성 -3 · 방어주 +2 · "
-             "수입 비중 -2(환율 1,520원 이상)만 반영 · 상세 칸에 '" + RISK_NOTE + "'으로 표시")
+             "수입 비중 -2(환율 1,520원 이상)만 반영 · 유형 A 상세의 수급위험 칸에 '" + RISK_NOTE + "'으로 표시")  # B·C 상세엔 그 칸이 없다
 RISK_HELP_JS = 'React.createElement("b", null, "수급위험"), ": ' + RISK_HELP + '")'
 NAVER_TREND = "https://m.stock.naver.com/api/stock/{code}/trend"        # foreign_flow.API
 FLOW_DAY = D_LAST.isoformat()                 # 이번 실행의 수집 날짜(마지막 확정 세션)
@@ -5118,6 +5119,109 @@ class VolScreenTest(VolCase):
                 self.assertIsNone(RANK_WORD.search(t))
                 self.assertEqual([w for w in sym_words if w in t], [])
                 self.assertEqual([w for w in ("최고", "상승", "수익률") if w in t], [])
+
+
+# ── score_version v3.2 (계획서 3장): 버전 문자열 · 화면 표기 · ledger · 푸시 기준선 ──────────────────
+VERSION = "v3.2"
+PREV_VERSION = "v3.1"                                    # 지금 배포된 점수 파일·푸시 state 의 버전
+HISTORY_PHRASE = "(v3.1부터 시장별 기준)"                # 시장별 B 기준이 v3.1 에 들어온 기록 — 화면의 v3.1 은 이것만 남는다
+SCREEN_VERSION_LABELS = (                                # 화면의 버전 표시 4개: 머리 제목 둘 · 요약 꼬리표 · 아래 안내문
+    r'"Daily Market Brief · v3\.2"', r'"Buy-Timing Score · v3\.2"', r'className: "vtag"\s*\}, "v3\.2"\)', r"점수는 v3\.2 체계로")
+AB_CASES = ("kr0", "kr1", "kr2", "kr3", "kr3_risk", "kr3_below", "us2", "us3_risk", "krA",
+            "krB_break", "usB_break", "krA_break", "krB_break_pending")     # 유형 A·B 입력(ledger 가 게이트를 다시 판정)
+
+
+def _load_module(name, *parts):
+    """저장소의 스크립트를 파일 경로로 적재한다(모듈 수준에서 파일·네트워크를 쓰지 않는 ledger·push_alerts)."""
+    spec = importlib.util.spec_from_file_location(name, devlib.REPO_ROOT.joinpath(*parts))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class ScoreVersionTest(EngineRowCase):
+    """행·최상위 score_version 과 머리말·화면 표기."""
+
+    def test_row_version(self):
+        for name in ("kr3", "us2", "krA", "krX_break", "krC_break"):     # A·B·C·검토제외, 한국·미국
+            with self.subTest(name=name):
+                self.assertEqual(self.build(name)["score_version"], VERSION)
+
+    def test_top_level_version(self):
+        # main 은 부르지 않는다(저장소 파일을 덮어쓴다). 소스에서 scores.json 최상위 dict 의 score_version 을 본다.
+        tree = ast.parse(inspect.getsource(_REAL_MAIN))
+        data = next(n for n in ast.walk(tree) if isinstance(n, ast.Dict)
+                    and any(getattr(k, "value", None) == "market_trend" for k in n.keys))
+        values = {k.value: v for k, v in zip(data.keys, data.values) if isinstance(k, ast.Constant)}
+        self.assertEqual(ast.literal_eval(values["score_version"]), VERSION)
+
+    def test_engine_title_and_footer(self):
+        self.assertEqual(engine.__doc__.split()[0], VERSION)
+        source = Path(engine.__file__).read_text(encoding="utf-8")
+        self.assertEqual(source.rstrip().splitlines()[-1], f"# (engine {VERSION})")
+        self.assertIn(f"[{VERSION} ", engine.__doc__)                 # 이번 변경 이력
+        self.assertIn(f"[{PREV_VERSION} ", engine.__doc__)            # 옛 이력은 남긴다
+
+    def test_screens_show_only_the_new_version(self):
+        for rel in SCREENS:
+            with self.subTest(screen=rel):
+                html = (devlib.REPO_ROOT / rel).read_text(encoding="utf-8")
+                self.assertEqual([p for p in SCREEN_VERSION_LABELS if len(re.findall(p, html)) != 1], [])
+                self.assertEqual((html.count(PREV_VERSION), html.count(HISTORY_PHRASE)), (1, 1))
+
+
+class LedgerVersionTest(EngineRowCase):
+    """backtest/ledger.py 는 v3.2 스냅샷을 v3.1 처럼 다룬다(목록에 없으면 'v3.0 이전'으로 조용히 버린다)."""
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = _load_module("ledger_version_test", "backtest", "ledger.py")
+
+    def test_version_list_and_gate_params(self):
+        self.assertIn(VERSION, self.ledger.V3_VERSIONS)
+        self.assertIn(VERSION, self.ledger.GATE_PARAMS)
+        self.assertEqual(self.ledger.GATE_PARAMS[VERSION], self.ledger.GATE_PARAMS[PREV_VERSION])
+        self.assertEqual(self.ledger.GATE_PARAMS[VERSION], engine.GATE_PARAMS)        # 엔진의 게이트 기준과 같다
+
+    def test_snapshot_is_not_dropped_as_pre_v3(self):
+        rows = [self.build(n) for n in ("kr2", "kr3", "krA")]
+        snap = {"as_of": "2026-12-15 19:20", "score_version": VERSION, "kr": rows, "us": []}
+        cal = types.SimpleNamespace(status=lambda t: "closed", last_completed=lambda t: D_LAST.isoformat())
+        ct = int(datetime.datetime(2026, 12, 15, 19, 25, tzinfo=ZoneInfo("Asia/Seoul")).timestamp())
+        recs, _ = self.ledger.process_snapshots([("a" * 40, ct)], {"a" * 40: snap}, {"kr": cal, "us": cal}, {})
+        kr = next(r for r in recs if r["mk"] == "kr")
+        # 가격 캐시를 주지 않았으므로 'no_match'(모든 행이 가격 없음)까지 간다 — 버전에서 걸러지면 'pre_v3'
+        self.assertEqual((kr["ver"], kr["status"], kr["n_noprice"]), (VERSION, "no_match", 3))
+
+    def test_gates_replay_the_engine_rows(self):
+        self.assertIn(VERSION, self.ledger.GATE_PARAMS)
+        for name in AB_CASES:
+            with self.subTest(name=name):
+                row, market = self.build(name), CASES[name][1]
+                self.assertIn(row["type_v3_0"], ("A", "B"))
+                got = self.ledger.gate_ab(row["type_v3_0"], row["total"], row["disparity"], row["market_trend_gate"],
+                                          row["recovery_signal_count"], row["stop_loss_pct"],
+                                          self.ledger.GATE_PARAMS[VERSION][market])
+                self.assertEqual(got, row["gate_v3_0"])
+
+
+class PushVersionChangeTest(EngineRowCase):
+    """v3.1 → v3.2 첫 실행의 점수 변동 알림: 기준선만 다시 잡고 확인 대기를 비운다(알림 0건 — 계획서 3장)."""
+
+    def test_first_run_after_the_bump_rebaselines_only(self):
+        pa = _load_module("push_alerts_version_test", "tools", "push_alerts.py")
+        rows = [self.build(n) for n in ("kr1", "kr2", "kr3")]
+        tickers = [r["ticker"] for r in rows]
+        # 지금 state 는 v3.1 기준선(총점이 30점 낮고 대기)과 확인 대기 1회씩 — 버전이 같으면 이번 실행에서 알림이 나간다
+        state = {"score_version": {"kr": PREV_VERSION},
+                 "last": {r["ticker"]: {"total": r["total"] - 30, "gate": "below", "date": "2026-12-14"} for r in rows},
+                 "pending": {"kr": {t: {"dir": 1, "n": 1, "td": "2026-12-14"} for t in tickers}}}
+        scores = {"score_version": rows[0]["score_version"], "trade_date": {"kr": D_LAST.isoformat()}, "kr": rows}
+        cands, baseline_only, note = pa.detect_changes(scores, state, "kr", D_LAST.isoformat())
+        self.assertEqual((cands, baseline_only, state["pending"]["kr"]), ([], len(rows), {}))
+        self.assertEqual({t: state["last"][t]["total"] for t in tickers}, {r["ticker"]: r["total"] for r in rows})
+        self.assertEqual(state["score_version"]["kr"], VERSION)
+        self.assertIn(VERSION, note)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,31 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-v3.1 매수타이밍 점수 엔진 (A 추세추종 / B 바닥회복 / C 박스권·돌파대기 / EXCLUDE 검토제외)
+v3.2 매수타이밍 점수 엔진 (A 추세추종 / B 바닥회복 / C 박스권·돌파대기 / EXCLUDE 검토제외)
 ─────────────────────────────────────────────────────────────
+
+[v3.2 — 점검에서 찾은 9건 수정 · 유형별 배점·기준점수(GATE_PARAMS)는 무변경]
+  · 점수가 달라질 수 있는 것은 2번(저점 이탈)·3번(신규 상장) 판정과 4번(실적 값)·1번(날짜별 지수) 입력. 나머지는 표시·필드.
+  · 5번 회복 신호 중복: '5일선 상향전환'은 '5일 등락률>0'과 수식상 같은 조건 → 행에 실제 조건 recovery_conditions(0~2개)를
+    싣고 B 사유에서 개수를 뺌. 점수·게이트·recovery_signal_count/items는 그대로.
+  · 2번 20일 저점 이탈: 오늘 종가 < 오늘을 뺀 직전 20봉 저가 최저(prior_low_20d)면 이탈(broke_low_20d). 이탈일 B는 손절거리
+    0점, 이탈일 검토제외는 '최근 20일 저점 이탈', 이탈일 C는 위험주의. A 게이트는 그대로.
+  · 3번 신규 상장: 상장 1년 미만(야후 firstTradeDate)은 A·B·C보다 먼저 검토제외(SHORT_HISTORY, 0점). 확정 봉 21개 미만 등으로
+    행이 없는 종목은 scores.json skipped에 사유를 남김.
+  · 9번 화면 불일치: 상한 전 합계 total_before_cap·깎은 상한 cap_applied, 영업이익 증감 값의 갈래 op_profit_yoy_basis를
+    행에 실음(점수 그대로). 화면은 상한·환율 설명 줄, 정렬 5종(종합·펀더·등락률·손절폭·시총순), 이격도 ★ 제거, 흑자전환·적자·
+    상한값은 숫자 대신 말로 표기, 좁은 화면 두 줄 요약.
+  · 7번 A유형 최대 점수: 거래량 만점(오른 날)과 모멘텀 만점(눌림일)은 같은 날 받을 수 없어 최대 98점(한국 방어주)·96점
+    (한국 일반)·93점(미국). 규칙은 그대로, 문서화만.
+  · 8번 수급위험 근거: market_risk_basis('foreign_flow'|'no_flow_data')·market_risk_adj를 싣고, 수급 자료가 없는 유형 A 는 상세
+    수급위험 칸에 '자료 없음(중립 5점)'으로 표시. 점수 그대로.
+  · 4번 낡은 실적: 행에 실적 기간 fund_period_end·fund_fy_month·fund_due·fund_stale을 싣고 낡으면 표시와 health.warnings
+    (점수 규칙 그대로). DART에 '영업이익' 계정이 없으면 같은 보고서의 법인세차감전 순이익('세전이익')을 쓰고 옛 보고서로
+    내려가지 않음. 낡은 값·금융사 세전이익 값은 야후 기간이 더 늦으면 야후 값을 씀. 새 값의 기간이 직전 행보다 이르면 직전 값 유지
+    (같은 출처끼리, 세전이익끼리는 DART·야후 사이도. 직전 값의 수집일이 120일 안일 때).
+  · 1번 지수 기준일: 행마다 자기 마지막 봉 날짜의 지수 추세를 씀. 확정 세션 지수 종가를 index_closes(60세션)에 쌓아 빈 봉을
+    메우고, 기준일을 맞추지 못한 시장은 직전 데이터를 유지. 시황 지수 카드·차트도 같은 계열을 종목 기준일까지만 보여 줌.
+  · 6번 한국 저녁 거래량·수급: flow_as_of·flow_includes_td·vol_provisional로 잠정만 표시(점수·게이트·알림·실행 시각 그대로).
 
 [v3.1 데이터 무결성 보강 — 2026-10-05 점검 반영 · 점수 규칙·배점·게이트는 무변경]
   · 장중 미확정 봉 차단: 거래소 세션(exchange_calendars) 마감 + SESSION_BUFFER_MIN이 지난 날까지의
@@ -98,7 +121,7 @@ v3.1 매수타이밍 점수 엔진 (A 추세추종 / B 바닥회복 / C 박스�
                    · CSV 값은 yoy_as_of 기준 CSV_YOY_MAX_AGE_DAYS가 지나면 무시, lock=1이면 최우선
   (foreign_flow 열은 폐기 — 수급은 foreign_flow.py 자동 수집 전용, 실패 시 neutral)
   high_vol, defensive, import_heavy, bonus    ← 선택 플래그 (기본 0)
-  값 없으면 시장위험은 중립(기본 12/9)으로, op_profit_yoy 없으면 total=null.
+  값 없으면 시장위험은 중립(기본 12/9)으로, op_profit_yoy 없으면 total=null(상장 1년 미만은 실적이 없어도 0점 검토제외).
 
 휴장일: holidays 라이브러리로 한국(KRX)·미국(NYSE) 휴장을 감지해 안내 문구를 scores.json에 넣음.
 데이터 소스(키 불필요): 랭킹=companiesmarketcap, 시세·일봉·52주=Yahoo chart API,
@@ -1449,7 +1472,7 @@ def build_row(stock, market, fx, inp, candles=None, mkt=None, universe=False, h=
         # ── v3.0 신규 필드 (v3.1도 동일 키 유지 — 프론트 호환) ──
         "type_v3_0": typ3,
         "gate_v3_0": code,
-        "score_version": "v3.1",
+        "score_version": "v3.2",
         **cf,
         "recent_high_20d": m["recent_high_20d"], "previous_high_20d": m["previous_high_20d"],
         "range20_pct": m["range20_pct"], "range60_pct": m["range60_pct"],
@@ -1983,7 +2006,7 @@ def main():
         "holiday_notice": holiday_notice,
         "kr_closed": kr_closed, "kr_holiday": kr_hol,
         "us_closed": us_closed, "us_holiday": us_hol,
-        "score_version": "v3.1",
+        "score_version": "v3.2",
         "market_trend": {"kr": kr_rep.get("mkt"), "us": us_rep.get("mkt")},   # 종목 기준일의 추세(trade_date)
         "market": market,
         "kr": kr_rows,
@@ -2020,4 +2043,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-# (engine v3.1)
+# (engine v3.2)
