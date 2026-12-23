@@ -409,6 +409,8 @@ def check_gems_timing(timing, gems_candles, gems, now: dt.datetime) -> list:
            _age_check("data.gems_timing.age", "발굴 타이밍 점수", parse_kst(timing.get("as_of")), now, impact, HINT_TIMING)]
     status = timing.get("status") if isinstance(timing.get("status"), dict) else {}
     counts = timing.get("counts") if isinstance(timing.get("counts"), dict) else {}
+    trade = timing.get("trade_date") if isinstance(timing.get("trade_date"), dict) else {}
+    session = timing.get("session") if isinstance(timing.get("session"), dict) else {}
     listed_total = 0
     for mk in MARKETS:
         v = gems.get(mk) if isinstance(gems, dict) else None
@@ -419,8 +421,16 @@ def check_gems_timing(timing, gems_candles, gems, now: dt.datetime) -> list:
         listed, scored = (c.get(k) if isinstance(c.get(k), int) else 0 for k in ("listed", "scored"))
         listed_total += listed
         if st == "carry":
-            out.append(Check(id_, G_DATA, f"발굴 {ko}편 타이밍 점수가 직전 값 그대로", WARN,
-                             f"상태 carry(이번 계산이 절반 넘게 실패했거나 거래일이 거꾸로 감) · {scored}/{listed}종목"))
+            # carry = 이번 수집이 절반 넘게 실패했거나 거래일이 거꾸로 가서 직전 값을 지킨 것(gems_timing.pick_market).
+            # 밤사이 실행에서는 흔하고, 지킨 값의 거래일이 확정 세션과 같으면 최신이다 — 그보다 옛날일 때만 주의.
+            td = trade.get(mk)
+            conf = (session.get(mk) or {}).get("confirmed") if isinstance(session.get(mk), dict) else None
+            if _date(td) and _date(conf) and _date(td) >= _date(conf):
+                out.append(Check(id_, G_DATA, f"발굴 {ko}편 타이밍 점수", OK,
+                                 f"{scored}/{listed}종목 · 직전 값 유지(carry) — 반영 거래일 {td} 은 최신"))
+            else:
+                out.append(Check(id_, G_DATA, f"발굴 {ko}편 타이밍 점수가 옛 값 그대로", WARN,
+                                 f"상태 carry · 반영 거래일 {td or '알 수 없음'} · 확정 거래일 {conf or '알 수 없음'} · {scored}/{listed}종목"))
         elif st != "ok":
             out.append(Check(id_, G_DATA, f"발굴 {ko}편 타이밍 점수가 비었음", FAIL,
                              f"목록은 {_gems_count(v)}종목인데 타이밍 상태가 {st!r} · {scored}/{listed}종목",
