@@ -44,6 +44,8 @@ v3.5 (2026-11-18) — "알림이 안 온다" 수정
     --test CODE --test-kind brief 로 기기 1대에 브리핑과 같은 채널의 알림을 미리 보낼 수 있다.
   - (2026-12-23) 점수 규칙(score_version)은 scores.json 머리가 아니라 그 시장의 행에서 읽는다. 역행 가드가 시장을 직전
     데이터로 되돌린 실행은 행이 옛 버전인데 머리만 새 버전이라, 머리를 읽으면 버전 전환을 옛 점수에 써 버렸다.
+    버전이 바뀌는 실행에서는 그 시장의 옛 기준선을 모두 버리고 점수가 있는 종목만 새로 적는다 — 그 실행에 행·점수가
+    없던 종목의 옛 규칙 기준선이 남아 있다가, 종목이 돌아왔을 때 규칙 차이가 알림으로 나가지 않게.
 
 사용
   python tools/push_alerts.py --auto                       # 워크플로(점수 갱신 직후 · 예비 cron)
@@ -88,6 +90,11 @@ TEST_CODE_RE = re.compile(r"[A-Za-z0-9]{6,32}")
 def topic_of(ticker: str) -> str:
     """engage.js 의 topicOf 와 반드시 같아야 한다: 's_' + [^A-Za-z0-9] → '_'"""
     return "s_" + re.sub(r"[^A-Za-z0-9]", "_", str(ticker))
+
+
+def market_of(ticker: str) -> str:
+    """기준선(state['last'])은 시장 구분 없이 종목 코드로만 적혀 있다 — 엔진 역행 가드(engine._GUARD)와 같은 구분."""
+    return "kr" if str(ticker).endswith((".KS", ".KQ")) else "us"
 
 
 def gate_of(row: dict) -> str:
@@ -159,6 +166,7 @@ def us_closed_for_brief(scores: dict, now: dt.datetime) -> bool:
 def detect_changes(scores: dict, state: dict, market: str, today: str):
     """반환: (candidates, baseline_only, note)
     새 종목·오래된 기준선·점수 규칙 변경은 여기서 기준선만 기록한다(알림 없음).
+    점수 규칙이 바뀐 시장은 옛 기준선을 모두 버리므로, 그 실행에 행·점수가 없던 종목은 돌아올 때 새 종목으로 본다.
     기준선 대비 변동(±THRESHOLD · 기준충족 진입/이탈)은 state['pending'][market][ticker] = {방향, 본 거래일 수, 마지막 거래일}
     로 적어 두고, 같은 방향으로 CONFIRM_DAYS 번째 거래일에도 보이면 후보로 낸다. 방향이 바뀌면 새로 세고, 변동이 사라지면 지운다.
     후보의 기준선 갱신과 대기 삭제는 호출한 쪽이 발송 성공 뒤에 한다 — 실패한 알림이 다음 실행에서 다시 후보가 되도록."""
@@ -175,6 +183,10 @@ def detect_changes(scores: dict, state: dict, market: str, today: str):
         vers[market] = ver
     if rebase:
         pend.clear()
+        # 옛 규칙 기준선은 이 시장 것을 모두 버리고, 아래에서 점수가 있는 종목만 새로 적는다. 남겨 두면 이번 실행에
+        # 행·점수가 없던 종목이 돌아왔을 때 규칙 차이가 알림으로 나갈 수 있다.
+        for t in [t for t in st if market_of(t) == market]:
+            del st[t]
     td = trade_date_of(scores, market, today)
     moved, baseline_only, evaluable, present = [], 0, 0, set()
     for r in rows:

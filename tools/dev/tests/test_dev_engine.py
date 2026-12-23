@@ -5245,6 +5245,44 @@ class PushVersionChangeTest(EngineRowCase):
             seen.append((state["score_version"]["kr"], baseline_only, len(cands)))   # (버전, 기준선만, 알림 후보)
         self.assertEqual(seen, [(PREV_VERSION, 0, 0), (VERSION, len(new_rows), 0), (VERSION, 0, 0)])
 
+    def test_version_change_drops_baselines_it_could_not_rewrite(self):
+        """버전이 바뀌는 실행에 행이 없거나(상위 종목에서 빠짐) 점수가 없던(데이터대기) 종목은 기준선이 옛 규칙 점수로 남는다.
+        그대로 두면 그 종목이 돌아왔을 때 규칙 차이가 점수 알림으로 나갈 수 있다. 다른 시장의 기준선은 건드리지 않는다."""
+        pa = _load_module("push_alerts_dropped_test", "tools", "push_alerts.py")
+        scored, absent, waiting = (self.build(n) for n in ("kr1", "kr2", "kr3"))
+        old = lambda total: {"total": total, "gate": "below", "date": D_PREV.isoformat()}     # v3.1 기준선
+        state = {"score_version": {"kr": PREV_VERSION, "us": PREV_VERSION},
+                 "last": {**{r["ticker"]: old(r["total"] - 30) for r in (scored, absent, waiting)},
+                          "000009.KQ": dict(old(50), date=D_LAST.isoformat()),   # 코스닥(계속 없음) — 같은 날 앞선 실행이 적은 것
+                          "TSTB": old(50)}}                                       # 미국
+        day = lambda n: D_LAST + datetime.timedelta(days=n)
+        seen = []                              # 버전이 바뀌는 실행 → 두 종목이 돌아온 실행 → 그다음 거래일
+        for d, rows in ((day(0), [scored, dict(waiting, total=None)]),
+                        (day(1), [scored, absent, waiting]), (day(2), [scored, absent, waiting])):
+            scores = {"score_version": VERSION, "trade_date": {"kr": d.isoformat()}, "kr": rows}
+            cands, baseline_only, _ = pa.detect_changes(scores, state, "kr", d.isoformat())
+            seen.append((sorted(state["last"]), baseline_only, len(cands)))    # (기준선이 있는 종목, 기준선만, 알림 후보)
+        kept, everyone = sorted([scored["ticker"], "TSTB"]), sorted(r["ticker"] for r in (scored, absent, waiting)) + ["TSTB"]
+        self.assertEqual(seen, [(kept, 1, 0), (everyone, 2, 0), (everyone, 0, 0)])
+        self.assertEqual(state["last"]["TSTB"], old(50))
+
+    def test_us_version_change_drops_only_us_baselines(self):
+        pa = _load_module("push_alerts_us_drop_test", "tools", "push_alerts.py")
+        row = self.build("us2")
+        old = {"total": 50, "gate": "below", "date": D_PREV.isoformat()}                      # v3.1 기준선
+        state = {"score_version": {"kr": PREV_VERSION, "us": PREV_VERSION},
+                 "last": {row["ticker"]: dict(old), "TSTZ": dict(old), "000009.KS": dict(old)}}   # 미국(행 있음·없음) · 한국
+        scores = {"score_version": VERSION, "trade_date": {"us": D_LAST.isoformat()}, "us": [row]}
+        pa.detect_changes(scores, state, "us", D_LAST.isoformat())
+        self.assertEqual(sorted(state["last"]), ["000009.KS", row["ticker"]])
+        self.assertEqual((state["last"]["000009.KS"], state["score_version"]), (old, {"kr": PREV_VERSION, "us": VERSION}))
+
+    def test_market_of_follows_the_engine_guard(self):
+        pa = _load_module("push_alerts_market_test", "tools", "push_alerts.py")
+        for t in ("005930.KS", "196170.KQ", "V", "BRK-B", "TSTB"):
+            with self.subTest(ticker=t):
+                self.assertEqual([pa.market_of(t)], [mk for mk, g in engine._GUARD.items() if g["is_mine"](t)])
+
 
 if __name__ == "__main__":
     unittest.main()
