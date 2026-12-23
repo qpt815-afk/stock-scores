@@ -497,7 +497,7 @@ class Workflows(unittest.TestCase):
         self.assertIn("3회 연속 실패", c.title)
 
     def test_wf_gap_warn_and_fail(self):
-        for hours, want in ((13, sc.OK), (15, sc.WARN), (27, sc.FAIL)):
+        for hours, want in ((15, sc.OK), (17, sc.WARN), (27, sc.FAIL)):     # 정상 간격이 최대 13시간 26분(05:47 → 19:13)
             runs = green_runs()
             runs["gems-timing.yml"] = [run("workflow_run", "success", self.NOW - hours * H)]
             c = by_id(self.check(runs))["robot.gems-timing.yml"]
@@ -812,6 +812,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.hits.append(("GET", self.path))
+        if self.path == "/short":        # 100바이트를 주겠다고 하고 5바이트만 보낸 뒤 끊는다
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"12345")
+            return
         if self.path == "/flaky":
             self.server.flaky += 1
             return self._send(503 if self.server.flaky < 3 else 200, b"ok-after-retry")
@@ -856,6 +862,11 @@ class HttpFetch(unittest.TestCase):
         r = sc.http_fetch(self.base + "/flaky", tries=3, sleep=waits.append)
         self.assertEqual((r.status, r.body), (200, b"ok-after-retry"))
         self.assertEqual(len(waits), 2)
+
+    def test_incomplete_body_is_reported_not_raised(self):
+        r = sc.http_fetch(self.base + "/short", tries=2, timeout=3, sleep=lambda s: None)
+        self.assertIsNone(r.status)             # 본문이 끊기면 예외로 죽지 않고 '응답 없음'으로 돌려준다
+        self.assertTrue(r.error)
 
     def test_unreachable_returns_none_status(self):
         waits = []

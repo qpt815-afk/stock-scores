@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import http.client
 import json
 import os
 import re
@@ -472,20 +473,21 @@ G_ROBOT = "로봇"
 
 # 키는 워크플로 파일 이름. 새 워크플로를 만들면 여기에 등록한다(등록하지 않으면 시험이 실패하고, 점검도 ⚠️ 로 알린다).
 #   gap_h: (주의, 문제) — 마지막 성공에서 이만큼(시간) 지나면. 문제 기준이 None 이면 주의까지만.
+#          점수 갱신은 05:47 · 19:13 KST 라 정상 간격이 최대 13시간 26분 — 주의 기준은 여유를 둬 16시간.
 #   critical: False 면 가장 높아도 ⚠️ (홍보 · 개발용)
 #   on_change: 코드가 바뀔 때만 도는 것(간격을 보지 않고 최근 실패만 본다)
 #   ontime_kst: 외부 스케줄러(cron-job.org)가 workflow_dispatch 로 정시에 돌리는 시각
 #   manual / self: 판정하지 않는다
 EXPECT_WORKFLOWS = {
-    "daily-scores.yml": {"label": "점수 갱신", "gap_h": (14, 26), "critical": True, "ontime_kst": ("05:47", "19:13"),
+    "daily-scores.yml": {"label": "점수 갱신", "gap_h": (16, 26), "critical": True, "ontime_kst": ("05:47", "19:13"),
                          "impact": "앱 점수가 갱신되지 않거나 일부 시장이 옛 데이터로 남음"},
-    "push-alerts.yml": {"label": "푸시 알림", "gap_h": (14, 26), "critical": True,
+    "push-alerts.yml": {"label": "푸시 알림", "gap_h": (16, 26), "critical": True,
                         "impact": "점수 변동 알림 · 아침 브리핑이 나가지 않음"},
-    "gems-timing.yml": {"label": "발굴 타이밍", "gap_h": (14, 26), "critical": True,
+    "gems-timing.yml": {"label": "발굴 타이밍", "gap_h": (16, 26), "critical": True,
                         "impact": "발굴 카드의 타이밍 점수 · 차트가 갱신되지 않음"},
     "gems-weekly.yml": {"label": "주간 발굴", "gap_h": (8 * 24, 10 * 24), "critical": True,
                         "impact": "발굴 목록이 지난주 것 그대로"},
-    "threads-post.yml": {"label": "스레드 예약 글", "gap_h": (14, None), "critical": False,
+    "threads-post.yml": {"label": "스레드 예약 글", "gap_h": (16, None), "critical": False,
                          "impact": "예약한 스레드 글이 올라가지 않음(앱에는 영향 없음)"},
     "web-smoke.yml": {"label": "코드 검사", "on_change": True, "critical": False,
                       "impact": "검사에 실패한 코드가 main 에 있음"},
@@ -688,8 +690,8 @@ def http_fetch(url, method="GET", headers=None, data=None, timeout=20, tries=3, 
             last = Resp(e.code, e.read() or b"", str(e))
             if e.code < 500:
                 return last
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            last = Resp(None, b"", str(getattr(e, "reason", e)))
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:   # 연결 실패 · 끊긴 본문 · 시간 초과
+            last = Resp(None, b"", str(getattr(e, "reason", e)) or type(e).__name__)
     return last
 
 
