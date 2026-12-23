@@ -190,5 +190,235 @@ class Render(unittest.TestCase):
         self.assertNotIn("\n", row)
 
 
+# ───────────────────────────── Task 2: 데이터 ─────────────────────────────
+H = dt.timedelta(hours=1)
+D = dt.timedelta(days=1)
+
+
+def gems_doc(kr=(69, 56), us=(16, 32), gen="2026-12-20T01:24:59+00:00"):
+    def market(n):
+        return None if n is None else {"A": [{"ticker": f"A{i}"} for i in range(n[0])],
+                                       "B": [{"ticker": f"B{i}"} for i in range(n[1])]}
+    by = {m: gen for m, n in (("kr", kr), ("us", us)) if n is not None}
+    return {"version": "gems-0.3", "generated_at": gen, "generated_at_by_market": by, "kr": market(kr), "us": market(us)}
+
+
+def timing_doc(status=None, counts=None, as_of="2026-12-23 19:32"):
+    return {"version": "gems-timing-1", "as_of": as_of,
+            "status": status or {"kr": "ok", "us": "ok"},
+            "counts": counts or {"kr": {"listed": 125, "scored": 125}, "us": {"listed": 48, "scored": 48}}}
+
+
+def candles_doc(tickers):
+    return {"as_of": "2026-12-23 19:22", "stocks": {t: [[1, 2, 0.5, 1.5]] for t in tickers}}
+
+
+class Scores(unittest.TestCase):
+    def test_scores_normal_fixtures_no_alarm(self):
+        for name in ("normal-1204am", "weekend-1128pm", "holiday-us-1127am", "monday-1130am", "normal-1211pm"):
+            s = fixture_scores(name)
+            now = sc.parse_kst(s["as_of"]) + H
+            self.assertEqual(bad(sc.check_scores(s, now)), {}, name)
+
+    def test_scores_stale_17h_warn_27h_fail(self):
+        s = fixture_scores("normal-1204am")
+        t = sc.parse_kst(s["as_of"])
+        self.assertEqual(by_id(sc.check_scores(s, t + 15 * H))["data.scores.age"].status, sc.OK)
+        self.assertEqual(by_id(sc.check_scores(s, t + 17 * H))["data.scores.age"].status, sc.WARN)
+        c = by_id(sc.check_scores(s, t + 27 * H))["data.scores.age"]
+        self.assertEqual(c.status, sc.FAIL)
+        self.assertEqual(c.title, "점수가 27시간째 그대로")
+        self.assertIn("12/4(금) 05:48", c.detail)
+        self.assertTrue(c.impact and c.hint)
+
+    def test_scores_incident_fixture_fails_health(self):
+        s = fixture_scores("inc0-1209am")   # 12/8~12/10 사고: 미국 시세가 12/04 에 멈춤, 엔진 치명 경고 10회 연속
+        r = by_id(sc.check_scores(s, sc.parse_kst(s["as_of"]) + H))
+        self.assertEqual(r["data.scores.health"].status, sc.FAIL)
+        self.assertIn("10회 연속", r["data.scores.health"].title)
+        self.assertIn("미국: 시세 수집 0/50종목", r["data.scores.health"].detail)
+        self.assertEqual(r["data.scores.us"].status, sc.WARN)     # 반영 12-04 · 확정 12-08 → 평일 2일 뒤처짐
+        self.assertIn("2026-12-04", r["data.scores.us"].detail)
+        self.assertEqual(r["data.scores.kr"].status, sc.OK)
+
+    def test_scores_health_streak_one_is_warn(self):
+        s = fixture_scores("normal-1204am")
+        s["health"] = {"status": "CRITICAL", "critical": ["환율 조회 실패(carry)"], "streak": 1}
+        c = by_id(sc.check_scores(s, sc.parse_kst(s["as_of"]) + H))["data.scores.health"]
+        self.assertEqual(c.status, sc.WARN)
+        self.assertIn("환율 조회 실패", c.detail)
+
+    def test_scores_missing_and_malformed(self):
+        now = kst(2026, 12, 23, 22, 40)
+        for junk in (None, {}, [], "x", 7):
+            r = sc.check_scores(junk, now)
+            self.assertEqual([(c.id, c.status) for c in r], [("data.scores.file", sc.FAIL)], junk)
+        r = by_id(sc.check_scores({"as_of": "2026-12-23 19:22", "kr": 3, "us": [{"total": 50}] * 50,
+                                   "health": {"status": "OK", "critical": [], "streak": 0},
+                                   "trade_date": "문자열", "session": []}, now))
+        self.assertEqual(r["data.scores.kr"].status, sc.FAIL)
+        self.assertEqual(r["data.scores.us"].status, sc.OK)
+        r = by_id(sc.check_scores({"as_of": None, "kr": [], "us": None, "health": "x"}, now))
+        self.assertEqual(r["data.scores.age"].status, sc.FAIL)
+        self.assertEqual(r["data.scores.us"].status, sc.FAIL)
+
+    def test_scores_few_rows(self):
+        s = fixture_scores("normal-1204am")
+        now = sc.parse_kst(s["as_of"]) + H
+        s["us"] = s["us"][:44]
+        self.assertEqual(by_id(sc.check_scores(s, now))["data.scores.us"].status, sc.WARN)
+        s["us"] = s["us"][:29]
+        c = by_id(sc.check_scores(s, now))["data.scores.us"]
+        self.assertEqual(c.status, sc.FAIL)
+        self.assertIn("29", c.detail)
+
+    def test_scores_legacy_fixture_has_no_fail(self):
+        s = fixture_scores("legacy-1014am")   # health · trade_date · session 이 없던 옛 출력
+        r = sc.check_scores(s, sc.parse_kst(s["as_of"]) + H)
+        self.assertNotIn(sc.FAIL, [c.status for c in r])
+
+
+class Candles(unittest.TestCase):
+    def test_candles_ok_and_missing(self):
+        s = fixture_scores("normal-1204am")
+        tickers = [r["ticker"] for m in ("kr", "us") for r in s[m]]
+        self.assertEqual(bad(sc.check_candles(candles_doc(tickers), s)), {})
+        self.assertEqual(bad(sc.check_candles(candles_doc(tickers[2:]), s)), {"data.candles": sc.WARN})
+        c = sc.check_candles(candles_doc(tickers[: len(tickers) * 7 // 10]), s)
+        self.assertEqual(bad(c), {"data.candles": sc.FAIL})
+        for junk in (None, {}, {"stocks": []}, "x"):
+            self.assertEqual(bad(sc.check_candles(junk, s)), {"data.candles": sc.FAIL}, junk)
+        self.assertEqual(bad(sc.check_candles(candles_doc(tickers), None)), {})   # 점수가 없어도 차트만으로 판정
+
+
+class Gems(unittest.TestCase):
+    NOW = kst(2026, 12, 23, 22, 40)
+
+    def test_gems_us_null_is_fail(self):
+        # 2026-12-20 주간 발굴이 미국 계산에 실패하고도 '성공'으로 끝나 us 가 null 이 된 실제 사고
+        checks, metrics = sc.check_gems(gems_doc(us=None), {"gems.kr.count": 127, "gems.us.count": 48}, self.NOW)
+        r = by_id(checks)
+        self.assertEqual(r["data.gems.us"].status, sc.FAIL)
+        self.assertEqual(r["data.gems.us"].title, "발굴 미국편 목록이 없음")
+        self.assertIn("직전에는 48종목", r["data.gems.us"].detail)
+        self.assertIn("12/20(일) 10:24", r["data.gems.us"].detail)
+        self.assertTrue(r["data.gems.us"].impact and r["data.gems.us"].hint)
+        self.assertEqual(r["data.gems.kr"].status, sc.OK)
+        self.assertEqual(metrics, {"gems.kr.count": 125, "gems.us.count": 48})   # 미국은 마지막 정상 수를 기억
+
+    def test_gems_both_markets_ok(self):
+        checks, metrics = sc.check_gems(gems_doc(), {}, self.NOW)
+        self.assertEqual(bad(checks), {})
+        self.assertEqual(metrics, {"gems.kr.count": 125, "gems.us.count": 48})
+        self.assertIn("125종목", by_id(checks)["data.gems.kr"].detail)
+
+    def test_gems_zero_and_collapse_warn(self):
+        checks, metrics = sc.check_gems(gems_doc(kr=(20, 10), us=(0, 0)), {"gems.kr.count": 125, "gems.us.count": 48}, self.NOW)
+        r = by_id(checks)
+        self.assertEqual(r["data.gems.us"].status, sc.WARN)
+        self.assertIn("0개", r["data.gems.us"].title)
+        self.assertEqual(r["data.gems.kr"].status, sc.WARN)
+        self.assertIn("125 → 30", r["data.gems.kr"].detail)
+        self.assertEqual(metrics, {"gems.kr.count": 30, "gems.us.count": 48})
+        # 절반 이상이면 정상(매주 조금씩 바뀐다)
+        checks, _ = sc.check_gems(gems_doc(kr=(40, 30)), {"gems.kr.count": 125}, self.NOW)
+        self.assertEqual(by_id(checks)["data.gems.kr"].status, sc.OK)
+
+    def test_gems_age_9d_warn_11d_fail(self):
+        gen = sc.parse_iso("2026-12-20T01:24:59+00:00")
+        for days, want in ((7, sc.OK), (9, sc.WARN), (11, sc.FAIL)):
+            checks, _ = sc.check_gems(gems_doc(), {}, gen + days * D)
+            self.assertEqual(by_id(checks)["data.gems.kr"].status, want, days)
+            self.assertEqual(by_id(checks)["data.gems.us"].status, want, days)
+        c = by_id(sc.check_gems(gems_doc(), {}, gen + 11 * D)[0])["data.gems.us"]
+        self.assertIn("11일째", c.title)
+
+    def test_gems_malformed(self):
+        for junk in (None, [], "x", {}):
+            checks, metrics = sc.check_gems(junk, {"gems.us.count": 48}, self.NOW)
+            self.assertEqual(bad(checks), {"data.gems.file": sc.FAIL}, junk)
+            self.assertEqual(metrics, {"gems.us.count": 48})
+        checks, _ = sc.check_gems({"generated_at_by_market": "x", "kr": [], "us": 3}, {}, self.NOW)
+        self.assertEqual(bad(checks), {"data.gems.kr": sc.FAIL, "data.gems.us": sc.FAIL})
+
+
+class GemsTiming(unittest.TestCase):
+    NOW = kst(2026, 12, 23, 22, 40)
+    ALL = [f"T{i}" for i in range(173)]
+
+    def test_timing_ok(self):
+        r = sc.check_gems_timing(timing_doc(), candles_doc(self.ALL), gems_doc(), self.NOW)
+        self.assertEqual(bad(r), {})
+        self.assertEqual({c.id for c in r}, {"data.gems_timing.file", "data.gems_timing.age", "data.gems_timing.kr",
+                                             "data.gems_timing.us", "data.gems_candles"})
+
+    def test_timing_not_duplicated_when_gems_missing(self):
+        t = timing_doc(status={"kr": "ok", "us": "empty"},
+                       counts={"kr": {"listed": 125, "scored": 125}, "us": {"listed": 0, "scored": 0}})
+        r = sc.check_gems_timing(t, candles_doc(self.ALL[:125]), gems_doc(us=None), self.NOW)
+        self.assertEqual(bad(r), {})                                   # 원인(목록 없음)은 check_gems 가 이미 보고한다
+        self.assertNotIn("data.gems_timing.us", {c.id for c in r})
+
+    def test_timing_empty_with_list_is_fail(self):
+        for st in ("empty", "partial", "failed", None, 3):
+            t = timing_doc(status={"kr": "ok", "us": st})
+            r = by_id(sc.check_gems_timing(t, candles_doc(self.ALL), gems_doc(), self.NOW))
+            self.assertEqual(r["data.gems_timing.us"].status, sc.FAIL, st)
+            self.assertEqual(r["data.gems_timing.kr"].status, sc.OK, st)
+
+    def test_timing_carry_and_partial_scored_warn(self):
+        t = timing_doc(status={"kr": "carry", "us": "ok"},
+                       counts={"kr": {"listed": 125, "scored": 125}, "us": {"listed": 48, "scored": 40}})
+        r = by_id(sc.check_gems_timing(t, candles_doc(self.ALL), gems_doc(), self.NOW))
+        self.assertEqual(r["data.gems_timing.kr"].status, sc.WARN)
+        self.assertEqual(r["data.gems_timing.us"].status, sc.WARN)
+        self.assertIn("40/48", r["data.gems_timing.us"].detail)
+
+    def test_timing_stale(self):
+        t = sc.parse_kst("2026-12-23 19:32")
+        for hours, want in ((15, sc.OK), (17, sc.WARN), (27, sc.FAIL)):
+            r = by_id(sc.check_gems_timing(timing_doc(), candles_doc(self.ALL), gems_doc(), t + hours * H))
+            self.assertEqual(r["data.gems_timing.age"].status, want, hours)
+
+    def test_timing_missing_files(self):
+        r = sc.check_gems_timing(None, candles_doc(self.ALL), gems_doc(), self.NOW)
+        self.assertEqual(bad(r), {"data.gems_timing.file": sc.FAIL})
+        for junk in (None, {}, {"stocks": 3}):
+            r = sc.check_gems_timing(timing_doc(), junk, gems_doc(), self.NOW)
+            self.assertEqual(bad(r), {"data.gems_candles": sc.FAIL}, junk)
+
+    def test_gems_candles_short_warn(self):
+        r = sc.check_gems_timing(timing_doc(), candles_doc(self.ALL[:100]), gems_doc(), self.NOW)   # 173종목 중 100
+        self.assertEqual(bad(r), {"data.gems_candles": sc.WARN})
+
+
+class Inventory(unittest.TestCase):
+    def test_inventory_real_repo_matches(self):
+        """앱 코드(index.html · *.js)가 받아 가는 데이터 파일이 점검 목록과 정확히 같아야 한다.
+        실패하면: 새 파일을 tools/selfcheck.py 의 EXPECT_DATA 에 넣고 check_* 에 판정을 추가(또는 IGNORE_JSON 에)."""
+        found = sc.discover_data_files(devlib.REPO_ROOT)
+        self.assertEqual(found - sc.IGNORE_JSON, set(sc.EXPECT_DATA))
+        self.assertEqual(bad(sc.check_inventory(devlib.REPO_ROOT)), {})
+
+    def test_inventory_new_file_warns(self):
+        with tempfile.TemporaryDirectory(prefix="msinv-") as d:
+            root = Path(d)
+            (root / "index.html").write_text(
+                '<script>fetch("https://raw.githubusercontent.com/o/r/main/scores.json?t=1").then(function(r){return r.json()})'
+                '</script><link rel="manifest" href="manifest.json">', encoding="utf-8")
+            (root / "gems.js").write_text(
+                'var U="https://x/main/gems.json";var T=U.replace(/gems\\.json$/,"gems_timing.json");'
+                'var N=U.replace(/gems\\.json$/,"news_feed.json");', encoding="utf-8")
+            self.assertEqual(sc.discover_data_files(root), {"scores.json", "manifest.json", "gems.json", "gems_timing.json",
+                                                            "news_feed.json"})
+            r = sc.check_inventory(root)
+            self.assertEqual(bad(r), {"data.inventory.news_feed.json": sc.WARN})
+            self.assertIn("EXPECT_DATA", by_id(r)["data.inventory.news_feed.json"].hint)
+
+    def test_inventory_unreadable_root_warns(self):
+        with tempfile.TemporaryDirectory(prefix="msinv-") as d:
+            self.assertEqual(bad(sc.check_inventory(Path(d))), {"data.inventory": sc.WARN})   # 앱 파일이 하나도 없음
+
+
 if __name__ == "__main__":
     unittest.main()

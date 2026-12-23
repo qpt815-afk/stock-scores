@@ -24,7 +24,9 @@ Claude 예약작업이 매일 아침 그것을 읽어 형석님께 알린다. �
 from __future__ import annotations
 
 import datetime as dt
+import re
 from dataclasses import dataclass
+from pathlib import Path
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -213,3 +215,243 @@ def render_markdown(state: dict) -> str:
         out.append(f"| {_cell(r['group'])} | {_cell(r['title'])} | {ICON[r['status']]} | {_cell(r.get('detail'))} |")
     out += ["", "판정은 tools/selfcheck.py 가 한다. 점수 · 알림은 참고 정보이며 투자 권유가 아님."]
     return "\n".join(out) + "\n"
+
+
+# ───────────────────────────── 데이터(앱이 받아 가는 파일) ─────────────────────────────
+G_DATA = "데이터"
+MARKETS = ("kr", "us")
+MARKET_KO = {"kr": "한국", "us": "미국"}
+
+# 앱(index.html · gems.js)이 raw.githubusercontent 에서 받아 가는 파일. 새 파일을 만들면 여기에 넣고 판정을 추가한다.
+EXPECT_DATA = ("scores.json", "candles.json", "gems.json", "gems_timing.json", "gems_candles.json")
+IGNORE_JSON = {"manifest.json"}      # 데이터가 아닌 파일(PWA 설정)
+
+AGE_WARN_H, AGE_FAIL_H = 16, 26            # 점수 · 발굴 타이밍: 하루 두 번(05:47 · 19:13 KST) 갱신 → 정상 간격 최대 약 13시간
+GEMS_AGE_WARN_D, GEMS_AGE_FAIL_D = 8, 10   # 발굴 목록: 주 1회(일요일 아침)
+ROWS_WARN, ROWS_FAIL = 45, 30              # 시장별 50종목이 정상
+MISSING_CANDLES_FAIL = 0.2
+
+HINT_SCORES = "깃허브 Actions 의 'Daily v2.2 Scores' 실행 기록을 확인 — 클로드에게 \"점수 갱신이 멈췄어, 원인 찾아서 고쳐 줘\""
+HINT_GEMS = "깃허브 Actions 의 'Weekly hidden gems' 실행 로그에서 '[{mk}] 실패'를 확인 — 클로드에게 \"발굴 {ko}편이 비었어, 원인 찾아서 고쳐 줘\""
+HINT_TIMING = "깃허브 Actions 의 'Gems timing' 실행 기록을 확인 — 클로드에게 \"발굴 타이밍 점수가 이상해, 원인 찾아 줘\""
+
+
+def _age_check(id_, name, t, now, impact, hint):
+    """갱신 시각 t 의 나이를 AGE_WARN_H / AGE_FAIL_H 로 판정한다."""
+    if t is None:
+        return Check(id_, G_DATA, f"{name} 갱신 시각을 알 수 없음", FAIL, "as_of 를 읽지 못함", impact, hint)
+    h = age_hours(t, now)
+    status = FAIL if h > AGE_FAIL_H else WARN if h > AGE_WARN_H else OK
+    detail = f"마지막 갱신 {fmt_kst(t)} ({fmt_span(h)} 전) · 기준 {AGE_WARN_H}시간 주의 / {AGE_FAIL_H}시간 문제"
+    if status == OK:
+        return Check(id_, G_DATA, f"{name} 갱신 시각", OK, detail)
+    return Check(id_, G_DATA, f"{name}가 {fmt_span(h)}째 그대로", status, detail, impact, hint)   # name 은 '…점수'
+
+
+def _date(s):
+    try:
+        return dt.date.fromisoformat(s) if isinstance(s, str) else None
+    except ValueError:
+        return None
+
+
+def _weekdays_between(a: dt.date, b: dt.date) -> int:
+    """a 다음 날부터 b 까지의 평일 수(휴장일은 모른다 — 그래서 이 값으로는 ⚠️ 까지만 매긴다)."""
+    n, d = 0, a
+    while d < b:
+        d += dt.timedelta(days=1)
+        n += d.weekday() < 5
+    return n
+
+
+def check_scores(scores, now: dt.datetime) -> list:
+    if not isinstance(scores, dict) or not scores:
+        return [Check("data.scores.file", G_DATA, "점수 파일을 읽지 못함", FAIL, "scores.json 이 없거나 깨짐",
+                      "점수 탭이 비거나 옛 점수로 보임", HINT_SCORES)]
+    out = [Check("data.scores.file", G_DATA, "점수 파일", OK, "읽힘"),
+           _age_check("data.scores.age", "점수", parse_kst(scores.get("as_of")), now,
+                      "앱 점수 탭에 옛 점수가 보이는 중", HINT_SCORES)]
+
+    h = scores.get("health")
+    if not isinstance(h, dict):
+        out.append(Check("data.scores.health", G_DATA, "점수 엔진 건강 정보가 없음", WARN, "health 필드 없음(구버전 출력)"))
+    else:
+        streak = h.get("streak") if isinstance(h.get("streak"), int) else 0
+        critical = [str(c) for c in h.get("critical") or []] if isinstance(h.get("critical"), list) else []
+        why = "; ".join(critical[:4]) + (f" 외 {len(critical) - 4}건" if len(critical) > 4 else "")
+        if streak >= 2:
+            out.append(Check("data.scores.health", G_DATA, f"점수 엔진 치명 경고 {streak}회 연속", FAIL, why,
+                             "일부 시장 점수가 옛 데이터로 고정돼 있을 수 있음", HINT_SCORES))
+        elif streak == 1 or critical:
+            out.append(Check("data.scores.health", G_DATA, "점수 엔진 치명 경고 1회", WARN,
+                             why + " · 다음 갱신에서도 이어지면 문제로 올림"))
+        else:
+            out.append(Check("data.scores.health", G_DATA, "점수 엔진 자체 경고", OK, "없음"))
+
+    trade = scores.get("trade_date") if isinstance(scores.get("trade_date"), dict) else {}
+    session = scores.get("session") if isinstance(scores.get("session"), dict) else {}
+    guard = scores.get("stale_guard") if isinstance(scores.get("stale_guard"), dict) else {}
+    for mk in MARKETS:
+        ko, id_, rows = MARKET_KO[mk], f"data.scores.{mk}", scores.get(mk)
+        impact = f"점수 탭 {ko} 목록이 비거나 줄어 보임"
+        if not isinstance(rows, list):
+            out.append(Check(id_, G_DATA, f"{ko} 점수 목록이 없음", FAIL, f"scores.json 의 {mk} 가 목록이 아님", impact, HINT_SCORES))
+            continue
+        n = len(rows)
+        td = trade.get(mk)
+        conf = (session.get(mk) or {}).get("confirmed") if isinstance(session.get(mk), dict) else None
+        detail = f"{n}종목 · 반영 거래일 {td or '기록 없음'}" + (f" · 야후 지연 방어 중({guard[mk]})" if guard.get(mk) else "")
+        d_td, d_conf = _date(td), _date(conf)
+        lag = _weekdays_between(d_td, d_conf) if d_td and d_conf else 0
+        waiting = sum(1 for r in rows if isinstance(r, dict) and r.get("total") is None)
+        if n < ROWS_FAIL:
+            out.append(Check(id_, G_DATA, f"{ko} 점수 종목이 {n}개뿐", FAIL, detail + " · 정상 50", impact, HINT_SCORES))
+        elif n < ROWS_WARN:
+            out.append(Check(id_, G_DATA, f"{ko} 점수 종목이 {n}개로 줄었음", WARN, detail + " · 정상 50"))
+        elif lag >= 2:
+            out.append(Check(id_, G_DATA, f"{ko} 점수가 확정 거래일보다 평일 {lag}일 뒤처짐", WARN,
+                             f"반영 {td} · 확정 {conf} · {n}종목 (휴장일이 끼면 정상일 수 있음)"))
+        elif waiting > 0.2 * n:
+            out.append(Check(id_, G_DATA, f"{ko} 점수 대기 종목이 많음", WARN, f"{waiting}/{n}종목이 데이터 대기"))
+        else:
+            out.append(Check(id_, G_DATA, f"{ko} 점수", OK, detail))
+    return out
+
+
+def _score_tickers(scores) -> list:
+    if not isinstance(scores, dict):
+        return []
+    return [r["ticker"] for mk in MARKETS for r in (scores.get(mk) if isinstance(scores.get(mk), list) else [])
+            if isinstance(r, dict) and isinstance(r.get("ticker"), str)]
+
+
+def check_candles(candles, scores) -> list:
+    stocks = candles.get("stocks") if isinstance(candles, dict) else None
+    if not isinstance(stocks, dict) or not stocks:
+        return [Check("data.candles", G_DATA, "차트 파일을 읽지 못함", FAIL, "candles.json 이 없거나 깨짐",
+                      "점수 탭에서 종목을 펼쳐도 차트가 안 보임", HINT_SCORES)]
+    tickers = _score_tickers(scores)
+    missing = [t for t in tickers if not stocks.get(t)]
+    if tickers and len(missing) > MISSING_CANDLES_FAIL * len(tickers):
+        return [Check("data.candles", G_DATA, f"차트가 없는 종목이 {len(missing)}개", FAIL,
+                      f"점수 {len(tickers)}종목 중 {len(missing)}종목의 차트 없음 (예: {', '.join(missing[:5])})",
+                      "여러 종목에서 차트가 안 보임", HINT_SCORES)]
+    if missing:
+        return [Check("data.candles", G_DATA, f"차트가 없는 종목이 {len(missing)}개", WARN,
+                      f"{', '.join(missing[:5])}" + (" 등" if len(missing) > 5 else ""))]
+    return [Check("data.candles", G_DATA, "차트 파일", OK, f"{len(stocks)}종목")]
+
+
+def _gems_count(v) -> int:
+    return sum(len(x) for x in v.values() if isinstance(x, list))
+
+
+def check_gems(gems, prev_metrics, now: dt.datetime):
+    """발굴 목록(gems.json)을 시장별로 본다. 반환 (판정 목록, metrics) — metrics 는 시장별 마지막 정상 종목 수."""
+    metrics = dict(prev_metrics) if isinstance(prev_metrics, dict) else {}
+    if not isinstance(gems, dict) or not gems:
+        return [Check("data.gems.file", G_DATA, "발굴 파일을 읽지 못함", FAIL, "gems.json 이 없거나 깨짐",
+                      "발굴 탭에 '준비하고 있어요'만 보임", HINT_GEMS.format(mk="kr/us", ko=""))], metrics
+    out = [Check("data.gems.file", G_DATA, "발굴 파일", OK, "읽힘")]
+    by = gems.get("generated_at_by_market") if isinstance(gems.get("generated_at_by_market"), dict) else {}
+    file_gen = parse_iso(gems.get("generated_at"))
+    for mk in MARKETS:
+        ko, id_, v = MARKET_KO[mk], f"data.gems.{mk}", gems.get(mk)
+        prev = metrics.get(f"gems.{mk}.count") if isinstance(metrics.get(f"gems.{mk}.count"), int) else None
+        impact = f"발굴 탭 {ko}편에 목록이 안 보임('아직 없어요')"
+        hint = HINT_GEMS.format(mk=mk, ko=ko)
+        if not isinstance(v, dict):
+            what = "비어 있음(null)" if v is None else "모양이 다름"
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편 목록이 없음", FAIL,
+                             f"gems.json 의 {mk} 가 {what}" + (f" · 파일 생성 {fmt_kst(file_gen)}" if file_gen else "")
+                             + (f" · 직전에는 {prev}종목" if prev else ""), impact, hint))
+            continue
+        n = _gems_count(v)
+        if n > 0:
+            metrics[f"gems.{mk}.count"] = n
+        gen = parse_iso(by.get(mk)) or file_gen
+        days = age_hours(gen, now) / 24 if gen else None
+        made = f"생성 {fmt_kst(gen)}" if gen else "생성일 기록 없음"
+        if days is not None and days > GEMS_AGE_FAIL_D:
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편이 {int(days)}일째 그대로", FAIL,
+                             f"{made} · 매주 일요일 아침에 새로 만들어져야 함", f"발굴 탭 {ko}편이 지난 목록 그대로", hint))
+        elif days is None or days > GEMS_AGE_WARN_D:
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편이 {int(days)}일째 그대로" if days is not None else f"발굴 {ko}편 생성일을 알 수 없음",
+                             WARN, f"{made} · {n}종목"))
+        elif n == 0:
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편 후보가 0개", WARN,
+                             f"{made} · 조건을 통과한 종목이 없거나 계산이 잘못됐을 수 있음" + (f" · 직전에는 {prev}종목" if prev else "")))
+        elif prev and n < 0.5 * prev:
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편 후보가 크게 줄었음", WARN, f"{prev} → {n}종목 · {made}"))
+        else:
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편", OK, f"{n}종목 · {made}"))
+    return out, metrics
+
+
+def check_gems_timing(timing, gems_candles, gems, now: dt.datetime) -> list:
+    """발굴 타이밍 점수(gems_timing.json)와 발굴 차트(gems_candles.json). 목록이 없는 시장은 check_gems 가 보고하므로 건너뛴다."""
+    impact = "발굴 카드에 매수 타이밍 점수가 안 보이거나 옛 값"
+    if not isinstance(timing, dict) or not timing:
+        return [Check("data.gems_timing.file", G_DATA, "발굴 타이밍 파일을 읽지 못함", FAIL,
+                      "gems_timing.json 이 없거나 깨짐", impact, HINT_TIMING)]
+    out = [Check("data.gems_timing.file", G_DATA, "발굴 타이밍 파일", OK, "읽힘"),
+           _age_check("data.gems_timing.age", "발굴 타이밍 점수", parse_kst(timing.get("as_of")), now, impact, HINT_TIMING)]
+    status = timing.get("status") if isinstance(timing.get("status"), dict) else {}
+    counts = timing.get("counts") if isinstance(timing.get("counts"), dict) else {}
+    listed_total = 0
+    for mk in MARKETS:
+        v = gems.get(mk) if isinstance(gems, dict) else None
+        if not isinstance(v, dict) or _gems_count(v) == 0:
+            continue
+        ko, id_, st = MARKET_KO[mk], f"data.gems_timing.{mk}", status.get(mk)
+        c = counts.get(mk) if isinstance(counts.get(mk), dict) else {}
+        listed, scored = (c.get(k) if isinstance(c.get(k), int) else 0 for k in ("listed", "scored"))
+        listed_total += listed
+        if st == "carry":
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편 타이밍 점수가 직전 값 그대로", WARN,
+                             f"상태 carry(이번 계산이 절반 넘게 실패했거나 거래일이 거꾸로 감) · {scored}/{listed}종목"))
+        elif st != "ok":
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편 타이밍 점수가 비었음", FAIL,
+                             f"목록은 {_gems_count(v)}종목인데 타이밍 상태가 {st!r} · {scored}/{listed}종목",
+                             f"발굴 탭 {ko}편 카드에 타이밍 점수가 없음", HINT_TIMING))
+        elif scored < listed:
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편 타이밍 점수가 일부 비었음", WARN, f"{scored}/{listed}종목만 계산됨"))
+        else:
+            out.append(Check(id_, G_DATA, f"발굴 {ko}편 타이밍 점수", OK, f"{scored}/{listed}종목"))
+    stocks = gems_candles.get("stocks") if isinstance(gems_candles, dict) else None
+    if not isinstance(stocks, dict):
+        out.append(Check("data.gems_candles", G_DATA, "발굴 차트 파일을 읽지 못함", FAIL, "gems_candles.json 이 없거나 깨짐",
+                         "발굴 카드를 펼쳐도 차트가 안 보임", HINT_TIMING))
+    elif listed_total and len(stocks) < 0.8 * listed_total:
+        out.append(Check("data.gems_candles", G_DATA, "발굴 차트가 일부 없음", WARN, f"목록 {listed_total}종목 중 차트 {len(stocks)}종목"))
+    else:
+        out.append(Check("data.gems_candles", G_DATA, "발굴 차트 파일", OK, f"{len(stocks)}종목"))
+    return out
+
+
+_JSON_REF = re.compile(r"(?<![\w.\\])([A-Za-z0-9_-]+\.json)(?![\w(])")
+
+
+def discover_data_files(repo_root) -> set:
+    """앱 코드(저장소 루트의 index.html · *.js)에 이름이 나오는 .json 파일들. r.json() 같은 호출은 세지 않는다."""
+    root, found = Path(repo_root), set()
+    for p in [root / "index.html", *sorted(root.glob("*.js"))]:
+        try:
+            found |= set(_JSON_REF.findall(p.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    return found
+
+
+def check_inventory(repo_root) -> list:
+    """앱이 쓰는 데이터 파일이 전부 점검 목록(EXPECT_DATA)에 있는지. 새 기능이 점검 없이 들어오는 것을 잡는다."""
+    found = discover_data_files(repo_root)
+    if not found:
+        return [Check("data.inventory", G_DATA, "앱 코드에서 데이터 파일 이름을 찾지 못함", WARN,
+                      "index.html · *.js 를 읽지 못했거나 구조가 바뀜")]
+    unknown = sorted(found - set(EXPECT_DATA) - IGNORE_JSON)
+    if not unknown:
+        return [Check("data.inventory", G_DATA, "앱이 쓰는 데이터 파일 목록", OK, f"{len(found - IGNORE_JSON)}개 모두 점검 중")]
+    return [Check(f"data.inventory.{f}", G_DATA, f"앱이 쓰는 데이터 파일 {f} 이 점검 목록에 없음", WARN,
+                  "앱 코드에는 있는데 자기 점검이 보지 않는 파일",
+                  hint="tools/selfcheck.py 의 EXPECT_DATA 에 등록하고 판정을 추가(데이터가 아니면 IGNORE_JSON 에)") for f in unknown]
