@@ -42,6 +42,8 @@ v3.5 (2026-11-18) — "알림이 안 온다" 수정
     '아침 브리핑'을 꺼 두었던 사람도 팝업으로 받고, '관심종목 점수 변동'을 꺼 둔 사람은 브리핑도 못 받는다. 브리핑만 끄려면
     앱 안 '아침 브리핑' 스위치(휴대폰 설정에서 그 항목을 끄면 점수 알림까지 꺼진다). 업데이트 뒤 engage.js 가 예전 설정을 옮긴다.
     --test CODE --test-kind brief 로 기기 1대에 브리핑과 같은 채널의 알림을 미리 보낼 수 있다.
+  - (2026-12-23) 점수 규칙(score_version)은 scores.json 머리가 아니라 그 시장의 행에서 읽는다. 역행 가드가 시장을 직전
+    데이터로 되돌린 실행은 행이 옛 버전인데 머리만 새 버전이라, 머리를 읽으면 버전 전환을 옛 점수에 써 버렸다.
 
 사용
   python tools/push_alerts.py --auto                       # 워크플로(점수 갱신 직후 · 예비 cron)
@@ -164,7 +166,10 @@ def detect_changes(scores: dict, state: dict, market: str, today: str):
     st = state.setdefault("last", {})
     pend = state.setdefault("pending", {}).setdefault(market, {})
     vers = state.setdefault("score_version", {})
-    ver = str(scores.get("score_version") or "")
+    # 버전은 그 시장의 '행'에서 읽는다. 역행 가드가 시장을 직전 파일 값으로 되돌리면 행은 옛 규칙 점수인데
+    # 파일 머리의 score_version 은 이번 실행 것이라, 머리를 읽으면 옛 점수가 새 규칙의 기준선이 된다.
+    ver = str(next((r["score_version"] for r in rows if r.get("score_version")), None)
+              or scores.get("score_version") or "")
     rebase = bool(vers.get(market)) and bool(ver) and vers.get(market) != ver
     if ver:
         vers[market] = ver

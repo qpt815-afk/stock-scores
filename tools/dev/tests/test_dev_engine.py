@@ -5223,6 +5223,28 @@ class PushVersionChangeTest(EngineRowCase):
         self.assertEqual(state["score_version"]["kr"], VERSION)
         self.assertIn(VERSION, note)
 
+    def test_restored_old_rows_do_not_consume_the_switch(self):
+        """병합 뒤 첫 실행에서 역행 가드가 시장을 직전 파일 값으로 되돌리면 행은 v3.1 그대로인데 파일 머리의
+        score_version 은 이번 실행의 v3.2 다. 그 실행이 버전 전환을 써 버리면 다음 실행의 규칙 변화분이 점수 알림으로 나간다."""
+        pa = _load_module("push_alerts_restored_test", "tools", "push_alerts.py")
+        new_rows = [self.build(n) for n in ("kr1", "kr2", "kr3")]
+        old_rows = [dict(r, total=r["total"] - 30, score_version=PREV_VERSION) for r in new_rows]   # 직전 파일(v3.1)
+        state = {"score_version": {"kr": PREV_VERSION},
+                 "last": {r["ticker"]: {"total": r["total"], "gate": pa.gate_of(r), "date": D_PREV.isoformat()}
+                          for r in old_rows}}
+        # 새 수집이 하루 전 봉까지만 돌아온 실행 — 되돌려진 파일은 역행 가드를 그대로 태워 만든다
+        behind = {"score_version": VERSION, "kr": [dict(r, last_ts=close_ts(D_PREV)) for r in new_rows]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            guarded, _ = engine.apply_regression_guard(behind, {"stocks": {}}, {"kr": old_rows}, {"stocks": {}})
+        self.assertEqual((guarded["score_version"], {r["score_version"] for r in guarded["kr"]}),
+                         (VERSION, {PREV_VERSION}))
+        seen = []                                                 # 되돌린 실행 → 정상 실행 → 그다음 거래일
+        for day, rows in ((D_LAST, guarded["kr"]), (D_LAST, new_rows), (D_LAST + datetime.timedelta(days=1), new_rows)):
+            scores = {"score_version": VERSION, "trade_date": {"kr": day.isoformat()}, "kr": rows}
+            cands, baseline_only, _ = pa.detect_changes(scores, state, "kr", day.isoformat())
+            seen.append((state["score_version"]["kr"], baseline_only, len(cands)))   # (버전, 기준선만, 알림 후보)
+        self.assertEqual(seen, [(PREV_VERSION, 0, 0), (VERSION, len(new_rows), 0), (VERSION, 0, 0)])
+
 
 if __name__ == "__main__":
     unittest.main()
