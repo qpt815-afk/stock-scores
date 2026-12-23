@@ -865,5 +865,216 @@ class HttpFetch(unittest.TestCase):
         self.assertEqual(len(waits), 1)
 
 
+# ───────────────────────────── Task 5: 실행기 ─────────────────────────────
+def make_repo(root: Path, gems_us=(16, 32)) -> Path:
+    """자기 점검이 읽는 파일만 갖춘 작은 저장소. 기준 시각 2026-12-23(수) 22:40 KST 에 전부 정상."""
+    rows = lambda pre: [{"ticker": f"{pre}{i}", "total": 50} for i in range(50)]   # noqa: E731
+    scores = {"as_of": "2026-12-23 19:22", "kr": rows("K"), "us": rows("U"), "kr_closed": False, "us_closed": False,
+              "health": {"status": "OK", "critical": [], "streak": 0},
+              "trade_date": {"kr": "2026-12-23", "us": "2026-12-22"},
+              "session": {"kr": {"confirmed": "2026-12-23"}, "us": {"confirmed": "2026-12-22"}}}
+    gems = gems_doc(us=gems_us)
+    n_us = sum(gems_us) if gems_us else 0
+    timing = timing_doc(status={"kr": "ok", "us": "ok" if n_us else "empty"},
+                        counts={"kr": {"listed": 125, "scored": 125}, "us": {"listed": n_us, "scored": n_us}})
+    files = {
+        "scores.json": scores,
+        "candles.json": candles_doc([r["ticker"] for m in ("kr", "us") for r in scores[m]]),
+        "gems.json": gems, "gems_timing.json": timing,
+        "gems_candles.json": candles_doc([f"G{i}" for i in range(125 + n_us)]),
+        "tools/push_state.json": {"brief": {"kr": "2026-12-23"}, "updated_at": "2026-12-23T19:22:24+09:00"},
+        "promo/threads_queue.json": {"posts": []},
+    }
+    for name, doc in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    raw = "https://raw.githubusercontent.com/qpt815-afk/stock-scores/main/"
+    (root / "index.html").write_text(f'<script>fetch("{raw}scores.json");fetch("{raw}candles.json")</script>\n', encoding="utf-8")
+    (root / "gems.js").write_text(f'var U="{raw}gems.json";var T=U.replace(/gems\\.json$/,"gems_timing.json");'
+                                  'var C=U.replace(/gems\\.json$/,"gems_candles.json");\n', encoding="utf-8")
+    (root / "ping.js").write_text(PING_JS, encoding="utf-8")
+    (root / "privacy.html").write_text(PRIVACY, encoding="utf-8")
+    (root / ".github" / "workflows").mkdir(parents=True)
+    for f in WF_FILES:
+        (root / ".github" / "workflows" / f).write_text("name: x\n", encoding="utf-8")
+    return root
+
+
+NOW_ISO = "2026-12-23T13:40:00+00:00"   # = 22:40 KST
+
+
+class ApiFetch(FakeFetch):
+    """FakeFetch + 깃허브 API(워크플로 목록 · 실행 기록). api=False 면 API 만 403."""
+    def __init__(self, api=True, runs=None, **over):
+        super().__init__(**over)
+        self.api, self.runs = api, runs or green_runs()
+
+    def __call__(self, url, method="GET", headers=None, data=None):
+        if "api.github.com" not in url:
+            if "github.io" in url:
+                self.calls.append({"url": url, "method": method, "headers": headers or {}, "data": data})
+                return R(200, '<script>fetch("x")</script>')     # 내용 비교는 Sites 시험이 한다
+            return super().__call__(url, method, headers, data)
+        self.calls.append({"url": url, "method": method, "headers": headers or {}, "data": data})
+        if not self.api:
+            return R(403, '{"message":"API rate limit exceeded"}')
+        ids = {f: i for i, f in enumerate(sc.EXPECT_WORKFLOWS, start=100)}
+        if "/runs?" in url:
+            f = next(f for f, i in ids.items() if f"/workflows/{i}/runs?" in url)
+            return R(200, json.dumps({"workflow_runs": self.runs.get(f, [])}))
+        return R(200, json.dumps({"workflows": [dict(w, id=ids[w["name"]]) for w in wf_list()]}))
+
+
+class RunAll(unittest.TestCase):
+    NOW = sc.parse_iso(NOW_ISO)
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="msrun-")
+        self.root = make_repo(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_all(self, prev=None, fetch=None, now=None, **kw):
+        self.fetch = fetch or ApiFetch()
+        return sc.run_all(self.root, prev or {}, now or self.NOW, fetch=self.fetch, cert=lambda host: 60,
+                          repo="o/r", token=kw.pop("token", "T"), **kw)
+
+    def test_run_all_healthy(self):
+        st = self.run_all()
+        self.assertEqual([(r["id"], r["status"]) for r in st["checks"] if r["status"] != sc.OK and r["id"] != "site.webapp"], [])
+        ids = {r["id"] for r in st["checks"]}
+        for must in ("data.scores.age", "data.gems.us", "data.gems_timing.us", "data.inventory", "robot.daily-scores.yml",
+                     "robot.daily-scores.yml.ontime", "threads.queue", "site.home", "site.supabase", "site.cert", "cdn"):
+            self.assertIn(must, ids)
+        for scope in ("data.scores.", "data.gems.", "robot.", "threads.", "site.", "cdn", "push.", "selfcheck.internal."):
+            self.assertIn(scope, st["scopes"])
+
+    def test_run_all_push_scope_only_when_judged(self):
+        st = self.run_all()
+        self.assertIn("push.", st["scopes"])                      # 수요일 22:40 → 판정함(브리핑 기록 있음 → 정상)
+        self.assertEqual([r["status"] for r in st["checks"] if r["id"] == "push.brief"], [sc.OK])
+        st = self.run_all(now=sc.parse_iso("2026-12-23T01:00:00+00:00"))   # 10:00 KST → 판정 보류
+        self.assertNotIn("push.", st["scopes"])
+
+    def test_run_all_detects_gems_us_null_then_resolves(self):
+        make_repo(Path(tempfile.mkdtemp(prefix="msrun2-", dir=self._tmp.name)))   # 다른 폴더가 있어도 영향 없음
+        bad_root = make_repo(Path(tempfile.mkdtemp(prefix="msbad-", dir=self._tmp.name)), gems_us=None)
+        first = sc.run_all(bad_root, {"metrics": {"gems.us.count": 48}}, self.NOW, fetch=ApiFetch(), cert=lambda h: 60, repo="o/r")
+        self.assertEqual(first["open"]["data.gems.us"]["status"], sc.FAIL)
+        self.assertEqual(first["overall"], sc.FAIL)
+        self.assertIn("발굴 미국편 목록이 없음", sc.render_markdown(first))
+        self.assertEqual(first["metrics"]["gems.us.count"], 48)
+        later = self.NOW + dt.timedelta(hours=8)
+        second = sc.run_all(self.root, first, later, fetch=ApiFetch(), cert=lambda h: 60, repo="o/r")   # 고쳐진 저장소
+        self.assertNotIn("data.gems.us", second["open"])
+        self.assertEqual([(r["id"], r["was"]) for r in second["resolved"]], [("data.gems.us", sc.FAIL)])
+
+    def test_run_all_github_api_failure_keeps_robot_open(self):
+        runs = green_runs()
+        runs["daily-scores.yml"][0]["conclusion"] = runs["daily-scores.yml"][1]["conclusion"] = "failure"
+        first = self.run_all(fetch=ApiFetch(runs=runs))
+        self.assertEqual(first["open"]["robot.daily-scores.yml"]["status"], sc.FAIL)
+        second = self.run_all(prev=first, fetch=ApiFetch(api=False), now=self.NOW + dt.timedelta(hours=1))
+        self.assertEqual(second["open"]["robot.daily-scores.yml"]["status"], sc.FAIL)     # API 를 못 읽었다고 '해결됨'이 되면 안 된다
+        self.assertEqual(second["open"]["robot.api"]["status"], sc.WARN)
+        self.assertEqual(second["resolved"], [])
+        self.assertNotIn("robot.", second["scopes"])
+        third = self.run_all(prev=second, fetch=ApiFetch(), now=self.NOW + dt.timedelta(hours=2))
+        self.assertEqual(sorted(r["id"] for r in third["resolved"]), ["robot.api", "robot.daily-scores.yml"])
+
+    def test_run_all_sends_token_only_to_github_api(self):
+        self.run_all(token="SECRET")
+        for c in self.fetch.calls:
+            auth = c["headers"].get("Authorization")
+            self.assertEqual(auth, "Bearer SECRET" if "api.github.com" in c["url"] else None, c["url"])
+        self.run_all(token="")
+        self.assertTrue(all("Authorization" not in c["headers"] for c in self.fetch.calls))
+
+    def test_run_all_offline_skips_network_scopes(self):
+        st = sc.run_all(self.root, {}, self.NOW, network=False)
+        self.assertEqual(st["overall"], sc.OK)
+        self.assertFalse([s for s in st["scopes"] if s.startswith(("robot", "site", "cdn"))])
+        self.assertFalse([r for r in st["checks"] if r["group"] in ("로봇", "바깥")])
+
+    def test_run_safely_turns_exception_into_warn(self):
+        checks, scopes = [], []
+
+        def boom():
+            raise RuntimeError("꽝")
+        self.assertIsNone(sc.run_safely(checks, scopes, "boom", ["x."], boom))
+        self.assertEqual(bad(checks), {"selfcheck.internal.boom": sc.WARN})
+        self.assertIn("RuntimeError: 꽝", checks[0].detail)
+        self.assertEqual(scopes, [])                              # 판정하지 못했으니 그 범위의 열린 문제를 건드리지 않는다
+        got = sc.run_safely(checks, scopes, "fine", ["y."], lambda: [C("y.a", sc.OK)])
+        self.assertEqual([c.id for c in got], ["y.a"])
+        self.assertEqual(scopes, ["y."])
+        self.assertIsNone(sc.run_safely(checks, scopes, "skip", ["z."], lambda: None))
+        self.assertEqual(scopes, ["y."])
+
+
+class Main(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="msmain-")
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def main(self, *args, **env):
+        e = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GITHUB_STEP_SUMMARY", "GITHUB_REPOSITORY")}
+        e.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}, **env)
+        p = subprocess.run([sys.executable, "-B", str(SCRIPT), *[str(a) for a in args]], capture_output=True, env=e, timeout=120)
+        return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace")
+
+    def test_main_offline_writes_outputs(self):
+        root, out = make_repo(self.tmp / "repo"), self.tmp / "out"
+        rc, stdout, err = self.main("--repo", root, "--out", out, "--no-network", "--now", NOW_ISO)
+        self.assertEqual(rc, 0, err)
+        st = json.loads((out / "selfcheck.json").read_text(encoding="utf-8"))
+        self.assertEqual((st["v"], st["overall"], st["checked_at"]), (1, sc.OK, NOW_ISO))
+        md = (out / "selfcheck.md").read_text(encoding="utf-8")
+        self.assertTrue(md.startswith("# 매수스카우터 자기 점검 — ✅ 전부 정상"))
+        self.assertIn("# 매수스카우터 자기 점검", stdout.decode("utf-8"))
+
+    def test_main_reports_problem_but_exits_zero(self):
+        root, out = make_repo(self.tmp / "repo", gems_us=None), self.tmp / "out"
+        summary = self.tmp / "summary.md"
+        rc, _, err = self.main("--repo", root, "--out", out, "--no-network", "--now", NOW_ISO, GITHUB_STEP_SUMMARY=str(summary))
+        self.assertEqual(rc, 0, err)                                # 문제를 찾아도 exit 0 — 스크립트가 죽을 때만 0 이 아니다
+        st = json.loads((out / "selfcheck.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["open"]["data.gems.us"]["status"], sc.FAIL)
+        self.assertIn("발굴 미국편 목록이 없음", summary.read_text(encoding="utf-8"))
+        # 직전 결과를 넘기면 '처음 관측'이 유지된다
+        rc, _, err = self.main("--repo", root, "--out", self.tmp / "out2", "--no-network", "--now", "2026-12-23T21:40:00+00:00",
+                               "--prev", out / "selfcheck.json")
+        self.assertEqual(rc, 0, err)
+        st2 = json.loads((self.tmp / "out2" / "selfcheck.json").read_text(encoding="utf-8"))
+        self.assertEqual(st2["open"]["data.gems.us"]["since"], NOW_ISO)
+
+    def test_main_survives_missing_files(self):
+        (self.tmp / "empty").mkdir()
+        (self.tmp / "prev.json").write_text("이건 JSON 이 아님", encoding="utf-8")
+        rc, _, err = self.main("--repo", self.tmp / "empty", "--out", self.tmp / "out", "--no-network", "--now", NOW_ISO,
+                               "--prev", self.tmp / "prev.json")
+        self.assertEqual(rc, 0, err)
+        st = json.loads((self.tmp / "out" / "selfcheck.json").read_text(encoding="utf-8"))
+        for id_ in ("data.scores.file", "data.candles", "data.gems.file", "data.gems_timing.file"):
+            self.assertEqual(st["open"][id_]["status"], sc.FAIL, id_)
+        rc, _, err = self.main("--repo", self.tmp / "empty", "--no-network", "--prev", self.tmp / "없는파일.json")
+        self.assertEqual(rc, 0, err)                                # --out 없이도, 직전 파일이 없어도
+
+    def test_main_utf8_stdout(self):
+        root = make_repo(self.tmp / "repo", gems_us=None)
+        rc, stdout, err = self.main("--repo", root, "--no-network", "--now", NOW_ISO, PYTHONIOENCODING="cp949", PYTHONUTF8="0")
+        self.assertEqual(rc, 0, err)                                # 윈도우 콘솔(cp949)에서도 이모지 때문에 죽지 않는다
+        self.assertIn("발굴 미국편 목록이 없음", stdout.decode("utf-8"))
+
+    def test_main_bad_now_is_usage_error(self):
+        rc, _, err = self.main("--no-network", "--now", "어제")
+        self.assertEqual(rc, 2)
+        self.assertIn("--now", err)
+
+
 if __name__ == "__main__":
     unittest.main()

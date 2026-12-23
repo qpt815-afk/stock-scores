@@ -23,11 +23,14 @@ Claude 예약작업이 매일 아침 그것을 읽어 형석님께 알린다. �
 """
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
+import os
 import re
 import socket
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -822,3 +825,138 @@ def check_cert(days_left) -> list:
         return [Check("site.cert", G_SITE, f"maesuscouter.kr 인증서가 {days_left}일 뒤 만료", WARN,
                       "보통 자동 갱신되지만 이 시점까지 안 됐으면 확인 필요", hint="도메인 · 호스팅의 인증서 자동 갱신 상태 확인")]
     return [Check("site.cert", G_SITE, "maesuscouter.kr 인증서", OK, f"만료까지 {days_left}일")]
+
+
+# ───────────────────────────── 실행 ─────────────────────────────
+G_SELF = "점검"
+DEFAULT_REPO = "qpt815-afk/stock-scores"
+RUNS_PER_WORKFLOW = 40     # 점수 갱신(하루 4회) 열흘치 · 스레드(하루 약 10회) 나흘치
+
+
+def run_safely(checks, scopes, name, scope_list, fn, *args):
+    """점검 하나를 돌려 checks · scopes 에 더한다. 예외는 ⚠️ 로 바꾸고(전체가 멈추지 않게), 그 범위는 '판정 안 함'으로 둔다.
+    fn 이 None 을 돌려주면 판정 보류(범위를 더하지 않는다)."""
+    try:
+        got = fn(*args)
+    except Exception as e:  # noqa: BLE001 — 어떤 오류든 보고서에 남기고 계속 간다
+        checks.append(Check(f"selfcheck.internal.{name}", G_SELF, f"점검 코드 오류({name})", WARN, f"{type(e).__name__}: {e}",
+                            hint="tools/selfcheck.py 의 해당 판정을 고쳐야 함 — 클로드에게 \"자기 점검 코드에 오류가 났어\""))
+        return None
+    if got is None:
+        return None
+    checks.extend(got)
+    scopes.extend(scope_list)
+    return got
+
+
+def _load_json(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def load_workflow_runs(repo, token, fetch):
+    """깃허브 API 에서 워크플로 목록과 워크플로별 최근 실행(main 가지)을 읽는다. 목록을 못 읽으면 (None, None)."""
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    def get(path):
+        r = fetch(f"https://api.github.com/repos/{repo}{path}", headers=headers)
+        try:
+            return json.loads(r.body) if r.status == 200 else None
+        except ValueError:
+            return None
+
+    listed = get("/actions/workflows?per_page=100")
+    wf = listed.get("workflows") if isinstance(listed, dict) else None
+    if not isinstance(wf, list):
+        return None, None
+    runs = {}
+    for w in wf:
+        if not isinstance(w, dict) or not isinstance(w.get("path"), str):
+            continue
+        f = w["path"].rsplit("/", 1)[-1]
+        exp = EXPECT_WORKFLOWS.get(f)
+        if not exp or exp.get("manual") or exp.get("self"):
+            continue
+        got = get(f"/actions/workflows/{w.get('id')}/runs?per_page={RUNS_PER_WORKFLOW}&branch=main")
+        if isinstance(got, dict) and isinstance(got.get("workflow_runs"), list):
+            runs[f] = got["workflow_runs"]
+    return wf, runs
+
+
+def run_all(root, prev, now: dt.datetime, network=True, repo=DEFAULT_REPO, token="", fetch=http_fetch, cert=cert_days_left) -> dict:
+    """모든 점검을 돌려 새 상태(JSON v1)를 만든다. network=False 면 저장소 파일만 본다(로봇 · 바깥은 직전 판정 유지)."""
+    root = Path(root)
+    data = {name: _load_json(root / name) for name in EXPECT_DATA}
+    scores, gems = data["scores.json"], data["gems.json"]
+    prev_metrics = prev.get("metrics") if isinstance(prev, dict) and isinstance(prev.get("metrics"), dict) else {}
+    checks, scopes, box = [], ["selfcheck.internal."], {"metrics": dict(prev_metrics)}
+
+    def gems_step():
+        got, box["metrics"] = check_gems(gems, prev_metrics, now)
+        return got
+
+    def robots_step():
+        wf, runs = load_workflow_runs(repo, token, fetch)
+        return check_workflows(wf, runs, list_workflow_files(root), now)
+
+    run_safely(checks, scopes, "scores", ["data.scores."], check_scores, scores, now)
+    run_safely(checks, scopes, "candles", ["data.candles"], check_candles, data["candles.json"], scores)
+    run_safely(checks, scopes, "gems", ["data.gems."], gems_step)
+    run_safely(checks, scopes, "gems_timing", ["data.gems_timing.", "data.gems_candles"], check_gems_timing,
+               data["gems_timing.json"], data["gems_candles.json"], gems, now)
+    run_safely(checks, scopes, "inventory", ["data.inventory"], check_inventory, root)
+    run_safely(checks, scopes, "push", ["push."], check_push, _load_json(root / "tools" / "push_state.json"), scores, now)
+    run_safely(checks, scopes, "threads", ["threads."], check_threads, _load_json(root / "promo" / "threads_queue.json"), now)
+    if network:
+        got = run_safely(checks, scopes, "robots", [], robots_step)
+        if got is not None:      # API 를 못 읽었으면 'robot.api' 만 판정한 것 — 로봇별 직전 판정은 그대로 둔다
+            scopes.append("robot.api" if [c.id for c in got] == ["robot.api"] else "robot.")
+        run_safely(checks, scopes, "sites", ["site."], lambda: check_sites(fetch, root) + check_cert(cert("maesuscouter.kr")))
+        run_safely(checks, scopes, "cdn", ["cdn"], check_cdn, fetch)
+    return merge_state(prev, checks, scopes, now, box["metrics"])
+
+
+def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):       # 콘솔이 cp949 여도 한글 · 이모지에서 죽지 않게
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    ap = argparse.ArgumentParser(prog="selfcheck", description="매수스카우터 자기 점검 — 데이터 · 로봇 · 바깥 주소를 검사해 보고서를 쓴다")
+    ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]), help="저장소 폴더(기본: 이 파일의 저장소)")
+    ap.add_argument("--prev", help="직전 결과 selfcheck.json — '처음 관측'과 '해결됨'을 잇는 데 쓴다")
+    ap.add_argument("--out", help="selfcheck.json · selfcheck.md 를 쓸 폴더")
+    ap.add_argument("--now", help="기준 시각(ISO 8601) — 시험용")
+    ap.add_argument("--no-network", action="store_true", help="저장소 파일만 본다(로봇 · 바깥 주소 생략)")
+    ap.add_argument("--github-repo", default=os.environ.get("GITHUB_REPOSITORY") or DEFAULT_REPO, help="owner/name")
+    args = ap.parse_args(argv)
+    now = parse_iso(args.now) if args.now else dt.datetime.now(UTC)
+    if now is None:
+        ap.error("--now 는 ISO 8601 시각이어야 합니다(예: 2026-12-23T13:40:00+00:00)")
+
+    prev = _load_json(args.prev) if args.prev else {}
+    state = run_all(args.repo, prev, now, network=not args.no_network, repo=args.github_repo,
+                    token=os.environ.get("GITHUB_TOKEN", ""))
+    report = render_markdown(state)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "selfcheck.json").write_text(json.dumps(state, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        (out / "selfcheck.md").write_text(report, encoding="utf-8")
+    print(report)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as fp:
+                fp.write(report)
+        except OSError:
+            pass
+    return 0     # 문제를 찾아도 0 — 알림은 결과 파일을 읽는 쪽이 한다. 0 이 아닌 종료는 이 스크립트가 죽었다는 뜻
+
+
+if __name__ == "__main__":
+    sys.exit(main())
