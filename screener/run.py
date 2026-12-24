@@ -387,6 +387,7 @@ def run_us(limit=None, app=None, today=None):
     covered = sum(x["n"] > 0 for x in answered)
     log(f"  애널리스트 자료: 예상 EPS 가 있는 종목 {with_fc}/{len(stage)} · 의견을 낸 애널리스트가 있는 종목 {covered}/{len(answered)}")
     if not limit and (with_fc < len(stage) * ANALYST_MIN_KNOWN_SHARE or covered < len(answered) * ANALYST_MIN_KNOWN_SHARE):
+        us_yahoo.forget_analyst(x[0]["ticker"] for x in stage)     # 캐시에 두면 다시 돌려도 같은 응답을 꺼낸다 → 새로 묻게 한다
         raise CollectError(f"애널리스트 자료가 통째로 비어 왔다(예상 EPS 가 있는 종목 {with_fc}/{len(stage)} · 의견을 낸 애널리스트가 "
                            f"있는 종목 {covered}/{len(answered)}. 평소에는 열에 아홉이다). 그 자료 없이 판정한 목록은 쓰지 않는다")
     cands = {"A": [], "B": []}
