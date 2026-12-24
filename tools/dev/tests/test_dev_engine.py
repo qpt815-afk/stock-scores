@@ -335,7 +335,7 @@ OLD_SCREEN_TEXTS = ("회복신호 2개 이상", "회복신호 0개는 대기", "
 SCREENS = ("index.html", "capacitor-app/www/index.html")
 
 # ── 2번 20일 저점 이탈 (결정 A 기본안) ──────────────────────────────────────────
-# 수정 전 엔진(9c2b81f, 5번까지)이 위 이탈일 입력에 낸 값. 손절폭(stop_loss_pct·recent_low_20d·stop_loss_gate·
+# 수정 전 엔진(5번 커밋까지)이 위 이탈일 입력에 낸 값. 손절폭(stop_loss_pct·recent_low_20d·stop_loss_gate·
 # stop_loss_reason)과 C 박스 지표는 정의를 바꾸지 않으므로 2번 뒤에도 같아야 한다. 손절점수가 없는 유형은 None.
 _BREAK_KEYS = ("type_v3_0", "total", "gate_v3_0", "gate", "gate_v2_9", "display_label", "gate_reason", "stop_loss_score",
                "raw_total_before_exclude", "exclude_reason_code", "exclude_reason", "c_gate_reason",
@@ -934,7 +934,7 @@ BARS_52W = {"spcx": 130, "spcx_break": 130, "spcx_noyoy": 130, "new25": 25, "new
 LISTED_DATE = {"spcx": "2026-06-12", "new25": "2026-11-11", "kr240": "2000-01-03", "old_1962": "1962-01-02",
                "old_rtx": "1962-04-02", "no_ftd": None}
 
-# 수정 전 엔진(d609e80, 2번까지)이 위 입력에 낸 값. 상장일을 보지 않으므로 SPCX형·상장일 1962·상장일 없음이 같다.
+# 수정 전 엔진(2번 커밋까지)이 위 입력에 낸 값. 상장일을 보지 않으므로 SPCX형·상장일 1962·상장일 없음이 같다.
 _SHORT_KEYS = ("type_v3_0", "total", "gate_v3_0", "gate", "gate_v2_9", "display_label", "gate_reason",
                "exclude_reason_code", "exclude_reason", "raw_total_before_exclude", "broke_low_20d")
 _B_OK_82 = ("B", 82, "ok", "ok", "ok", "기준충족", "B유형 회복확인(5일 등락률>0)·점수(82)·손절폭 조건 충족", None, None, None, False)
@@ -1369,7 +1369,7 @@ CAP_CASES = {
     "kr_exclude_pending": ("000057.KS", "kr", DECLINE, None, "buy", 1450.0, None),          # 검토제외 꼴인데 실적 없음 → 데이터대기
 }
 # 기대값: (유형, gate_v3_0, 항목 합, fx_penalty, total_before_cap, total, cap_applied, 설명 줄). total·게이트는 수정 전 엔진
-# (0cf7b4e, 3번까지)이 같은 입력에 낸 값 그대로다 — 9번은 점수를 바꾸지 않는다. 설명 줄 None 은 줄을 그리지 않음.
+# (3번 커밋까지)이 같은 입력에 낸 값 그대로다 — 9번은 점수를 바꾸지 않는다. 설명 줄 None 은 줄을 그리지 않음.
 CAP_WANT = {
     "b_cut_66": ("B", "watch", 66, 0, 66, 59, CAP_B, "항목 합 66점 → 회복초기 상한 59점 적용"),
     "us_amgen_78": ("A", "watch", 78, 0, 78, 69, CAP_A, "항목 합 78점 → 시장약세 상한 69점 적용"),
@@ -1400,14 +1400,14 @@ SORT_MENU_WANT = [["total", "종합"], ["op_profit_yoy", "펀더"], ["chg_pct", 
 OLD_SORT_CHIPS = ('["fundamental", "펀더"]', '["disparity_score", "이격도"]', '["alignment", "정배열"]', '["volume", "거래량"]',
                   '["momentum", "모멘텀"]', '["market_risk", "시장위험"]', '["pos_52w", "52주위치"]', '["drawdown", "낙폭"]')
 # 9번 전 화면(origin/main 387b0da index.html 696·850-852행 — 5·2·3번도 바꾸지 않았다)의 종합 정렬. 이 순서를 그대로 지켜야 한다.
-BASE_SHA = "387b0da"
+BASE_SHA = "387b0da4f6d47db2f560b13787d21ebb62ec6224"
 BASE_GATE_ORDER = "const GATE_ORDER = { ok: 0, breakout_watch: 1, setup: 1, watch: 1, hot: 2, below: 3, risk: 4, pending: 5, exclude: 6, none: 6 };"
 BASE_GV = "const gv = x => x.gate_v3_0 || x.gate;"
 BASE_TOTAL_CMP = "((GATE_ORDER[gv(a)] ?? 9) - (GATE_ORDER[gv(b)] ?? 9)) || ((b.total ?? -1) - (a.total ?? -1))"
 OLD_TOTAL_SORT_JS = (BASE_GATE_ORDER.replace("GATE_ORDER", "OLD_GATE_ORDER") + "\n" + BASE_GV.replace("const gv", "const oldGv") + "\n"
                      + "const oldTotalCmp = (a, b) => " + BASE_TOTAL_CMP.replace("GATE_ORDER", "OLD_GATE_ORDER").replace("gv(", "oldGv(")
                      + ";\n")
-# 9번 전 요약 줄(0cf7b4e index.html 1095행의 drv 식 그대로). 종합·등락률 정렬과 검토제외·데이터대기 행은 이 문구 그대로여야 한다.
+# 9번 전 요약 줄(3번 커밋의 index.html 1095행 drv 식 그대로). 종합·등락률 정렬과 검토제외·데이터대기 행은 이 문구 그대로여야 한다.
 OLD_DRV_JS = ("const oldDrv = x => { const tv3 = x.type_v3_0 || x.type; return x.total == null ? `데이터대기` : tv3 === \"A\" ? "
               "`유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === \"B\" ? (x.broke_low_20d ? "
               "`유형B · 20일 저점 이탈 · 회복 ${recCount(x)}/2` : `유형B · 회복 ${recCount(x)}/2 · 손절 ${x.stop_loss_pct != null ? "
