@@ -387,7 +387,11 @@ def reasons(track, f, m, h, extra):
         liq_s = f" · 당좌비율 {bs['quick_pct']:.0f}%"
     if bs.get("cash") is not None and bs.get("debt") is not None and bs["cash"] >= bs["debt"]:
         liq_s += " · 순현금"
-    out.append(f"부채비율 {dr:.0f}%{liq_s}" + (f" · F-점수 {h['fscore']:.0f}/9" if h.get("fscore") is not None else ""))
+    # 부채비율을 확인하지 못한 종목(잠정 후보)은 그 항목을 적지 않는다. '미확인'은 주의 문구(risks)에 남는다
+    sound = ((f"부채비율 {dr:.0f}%" if dr is not None else "") + liq_s
+             + (f" · F-점수 {h['fscore']:.0f}/9" if h.get("fscore") is not None else "")).removeprefix(" · ")
+    if sound:
+        out.append(sound)
     if extra.get("hidden_note"):
         out.append(extra["hidden_note"])
     return out

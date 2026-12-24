@@ -1,0 +1,65 @@
+name: Gems tests (발굴 시험)
+
+# 발굴기(screener/tests)와 발굴 타이밍(tests) 단위 시험을 PR 마다, 그리고 main 에 발굴 코드가 들어올 때 돌린다.
+# 이 시험들은 예약 워크플로(gems-weekly.yml · gems-timing.yml)가 실행 직전에 돌리는 것이라, 깨진 채 main 에 들어가면
+# 그 주의 발굴(그날의 타이밍 갱신)이 통째로 멈춘다. web-smoke 는 이 시험들을 돌리지 않는다.
+# 예약 워크플로와 같은 환경(우분투 · 같은 파이썬)에서 같은 설치·시험 명령을 쓴다(screener/tests 의 시험이 대조한다).
+# 비밀을 쓰지 않고, 수집(외부 요청)도 커밋도 하지 않는다.
+# main 쪽은 경로를 한정해, 봇의 데이터 커밋(gems.json · scores.json 등)만 바뀐 push 에는 돌지 않는다.
+# (daily-scores.yml 은 타이밍 시험이 그 워크플로의 이름을 읽기 때문에 경로에 넣었다.)
+# 자기 점검(tools/selfcheck.py 의 EXPECT_WORKFLOWS)이 main 의 실행 기록을 보고 최근 실패를 알린다.
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "screener/**"
+      - "tests/**"
+      - "*.py"
+      - "requirements.txt"
+      - "gems.js"
+      - "index.html"
+      - "sw.js"
+      - "capacitor-app/www/**"
+      - "capacitor-app/scripts/**"
+      - ".github/workflows/gems-*.yml"
+      - ".github/workflows/daily-scores.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gems-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screener:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 라이브러리 설치(gems-weekly.yml 과 같은 명령)
+        run: pip install "requests==2.34.2" pytest
+      - name: 발굴기 단위 테스트
+        run: python -m pytest screener/tests -q
+
+  timing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 라이브러리 설치(gems-timing.yml 과 같은 명령)
+        run: pip install -r requirements.txt pytest
+      - name: 타이밍 단위 테스트
+        run: python -m pytest tests -q

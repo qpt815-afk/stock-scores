@@ -93,9 +93,64 @@ def redact(s):
     return _SECRET_PARAM.sub(r"\1***", str(s))
 
 
+def oneline(s):
+    """줄바꿈 · 탭 · 이어진 공백을 한 칸으로 접는다(로그 한 줄에 실을 문구용)."""
+    return " ".join(str(s).split())
+
+
 class FetchError(Exception):
+    """받지 못한 요청. 문구에는 주소와 응답 본문의 앞부분이 실리기도 하므로 키는 가리고 한 줄로 접는다.
+    본문의 줄바꿈이 남으면 로그 한 줄이 여러 줄로 갈라지고 본문의 줄이 로그의 줄 머리에 온다
+    (GitHub Actions 는 '::' 로 시작하는 로그 줄을 명령으로 읽는다)."""
+
     def __init__(self, msg):
-        super().__init__(redact(msg))
+        super().__init__(oneline(redact(msg)))
+
+
+class FailStreak:
+    """연달아 limit 번 실패하거나 만든 때부터 budget 초가 지나면, 그 뒤의 호출은 요청을 보내지 않고 바로 실패시킨다(스레드 안전).
+
+    같은 곳에 수백 건을 묻는데 그곳이 응답을 붙잡아 둘 때, 건마다 재시도가 끝날 때까지 기다리지 않기 위한 것이다.
+    실패 사이에 성공이 끼면 '연달아' 기준에는 걸리지 않으므로 시간 예산(budget)을 함께 둘 수 있다.
+    실행마다 새로 만든다. asked=맡은 호출 수, failed=답을 받지 못한 호출 수(건너뛴 것 포함), stopped=그만 묻기로 했는가,
+    why=그만 묻는 까닭(로그용), first_error · last_error=처음 · 마지막으로 실패한 요청의 까닭(로그용. 건너뛴 호출은
+    치지 않는다. 처음 실패가 따로 난 한 건일 수 있어, 그만 묻게 만든 쪽을 알려면 마지막 것도 본다)."""
+
+    def __init__(self, limit, budget=None, clock=time.monotonic):
+        self.limit, self.asked, self.failed, self.stopped, self.why = limit, 0, 0, False, None
+        self.first_error = self.last_error = None
+        self._streak = 0
+        self._lock = threading.Lock()
+        self._budget, self._clock = budget, clock
+        self._deadline = None if budget is None else clock() + budget
+
+    def _stop(self, why):
+        if not self.stopped:
+            self.stopped, self.why = True, why
+
+    def call(self, fn):
+        with self._lock:
+            self.asked += 1
+            if self._deadline is not None and self._clock() > self._deadline:
+                self._stop(f"정해 둔 시간({round(self._budget / 60)}분)을 넘겨 이번 실행에서는 더 묻지 않는다")
+            if self.stopped:
+                self.failed += 1
+                raise FetchError(self.why)
+        try:
+            out = fn()
+        except FetchError as e:
+            with self._lock:
+                self.failed += 1
+                self._streak += 1
+                self.last_error = str(e)
+                if self.first_error is None:
+                    self.first_error = self.last_error
+                if self._streak >= self.limit:
+                    self._stop(f"연달아 {self.limit}번 실패해 이번 실행에서는 더 묻지 않는다")
+            raise
+        with self._lock:
+            self._streak = 0
+        return out
 
 
 def get_json(url, params=None, kind="misc", ttl_hours=None, tries=4, timeout=40,

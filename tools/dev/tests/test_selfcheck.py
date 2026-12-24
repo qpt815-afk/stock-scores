@@ -303,6 +303,8 @@ class Gems(unittest.TestCase):
         self.assertIn("직전에는 48종목", r["data.gems.us"].detail)
         self.assertIn("12/20(일) 10:24", r["data.gems.us"].detail)
         self.assertTrue(r["data.gems.us"].impact and r["data.gems.us"].hint)
+        # 안내가 찾으라고 하는 로그 줄은 발굴 실행(screener/run.py)이 찍는 '[us] 실패' 다(그 줄은 screener/tests 가 고정한다)
+        self.assertIn("'[us] 실패'", r["data.gems.us"].hint)
         self.assertEqual(r["data.gems.kr"].status, sc.OK)
         self.assertEqual(metrics, {"gems.kr.count": 125, "gems.us.count": 48})   # 미국은 마지막 정상 수를 기억
 
@@ -445,12 +447,13 @@ def green_runs() -> dict:
         "gems-weekly.yml": [run("schedule", "success", kst(2026, 12, 20, 10, 24))],
         "threads-post.yml": [run("schedule", "success", d(19, 30)), run("workflow_run", "success", d(19, 22))],
         "web-smoke.yml": [run("push", "success", kst(2026, 12, 17, 0, 27))],
+        "gems-tests.yml": [run("push", "success", kst(2026, 12, 17, 0, 27))],
         "pages-build-deployment": [run("dynamic", "success", d(19, 32)), run("dynamic", "cancelled", d(19, 22))],
     }
 
 
-WF_FILES = ["daily-scores.yml", "gems-timing.yml", "gems-weekly.yml", "ios-testflight.yml", "push-alerts.yml",
-            "threads-post.yml", "web-smoke.yml"]
+WF_FILES = ["daily-scores.yml", "gems-tests.yml", "gems-timing.yml", "gems-weekly.yml", "ios-testflight.yml",
+            "push-alerts.yml", "threads-post.yml", "web-smoke.yml"]
 
 
 class Workflows(unittest.TestCase):
@@ -465,7 +468,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(bad(r), {})
         self.assertEqual({c.id for c in r}, {"robot.daily-scores.yml", "robot.daily-scores.yml.ontime", "robot.push-alerts.yml",
                                              "robot.gems-timing.yml", "robot.gems-weekly.yml", "robot.threads-post.yml",
-                                             "robot.web-smoke.yml", "robot.pages-build-deployment"})
+                                             "robot.web-smoke.yml", "robot.gems-tests.yml", "robot.pages-build-deployment"})
 
     def test_wf_two_failures_fail_one_warn(self):
         runs = green_runs()
@@ -567,6 +570,18 @@ class Workflows(unittest.TestCase):
         r = by_id(self.check(runs))
         self.assertEqual(r["robot.web-smoke.yml"].status, sc.OK)
         self.assertEqual(r["robot.pages-build-deployment"].status, sc.WARN)   # 취소(겹친 배포)는 세지 않고 그 앞의 실패를 본다
+
+    def test_wf_gems_tests_is_ok_before_its_first_main_run_and_warns_at_most(self):
+        """발굴 시험(gems-tests.yml)은 PR 과 main 의 발굴 코드 변경 때만 돈다 — 간격을 보지 않는다.
+        실패가 이어져도 주의까지만이다(앱이 받는 데이터가 멈춘 것은 아니고, 멈추면 주간 발굴 · 발굴 타이밍 항목이 알린다)."""
+        runs = green_runs()
+        runs["gems-tests.yml"] = []                                   # PR 에서만 돌았고 main 실행 기록은 아직 없음
+        self.assertEqual(by_id(self.check(runs))["robot.gems-tests.yml"].status, sc.OK)
+        runs["gems-tests.yml"] = [run("push", "failure", kst(2026, 12, 23, 20, 0)), run("push", "failure", kst(2026, 12, 22, 20, 0))]
+        c = by_id(self.check(runs))["robot.gems-tests.yml"]
+        self.assertEqual(c.status, sc.WARN)
+        self.assertIn("2회 연속 실패", c.title)
+        self.assertIn("주간 발굴", c.impact)
 
     def test_wf_malformed_runs(self):
         runs = green_runs()
