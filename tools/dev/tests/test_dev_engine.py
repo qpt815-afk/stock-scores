@@ -149,6 +149,17 @@ def _unknown_url(url):
 class EngineCase(unittest.TestCase):
     """engine 시험의 공통 격리. 하위 클래스가 setUp 을 덮으면 super().setUp() 을 먼저 부른다."""
 
+    def run(self, result=None):
+        # 엔진은 '::error::'·'::warning::' 로 시작하는 줄을 찍고, GitHub Actions 는 통과한 단계의 그런 줄도 실행 주석으로
+        # 올린다. 그래서 unittest 의 -b 와 같이 시험 중 출력을 받아 두고, 실패한 시험의 출력만 보이게 한다.
+        if result is None or getattr(result, "buffer", False):
+            return super().run(result)
+        result.buffer = True
+        try:
+            return super().run(result)
+        finally:
+            result.buffer = False
+
     def setUp(self):
         super().setUp()
         self.addCleanup(self._no_unknown_urls, len(_UNKNOWN_URLS))
@@ -402,6 +413,11 @@ class EngineRowCase(EngineCase):
 
 class HarnessTest(EngineCase):
     """격리 장치 자체의 시험."""
+
+    def test_engine_prints_stay_out_of_the_ci_log(self):
+        # 엔진은 '::error::'·'::warning::' 로 시작하는 줄을 찍는다. GitHub Actions 는 통과한 단계에서도 그 줄을
+        # 실행 주석으로 올리므로, 시험 중 표준 출력은 진짜 로그로 바로 나가면 안 된다.
+        self.assertIsNot(sys.stdout, sys.__stdout__, "EngineCase 가 시험 중 표준 출력을 받아 두지 않는다")
 
     def test_network_and_sleep_are_replaced(self):
         # 바꿔치기 자체를 먼저 본다(빠졌으면 실제 연결·조회 전에 여기서 실패한다).
