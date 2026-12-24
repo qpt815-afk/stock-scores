@@ -1,9 +1,11 @@
 name: US source probe (임시 진단)
 
 # 임시 진단용 — 가지 claude/us-source-probe 에만 있고 main 에는 넣지 않는다.
-# 4차: 수집원을 바꾼 코드(가지 claude/gems-us-source)로 미국 수집을 러너에서 끝까지 돌려 본다. 아무것도 커밋하지 않는다.
+# 5차: 독립 검토를 반영한 코드(가지 claude/gems-us-source)로 미국 수집을 러너에서 다시 끝까지 돌리고,
+# 실제 Yahoo 에서 crumb 이 거절됐을 때(HTTP 401) 새로 받아 다시 묻는지도 본다. 아무것도 커밋하지 않는다.
 # 결과(gems.json · evaluated_us.csv · 로그)는 아티팩트로만 남긴다. 비밀을 쓰지 않는다.
-# 1차(나스닥 요청 방식 5가지)는 실행 51519124937, 2차(전 종목 규모)는 51520453226, 3차(응답 모양 · 300건)는 51521139710.
+# 1차(나스닥 요청 방식 5가지)는 실행 51519124937, 2차(전 종목 규모)는 51520453226, 3차(응답 모양 · 300건)는 51521139710,
+# 4차(검토 전 코드로 끝까지)는 51525882014.
 on:
   push:
     branches: ["claude/us-source-probe"]
@@ -34,6 +36,12 @@ jobs:
           mkdir -p screener/out/probe
           python -m screener.run --market us --out screener/out/probe 2>&1 | tee screener/out/probe/run.log
           echo "exit=${PIPESTATUS[0]}" | tee screener/out/probe/exit.txt
+      - name: 실제 Yahoo 에서 crumb 갱신(일부러 틀린 crumb 으로 묻는다)
+        if: always()
+        run: |
+          set +e
+          python tools/dev/probe_crumb_renewal.py 2>&1 | tee screener/out/probe/crumb.log
+          echo "crumb_exit=${PIPESTATUS[0]}" | tee -a screener/out/probe/exit.txt
       - name: 결과를 아티팩트로
         if: always()
         uses: actions/upload-artifact@v4
