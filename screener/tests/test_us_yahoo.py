@@ -195,3 +195,149 @@ def test_crumb_already_renewed_by_another_request_is_not_asked_for_again(tmp_pat
     assert us_yahoo.auth(stale="oldCrumb001")[1] == "newCrumb002"
     assert us_yahoo.auth(stale="oldCrumb001")[1] == "newCrumb002"       # 이미 바뀌었다 → 묻지 않는다
     assert asked.count(us_yahoo.CRUMB) == 2
+
+
+# ── 종목 디렉터리(나스닥 트레이더): 미국 거래소에 상장된 증권 전체 ──────────────
+NASDAQ_HEAD = "Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares"
+OTHER_HEAD = "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol"
+NASDAQ_END = "File Creation Time: 1223202621:31|||||||"
+OTHER_END = "File Creation Time: 1223202621:31||||||"
+NASDAQ_URL = "https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt"
+OTHER_URL = "https://www.nasdaqtrader.com/dynamic/symdir/otherlisted.txt"
+
+
+class _FileReply(_FakeResponse):
+    """글자 파일 응답(net.get_bytes 는 content 를 읽는다)."""
+
+    def __init__(self, text, status=200):
+        super().__init__(None, status)
+        self.text, self.content = text, text.encode("utf-8")
+
+
+def _nasdaq_file(lines=(), filler=3000, head=NASDAQ_HEAD, end=NASDAQ_END):
+    """nasdaqlisted.txt 본문: lines 뒤에 채움 종목 filler 개(F0000 …). end 를 None 으로 주면 끝줄이 없다(끊긴 파일)."""
+    body = list(lines) + [f"F{i:04d}|Filler {i} Corp. - Common Stock|Q|N|N|100|N|N" for i in range(filler)]
+    return "\r\n".join([head] + body + ([end] if end else [])) + "\r\n"
+
+
+def _other_file(lines=(), filler=3000, head=OTHER_HEAD, end=OTHER_END):
+    """otherlisted.txt 본문: lines 뒤에 채움 종목 filler 개(G0000 …)."""
+    body = list(lines) + [f"G{i:04d}|Filler {i} Company Common Stock|N|G{i:04d}|N|100|N|G{i:04d}" for i in range(filler)]
+    return "\r\n".join([head] + body + ([end] if end else [])) + "\r\n"
+
+
+def _symdir_site(monkeypatch, tmp_path, nasdaq=None, other=None):
+    """종목 디렉터리 두 파일을 돌려주는 전송. 값이 예외면 그 요청은 예외로 끝난다. 반환: 나간 요청 목록."""
+    files = {NASDAQ_URL: _nasdaq_file() if nasdaq is None else nasdaq, OTHER_URL: _other_file() if other is None else other}
+
+    def respond(url, params):
+        body = files[url]
+        return body if isinstance(body, Exception) else _FileReply(body)
+
+    return _fake_transport(monkeypatch, tmp_path, respond)
+
+
+def test_symbol_directory_reads_both_files_and_drops_test_issues(tmp_path, monkeypatch):
+    from screener import us_yahoo
+    nasdaq = _nasdaq_file(["AAON|AAON, Inc. - Common Stock|Q|N|N|100|N|N",
+                           "AAAP|Pacer Barings CLO Market Flex ETF|G|N|N|100|Y|N",
+                           "ZXYZ.A|Nasdaq Symbology Test Common Stock|G|Y|N|100|N|N"])
+    other = _other_file(["BF.B|Brown Forman Inc Class B Common Stock|N|BF.B|N|100|N|BF.B",
+                         "ABR$D|Arbor Realty Trust 6.375% Series D Cumulative Redeemable Preferred Stock|N|ABRpD|N|100|N|ABR-D",
+                         "AA|Alcoa Corporation Common Stock |N|AA|N|100|N|AA",
+                         "ZTST|NYSE Arca Test Stock|P|ZTST|N|100|Y|ZTST"])
+    sent = _symdir_site(monkeypatch, tmp_path, nasdaq, other)
+    rows = us_yahoo.symbol_directory()
+    assert rows[0] == {"symbol": "AAON", "security": "AAON, Inc. - Common Stock", "etf": False}
+    assert rows[1] == {"symbol": "AAAP", "security": "Pacer Barings CLO Market Flex ETF", "etf": True}
+    by = {r["symbol"]: r for r in rows}
+    assert "ZXYZ.A" not in by and "ZTST" not in by                              # 시험용 종목은 싣지 않는다
+    assert by["BF.B"] == {"symbol": "BF.B", "security": "Brown Forman Inc Class B Common Stock", "etf": False}
+    assert by["ABR$D"]["security"].startswith("Arbor Realty Trust 6.375% Series D")
+    assert by["AA"]["security"] == "Alcoa Corporation Common Stock"             # 이름 끝의 빈칸은 떼어 낸다
+    assert len(rows) == (2 + 3000) + (3 + 3000)
+    assert [url for url, _ in sent] == [NASDAQ_URL, OTHER_URL]
+
+
+def test_symbol_directory_is_cached(tmp_path, monkeypatch):
+    from screener import us_yahoo
+    sent = _symdir_site(monkeypatch, tmp_path)
+    assert len(us_yahoo.symbol_directory()) == len(us_yahoo.symbol_directory()) == 6000
+    assert len(sent) == 2                                                       # 파일마다 한 번. 둘째 호출은 캐시
+
+
+@pytest.mark.parametrize("which", ["nasdaq", "other"])
+def test_symbol_directory_without_its_last_line_is_a_failure_and_is_not_cached(tmp_path, monkeypatch, which):
+    # 두 파일 모두 'File Creation Time' 줄로 끝난다. 그 줄이 없으면 전송이 중간에 끊긴 파일이다.
+    # 끊긴 목록으로 끝까지 돌면 뒤쪽 종목이 통째로 빠진 목록이 정상처럼 공개되고, 캐시에 남으면 다시 돌려도 같다.
+    from screener import us_yahoo
+    cut = {"nasdaq": _nasdaq_file(end=None), "other": None} if which == "nasdaq" else {"nasdaq": None, "other": _other_file(end=None)}
+    sent = _symdir_site(monkeypatch, tmp_path, **cut)
+    with pytest.raises(net.FetchError, match=f"{which}listed.txt"):
+        us_yahoo.symbol_directory()
+    first = len(sent)
+    with pytest.raises(net.FetchError):
+        us_yahoo.symbol_directory()
+    bad_url = NASDAQ_URL if which == "nasdaq" else OTHER_URL
+    assert [u for u, _ in sent[first:]].count(bad_url) == 1                     # 끊긴 파일은 캐시에서 꺼내지 않고 다시 물었다
+
+
+def test_symbol_directory_cut_short_is_a_failure(tmp_path, monkeypatch):
+    # 정상은 파일마다 5,500 · 7,700행 안팎이다. 3천 행에 못 미치면 온전한 목록이 아니다.
+    from screener import us_yahoo
+    _symdir_site(monkeypatch, tmp_path, nasdaq=_nasdaq_file(filler=2999))
+    with pytest.raises(net.FetchError, match="nasdaqlisted.txt"):
+        us_yahoo.symbol_directory()
+
+
+def test_symbol_directory_at_the_minimum_size_is_accepted(tmp_path, monkeypatch):
+    from screener import us_yahoo
+    _symdir_site(monkeypatch, tmp_path, nasdaq=_nasdaq_file(filler=3000), other=_other_file(filler=3000))
+    assert len(us_yahoo.symbol_directory()) == 6000
+
+
+def test_symbol_directory_rows_that_do_not_fit_the_header_do_not_count(tmp_path, monkeypatch):
+    # 열 수가 표 머리와 다른 줄은 읽을 수 없는 줄이다. 싣지 않고, 행 수에도 넣지 않는다.
+    from screener import us_yahoo
+    _symdir_site(monkeypatch, tmp_path, nasdaq=_nasdaq_file(["BROKEN|only two columns"], filler=2999))
+    with pytest.raises(net.FetchError, match="nasdaqlisted.txt"):
+        us_yahoo.symbol_directory()                                             # 읽을 수 있는 행은 2,999개뿐이다
+    _symdir_site(monkeypatch, tmp_path / "second", nasdaq=_nasdaq_file(["BROKEN|only two columns"], filler=3000))
+    rows = us_yahoo.symbol_directory()
+    assert "BROKEN" not in {r["symbol"] for r in rows} and len(rows) == 6000
+
+
+@pytest.mark.parametrize("head", [
+    NASDAQ_HEAD.replace("Test Issue", "Test"),            # 시험용 종목을 가릴 열이 없다
+    NASDAQ_HEAD.replace("|ETF|", "|Fund|"),               # ETF 를 가릴 열이 없다
+    NASDAQ_HEAD.replace("Symbol|", "Ticker|", 1),         # 종목 기호 열이 없다
+    NASDAQ_HEAD.replace("Security Name", "Name"),         # 증권 이름 열이 없다
+], ids=["no-test-issue", "no-etf", "no-symbol", "no-name"])
+def test_symbol_directory_with_another_header_is_a_failure(tmp_path, monkeypatch, head):
+    # 열 이름이 바뀐 파일을 짐작으로 읽지 않는다(시험용 종목 · ETF · 우선주를 가리지 못한 목록이 그대로 나간다).
+    from screener import us_yahoo
+    _symdir_site(monkeypatch, tmp_path, nasdaq=_nasdaq_file(head=head))
+    with pytest.raises(net.FetchError, match="nasdaqlisted.txt"):
+        us_yahoo.symbol_directory()
+
+
+def test_symbol_directory_error_page_is_a_failure_and_is_not_cached(tmp_path, monkeypatch):
+    # 막힌 날에는 HTTP 200 에 안내 쪽(HTML)이 올 수 있다.
+    from screener import us_yahoo
+    sent = _symdir_site(monkeypatch, tmp_path, nasdaq="<html>\r\n<head><title>Access Denied</title></head>\r\n</html>\r\n")
+    for n in (1, 2):
+        with pytest.raises(net.FetchError, match="Access Denied"):
+            us_yahoo.symbol_directory()
+        assert len(sent) == n                                                   # 캐시에 남기지 않고 매번 다시 묻는다
+
+
+def test_symbol_directory_request_that_times_out_is_a_failure_after_retries(tmp_path, monkeypatch):
+    import requests
+    from screener import us_yahoo
+    sent = _symdir_site(monkeypatch, tmp_path, nasdaq=requests.exceptions.ReadTimeout("Read timed out. (read timeout=60)"))
+    with pytest.raises(net.FetchError, match="재시도 소진"):
+        us_yahoo.symbol_directory()
+    assert len(sent) == 4
+    with pytest.raises(net.FetchError):
+        us_yahoo.symbol_directory()
+    assert len(sent) == 8                                                       # 실패는 캐시에 남지 않는다

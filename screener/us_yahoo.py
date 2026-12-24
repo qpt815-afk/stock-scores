@@ -19,6 +19,11 @@ CRUMB = "https://query1.finance.yahoo.com/v1/test/getcrumb"
 CRUMB_TRIES = 3
 CRUMB_MAX_LEN = 40                       # 실제 crumb 은 11자 안팎이다
 
+SYMDIR = "https://www.nasdaqtrader.com/dynamic/symdir/{name}"
+SYMDIR_FILES = (("nasdaqlisted.txt", "Symbol"), ("otherlisted.txt", "ACT Symbol"))     # (파일, 종목 기호가 든 열)
+SYMDIR_END = "File Creation Time"        # 두 파일의 끝줄. 없으면 전송이 중간에 끊긴 파일이다
+SYMDIR_MIN_ROWS = 3000                   # 파일마다. 정상은 5,500 · 7,700행 안팎이다
+
 _auth_lock = threading.Lock()
 _auth = {"session": None, "crumb": None}
 
@@ -69,3 +74,35 @@ def _get(url, params=None, **kw):
             raise
     session, crumb = auth(stale=crumb)
     return net.get_json(url, params=params, session=session, volatile={"crumb": crumb}, **kw)
+
+
+# ── 종목 디렉터리 ──────────────────────────────────────────────────────────
+def _symdir_rows(raw, key):
+    """종목 디렉터리 파일 본문 → 행 목록 [{열 이름: 값}]. 온전한 파일이 아니면 None:
+    끝줄(File Creation Time)이 없거나, 표 머리에 쓰는 열(종목 기호 key · Security Name · ETF · Test Issue)이 없거나,
+    읽을 수 있는 행이 SYMDIR_MIN_ROWS 에 못 미친다. 열 수가 표 머리와 다른 줄은 읽을 수 없는 줄로 보고 세지 않는다."""
+    lines = [ln for ln in raw.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+    if len(lines) < 2 or not lines[-1].startswith(SYMDIR_END):
+        return None
+    head = [h.strip() for h in lines[0].split("|")]
+    if not {key, "Security Name", "ETF", "Test Issue"} <= set(head):
+        return None
+    rows = [dict(zip(head, cols)) for cols in (ln.split("|") for ln in lines[1:-1]) if len(cols) == len(head)]
+    return rows if len(rows) >= SYMDIR_MIN_ROWS else None
+
+
+def symbol_directory():
+    """미국 거래소에 상장된 증권 전체: [{"symbol", "security"(증권 이름), "etf"}]. 시험용 종목(Test Issue)은 뺀다.
+    nasdaqlisted.txt(나스닥 상장)와 otherlisted.txt(NYSE · NYSE American 등)를 차례로 싣는다.
+    파일이 온전하지 않으면 FetchError 로 수집 실패를 알리고(run.main 이 지난 목록을 그대로 둔다), 캐시에도 남기지 않는다."""
+    out = []
+    for name, key in SYMDIR_FILES:
+        url = SYMDIR.format(name=name)
+        raw = net.get_bytes(url, kind="us_symdir", suffix=".txt", cache_if=lambda b, key=key: _symdir_rows(b, key) is not None)
+        rows = _symdir_rows(raw, key)
+        if rows is None:
+            raise net.FetchError(f"종목 디렉터리가 온전하지 않다(끝줄이 없거나, 표 머리가 다르거나, {SYMDIR_MIN_ROWS:,}행 미만): "
+                                 f"{url} {raw[:160].decode('utf-8', errors='replace')}")
+        out += [{"symbol": r[key].strip(), "security": r["Security Name"].strip(), "etf": r["ETF"].strip() == "Y"}
+                for r in rows if r["Test Issue"].strip() != "Y"]
+    return out
