@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import config as C
-from . import kr_naver, net, normalize, prices, rules, sectors, us_sec
+from . import kr_naver, net, normalize, prices, rules, sectors, us_sec, us_yahoo
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
@@ -33,7 +33,7 @@ EXIT_COPY_GUARD = 3
 EXIT_MARKET_FAILED = 4
 EXIT_NO_LIST = 5
 ANALYST_MAX_FAILS = 6                 # 미국 애널리스트 자료: 이만큼 연달아 실패하면 그 실행에서는 더 묻지 않는다
-ANALYST_MAX_SECONDS = 40 * 60         # 그 자료를 묻는 데 이만큼 넘게 걸려도 더 묻지 않는다(보통은 12분 안팎)
+ANALYST_MAX_SECONDS = 40 * 60         # 그 자료를 묻는 데 이만큼 넘게 걸려도 더 묻지 않는다(보통은 몇 분이면 끝난다)
 ANALYST_MAX_FAIL_SHARE = 0.1          # 그 자료를 받지 못한 비율이 이보다 높으면 미국 목록을 새로 내지 않는다
 SUSPECT_EMPTY_FROM = 10               # 지난 목록에 이만큼 있던 갈래가 통째로 비면 수집 고장으로 본다
 
@@ -277,8 +277,10 @@ def _first_unread(stage, fcs, covs):
 
 
 def run_us(limit=None, app=None, today=None):
-    log("[US] 나스닥 전 종목 목록")
-    allrows = us_sec.fetch_nasdaq_list()
+    # 종목 목록 · 시세 · 애널리스트 자료는 깃허브 러너에서 응답하는 곳에서 받는다(us_yahoo.py 머리말: api.nasdaq.com 은
+    # 러너의 요청에 응답하지 않는다). 목록의 티커는 SEC 제출목록 · Yahoo 와 같은 표기다(종류주 BF-B)
+    log("[US] 종목 목록(나스닥 트레이더 종목 디렉터리 + Yahoo 시세 · 시총)")
+    allrows = us_yahoo.fetch_list()
     funnel = {"listed": len(allrows)}
     rows = [r for r in allrows if not r["excluded_reason"]]
     funnel["common_stock"] = len(rows)
@@ -344,18 +346,18 @@ def run_us(limit=None, app=None, today=None):
         stage.append((r, f))
     funnel["health_prelim_ok"] = len(stage)
     log(f"  1차 재무 통과 {len(stage)} → 주가 수집")
-    hists = _pmap(lambda x: prices.fetch_history(x[0]["ticker"].replace("/", "-")), stage, workers=4, label="주가")
+    hists = _pmap(lambda x: prices.fetch_history(x[0]["ticker"]), stage, workers=4, label="주가")
     # 애널리스트 자료가 없는 종목은 정상이다: 예상치가 없으면 최근 실적 증가율로 PEG 를 보고, 의견을 낸 애널리스트가
     # 두 명 이하(없음 포함)면 '관심 밖' 표시를 붙인다. 요청이 실패해 알 수 없는 종목에는 그 표시를 붙이지 않는다.
     # 그러나 요청이 무더기로 실패한 날에 그대로 판정하면 A 갈래에 드는 종목과 '관심 밖' 표시가 통째로 달라진다 → 그 목록은 쓰지 않는다.
-    # 나스닥이 응답을 붙잡아 두는 날에 건마다 재시도 끝까지 기다리면 작업 제한 시간을 넘긴다(그러면 한국 목록도 커밋되지 못한다)
+    # 수집원이 응답을 붙잡아 두는 날에 건마다 재시도 끝까지 기다리면 작업 제한 시간을 넘긴다(그러면 한국 목록도 커밋되지 못한다)
     # → 연달아 실패하거나, 실패가 띄엄띄엄 나서 이 단계가 너무 오래 걸리면 그만 묻는다.
     # 요청은 둘씩 나란히 보낸다(workers=2). 막히기 직전에 나가 있던 요청 하나가 실패 다섯 건 뒤에 성공으로 돌아오면 연속 수가
     # 0 으로 돌아가므로, 목록 끝의 빠른 실패는 10건까지 그만 묻지 않고 지나갈 수 있다(그때는 아래 비율 기준만 적용된다).
     # 워커를 늘리면 이 한계도 그만큼 늘어난다.
     analyst = net.FailStreak(limit=ANALYST_MAX_FAILS, budget=ANALYST_MAX_SECONDS)
-    fcs = _pmap(lambda x: us_sec.analyst_forecast(x[0]["ticker"].replace("/", "."), analyst), stage, workers=2, label="컨센서스")
-    covs = _pmap(lambda x: us_sec.analyst_coverage(x[0]["ticker"].replace("/", "."), analyst), stage, workers=2, label="커버리지")
+    fcs = _pmap(lambda x: us_yahoo.analyst_forecast(x[0]["ticker"], analyst), stage, workers=2, label="컨센서스")
+    covs = _pmap(lambda x: us_yahoo.analyst_coverage(x[0]["ticker"], analyst), stage, workers=2, label="커버리지")
     # 응답을 읽다 난 오류(안쪽 모양이 바뀐 응답)도 받지 못한 것으로 센다('연달아 실패'에는 들지 않는다: 요청은 응답을 받았다).
     # 그런 오류는 _pmap 이 종목별 값으로 돌려준다
     lost = analyst.failed + sum(isinstance(x, Exception) for x in fcs + covs)
@@ -377,7 +379,7 @@ def run_us(limit=None, app=None, today=None):
     n_pass = n_prov = n_liq = 0
     for (r, f), hist, fc, cov in zip(stage, hists, fcs, covs):
         px = prices.stats(hist) if not isinstance(hist, Exception) else None
-        # 나스닥 목록 가격은 하루 늦을 때가 있다 → Yahoo 최신 종가로 바꾸고 시총도 같은 비율로 보정
+        # 목록의 시세는 받은 때의 값이다(장중이거나 하루 늦을 수 있다) → 주가 이력의 최신 종가로 바꾸고 시총도 같은 비율로 보정
         if px and r.get("price") and px.get("close") and 0.5 < px["close"] / r["price"] < 2:
             ratio = px["close"] / r["price"]
             r = {**r, "price": round(px["close"], 4), "mcap": (r.get("mcap") or 0) * ratio}

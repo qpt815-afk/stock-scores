@@ -49,7 +49,8 @@ def _throttle(host):
 
 
 def _headers_for(host, extra=None):
-    if host.endswith("sec.gov"):
+    # 공개 자료를 내려받는 곳(SEC · 나스닥 트레이더 종목 디렉터리)에는 브라우저를 흉내 내지 않고 식별용 UA 를 보낸다
+    if host.endswith(("sec.gov", "nasdaqtrader.com")):
         h = {"User-Agent": config.SEC_USER_AGENT, "Accept-Encoding": "gzip, deflate"}
     else:
         h = {"User-Agent": config.BROWSER_USER_AGENT, "Accept": "application/json, text/plain, */*"}
@@ -85,11 +86,11 @@ def _fresh(path, ttl_hours):
     return (time.time() - path.stat().st_mtime) < ttl_hours * 3600
 
 
-_SECRET_PARAM = re.compile(r"((?:crtfc_key|api_key|apikey|token)=)[^&\s'\"]+", re.I)
+_SECRET_PARAM = re.compile(r"((?:crtfc_key|api_key|apikey|token|crumb)=)[^&\s'\"]+", re.I)
 
 
 def redact(s):
-    """오류 문구에 섞인 API 키(requests 의 연결 오류는 쿼리 문자열까지 보여 준다)를 가린다."""
+    """오류 문구에 섞인 API 키 · Yahoo crumb(requests 의 연결 오류는 쿼리 문자열까지 보여 준다)을 가린다."""
     return _SECRET_PARAM.sub(r"\1***", str(s))
 
 
@@ -154,9 +155,11 @@ class FailStreak:
 
 
 def get_json(url, params=None, kind="misc", ttl_hours=None, tries=4, timeout=40,
-             headers=None, allow_404=False, cache_if=None):
+             headers=None, allow_404=False, cache_if=None, session=None, volatile=None):
     """JSON GET. 캐시가 신선하면 캐시를 돌려준다. 404 는 allow_404 면 None.
-    cache_if(data) 가 거짓이면 저장하지 않는다(예: 본문에 '한도 초과' 상태가 담긴 200 응답)."""
+    cache_if(data) 가 거짓이면 저장하지 않는다(예: 본문에 '한도 초과' 상태가 담긴 200 응답).
+    session 을 주면 그 세션으로 보낸다(쿠키가 있어야 하는 곳. 안 주면 스레드마다 하나씩 두는 공용 세션).
+    volatile 은 요청에는 params 와 함께 실어 보내지만 캐시 열쇠에는 넣지 않는 매개변수다(실행마다 바뀌는 crumb 등)."""
     if ttl_hours is None:
         ttl_hours = config.CACHE_TTL_HOURS.get(kind, 12)
     path = cache_path(kind, url, params)
@@ -174,11 +177,12 @@ def get_json(url, params=None, kind="misc", ttl_hours=None, tries=4, timeout=40,
         except (OSError, ValueError):
             pass
     host = urlparse(url).netloc
+    send = {**(params or {}), **volatile} if volatile else params
     last = None
     for i in range(tries):
         _throttle(host)
         try:
-            r = _session().get(url, params=params, headers=_headers_for(host, headers), timeout=timeout)
+            r = (session or _session()).get(url, params=send, headers=_headers_for(host, headers), timeout=timeout)
         except requests.RequestException as e:
             last = e
             time.sleep(1.5 * (i + 1) + random.random())
