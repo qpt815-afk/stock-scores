@@ -12,7 +12,7 @@ import threading
 
 import requests
 
-from . import net
+from . import net, us_sec
 
 COOKIE = "https://fc.yahoo.com"          # 쪽 자체는 404 지만 응답에 쿠키가 실려 온다
 CRUMB = "https://query1.finance.yahoo.com/v1/test/getcrumb"
@@ -23,6 +23,12 @@ SYMDIR = "https://www.nasdaqtrader.com/dynamic/symdir/{name}"
 SYMDIR_FILES = (("nasdaqlisted.txt", "Symbol"), ("otherlisted.txt", "ACT Symbol"))     # (파일, 종목 기호가 든 열)
 SYMDIR_END = "File Creation Time"        # 두 파일의 끝줄. 없으면 전송이 중간에 끊긴 파일이다
 SYMDIR_MIN_ROWS = 3000                   # 파일마다. 정상은 5,500 · 7,700행 안팎이다
+
+QUOTE = "https://query1.finance.yahoo.com/v7/finance/quote"
+QUOTE_FIELDS = "quoteType,marketCap,regularMarketPrice,regularMarketVolume,longName,shortName"
+QUOTE_BATCH = 200                        # 한 번에 묻는 종목 수(1,000개까지 응답하는 것을 확인했다. 주소 길이를 생각해 넉넉히 줄였다)
+QUOTE_MIN_SHARE = 0.97                   # 시세를 물은 종목 가운데 응답이 온 비율이 이에 못 미치면 수집 실패(정상은 거의 전부)
+MCAP_MIN_SHARE = 0.90                    # 응답이 온 보통주 가운데 시총이 실린 비율이 이에 못 미치면 수집 실패(정상은 99% 남짓)
 
 _auth_lock = threading.Lock()
 _auth = {"session": None, "crumb": None}
@@ -106,3 +112,83 @@ def symbol_directory():
         out += [{"symbol": r[key].strip(), "security": r["Security Name"].strip(), "etf": r["ETF"].strip() == "Y"}
                 for r in rows if r["Test Issue"].strip() != "Y"]
     return out
+
+
+# ── 시세 · 시총 ────────────────────────────────────────────────────────────
+def _quote_rows(j):
+    """Yahoo 시세 응답이 정상이면 그 안의 시세 목록, 아니면 None(예외를 내지 않는다).
+    거절된 요청은 모양이 다른 본문({"finance": {"error": ...}})으로 온다. 빈 목록도 정상으로 보지 않는다."""
+    qr = j.get("quoteResponse") if isinstance(j, dict) else None
+    if not isinstance(qr, dict) or qr.get("error") is not None:
+        return None
+    rows = qr.get("result")
+    return rows if isinstance(rows, list) and rows else None
+
+
+def quotes(tickers):
+    """{티커: Yahoo 시세}. QUOTE_BATCH 개씩 묶어 묻는다. 응답이 정상 모양이 아닌 묶음이 있으면 FetchError(캐시하지 않는다).
+    Yahoo 가 모르는 종목은 응답에서 빠진다(빠진 것이 많은지는 부른 쪽이 본다)."""
+    out, want = {}, set(tickers)
+    for i in range(0, len(tickers), QUOTE_BATCH):
+        j = _get(QUOTE, params={"symbols": ",".join(tickers[i:i + QUOTE_BATCH]), "fields": QUOTE_FIELDS},
+                 kind="yahoo_quote", timeout=40, cache_if=lambda d: _quote_rows(d) is not None)
+        rows = _quote_rows(j)
+        if rows is None:
+            raise net.FetchError(f"Yahoo 시세 응답이 정상이 아니다: {QUOTE} {str(j)[:200]}")
+        for q in rows:
+            if isinstance(q, dict) and isinstance(q.get("symbol"), str) and q["symbol"] in want:
+                out[q["symbol"]] = q
+    return out
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def fetch_list():
+    """미국 상장 종목 목록(run.run_us 가 읽는 행): 종목 디렉터리의 증권(ETF 제외)에 Yahoo 의 시세 · 시총 · 이름을 붙인다.
+    보통주가 아닌 것에는 excluded_reason 을 단다: 종목 기호에 $ 등이 든 것(우선주)은 '기타 증권', 증권 이름으로 가려지는
+    워런트 · 유닛 · 권리 · 예탁증서 · 채권과 Yahoo 가 주식(EQUITY)이 아니라고 하는 것(ETN)은 '보통주 아님'.
+    티커는 SEC 제출목록 · Yahoo 와 같은 표기다(종류주 BF.B → BF-B). 업종 · 국가 · 상장연도는 이 수집원에 없어 빈 값이다
+    (업종은 run_us 가 SEC 의 SIC 로 정한다).
+    온전하지 않은 날에는 FetchError 로 수집 실패를 알린다: 종목 디렉터리가 온전하지 않거나, 시세가 물은 종목의
+    QUOTE_MIN_SHARE 에 못 미치게 왔거나, 시총이 실린 시세가 MCAP_MIN_SHARE 에 못 미친다."""
+    rows, seen = [], set()
+    for d in symbol_directory():
+        if d["etf"]:
+            continue                                     # 예전 목록(주식 스크리너)에도 ETF 는 없었다
+        ticker = us_sec.norm_ticker(d["symbol"])
+        if ticker in seen:
+            continue
+        seen.add(ticker)
+        if not d["symbol"] or any(ch in d["symbol"] for ch in "$^ "):
+            reason = "기타 증권"
+        elif us_sec._NON_COMMON.search(d["security"]):
+            reason = "보통주 아님"
+        else:
+            reason = None
+        rows.append({"market": "us", "ticker": ticker,
+                     # 나스닥 상장 파일의 이름은 '회사 - 증권 종류' 꼴이다. Yahoo 에 이름이 없을 때만 이 이름이 남는다
+                     "name": us_sec.clean_name(d["security"].rsplit(" - ", 1)[0]),
+                     "price": None, "mcap": None, "volume": None, "sector": "", "industry": "", "country": "",
+                     "ipo_year": "", "excluded_reason": reason})
+    asked = [r["ticker"] for r in rows if not r["excluded_reason"]]
+    got = quotes(asked)
+    if len(got) < len(asked) * QUOTE_MIN_SHARE:
+        raise net.FetchError(f"Yahoo 시세가 물은 {len(asked):,}종목 가운데 {len(got):,}종목만 왔다"
+                             f"({QUOTE_MIN_SHARE:.0%} 에 못 미친다. 정상은 거의 전부다)")
+    equities = [q for q in got.values() if q.get("quoteType") == "EQUITY"]
+    with_cap = sum(1 for q in equities if _num(q.get("marketCap")))
+    if not equities or with_cap < len(equities) * MCAP_MIN_SHARE:
+        raise net.FetchError(f"Yahoo 시세 {len(equities):,}종목 가운데 시총이 실린 것이 {with_cap:,}종목뿐이다"
+                             f"({MCAP_MIN_SHARE:.0%} 에 못 미친다. 정상은 99% 남짓이다)")
+    for r in rows:
+        q = None if r["excluded_reason"] else got.get(r["ticker"])
+        if not q:
+            continue
+        if q.get("quoteType") != "EQUITY":
+            r["excluded_reason"] = "보통주 아님"
+            continue
+        r.update(name=q.get("longName") or q.get("shortName") or r["name"], price=_num(q.get("regularMarketPrice")),
+                 mcap=_num(q.get("marketCap")), volume=_num(q.get("regularMarketVolume")))
+    return rows

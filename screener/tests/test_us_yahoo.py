@@ -341,3 +341,205 @@ def test_symbol_directory_request_that_times_out_is_a_failure_after_retries(tmp_
     with pytest.raises(net.FetchError):
         us_yahoo.symbol_directory()
     assert len(sent) == 8                                                       # 실패는 캐시에 남지 않는다
+
+
+# ── 시세 · 시총(Yahoo)과 종목 목록 ─────────────────────────────────────────
+def _quote(**over):
+    """Yahoo v7 quote 의 한 종목. 필드를 지정해 물어도 기본으로 딸려 오는 키가 있다(러너에서 받은 모양)."""
+    q = {"language": "en-US", "region": "US", "quoteType": "EQUITY", "typeDisp": "Equity",
+         "quoteSourceName": "Nasdaq Real Time Price", "triggerable": True, "customPriceAlertConfidence": "HIGH",
+         "currency": "USD", "exchange": "NMS", "fullExchangeName": "NasdaqGS", "market": "us_market",
+         "marketState": "PREPRE", "priceHint": 2, "sourceInterval": 15, "exchangeDataDelayedBy": 15,
+         "tradeable": False, "cryptoTradeable": False, "esgPopulated": False,
+         "shortName": "Filler Corp.", "longName": "Filler Corporation", "regularMarketPrice": 10.0,
+         "regularMarketVolume": 1000, "marketCap": 1_000_000_000}
+    q.update(over)
+    return {k: v for k, v in q.items() if v is not ...}      # 값을 ... 로 주면 그 키가 없는 시세가 된다
+
+
+def _us_site(monkeypatch, tmp_path, nasdaq_lines=(), other_lines=(), quote=None, filler=3000):
+    """종목 디렉터리 + Yahoo 시세를 돌려주는 전송(인증은 생략한다). quote(ticker) → 그 종목의 시세, None 이면 응답에서 빠진다.
+    안 주면 모든 종목이 평범한 보통주(EQUITY · 시총 10억 달러)다. 반환: 나간 요청 목록 [(주소, 매개변수)]."""
+    from screener import us_yahoo
+    monkeypatch.setattr(us_yahoo, "auth", lambda stale=None: (None, "crumb"))
+
+    def respond(url, params):
+        if url == NASDAQ_URL:
+            return _FileReply(_nasdaq_file(nasdaq_lines, filler=filler))
+        if url == OTHER_URL:
+            return _FileReply(_other_file(other_lines, filler=filler))
+        assert url == us_yahoo.QUOTE, url
+        found = []
+        for ticker in params["symbols"].split(","):
+            q = quote(ticker) if quote else _quote()
+            if q is not None:
+                found.append({"symbol": ticker, **q})
+        return {"quoteResponse": {"result": found, "error": None}}
+
+    return _fake_transport(monkeypatch, tmp_path, respond)
+
+
+def _asked_tickers(sent):
+    from screener import us_yahoo
+    return [t for url, params in sent if url == us_yahoo.QUOTE for t in params["symbols"].split(",")]
+
+
+def test_quotes_are_asked_in_batches_of_200(tmp_path, monkeypatch):
+    from screener import us_yahoo
+    monkeypatch.setattr(us_yahoo, "auth", lambda stale=None: (None, "crumb"))
+    tickers = [f"T{i:03d}" for i in range(450)]
+
+    def respond(url, params):
+        mine = [{"symbol": t, **_quote(marketCap=int(t[1:]) * 1_000_000)} for t in params["symbols"].split(",")]
+        return {"quoteResponse": {"result": mine + [{"symbol": "ZZZZ", **_quote()}, "x", {"quoteType": "EQUITY"}], "error": None}}
+
+    sent = _fake_transport(monkeypatch, tmp_path, respond)
+    got = us_yahoo.quotes(tickers)
+    assert [len(p["symbols"].split(",")) for _, p in sent] == [200, 200, 50]
+    assert all(url == "https://query1.finance.yahoo.com/v7/finance/quote" and p["crumb"] == "crumb" for url, p in sent)
+    assert {"quoteType", "marketCap", "regularMarketPrice", "longName", "shortName"} <= set(sent[0][1]["fields"].split(","))
+    assert sorted(got) == tickers and got["T007"]["marketCap"] == 7_000_000      # 묻지 않은 종목 · 읽을 수 없는 원소는 싣지 않는다
+    us_yahoo.quotes(tickers)
+    assert len(sent) == 3                                                        # 둘째 호출은 캐시
+
+
+@pytest.mark.parametrize("body", [
+    {"finance": {"result": None, "error": {"code": "Unauthorized", "description": "User is unable to access this feature"}}},
+    {"quoteResponse": {"result": None, "error": None}},
+    {"quoteResponse": {"result": [], "error": None}},
+    {"quoteResponse": {"result": "x", "error": None}},
+    {"quoteResponse": {"result": [{"symbol": "T000", "quoteType": "EQUITY"}], "error": {"code": "Bad Request"}}},
+    {"quoteResponse": ["x"]}, [], "blocked", None,
+], ids=["error-body", "null-result", "empty-result", "text-result", "error-with-result", "list-inside", "list", "text", "null"])
+def test_quote_reply_of_another_shape_is_a_failure_and_is_not_cached(tmp_path, monkeypatch, body):
+    # 정상 모양이 아닌 응답을 '시세 없음'으로 읽으면 그 묶음의 종목이 조용히 빠진 목록이 나간다.
+    from screener import us_yahoo
+    monkeypatch.setattr(us_yahoo, "auth", lambda stale=None: (None, "crumb"))
+    sent = _fake_transport(monkeypatch, tmp_path, lambda url, params: body)
+    for n in (1, 2):
+        with pytest.raises(net.FetchError, match="시세"):
+            us_yahoo.quotes(["T000", "T001"])
+        assert len(sent) == n                                                    # 캐시에 남기지 않고 다시 묻는다
+
+
+def test_list_rows_have_the_shape_run_us_reads(tmp_path, monkeypatch):
+    # run_us 가 예전 목록에서 읽던 키 그대로다(업종 · 국가 · 상장연도는 이 수집원에 없어 빈 값).
+    from screener import us_yahoo
+    aaon = _quote(shortName="AAON, Inc.", longName="AAON, Inc.", regularMarketPrice=88.39, regularMarketVolume=492049,
+                  marketCap=7288863744)
+    sent = _us_site(monkeypatch, tmp_path, nasdaq_lines=["AAON|AAON, Inc. - Common Stock|Q|N|N|100|N|N"],
+                    quote=lambda t: aaon if t == "AAON" else _quote())
+    rows = us_yahoo.fetch_list()
+    assert rows[0] == {"market": "us", "ticker": "AAON", "name": "AAON, Inc.", "price": 88.39, "mcap": 7288863744.0,
+                       "volume": 492049.0, "sector": "", "industry": "", "country": "", "ipo_year": "",
+                       "excluded_reason": None}
+    assert len(rows) == 6001 and all(set(r) == set(rows[0]) for r in rows)
+    before = len(sent)
+    assert us_yahoo.fetch_list() == rows and len(sent) == before                 # 같은 날 다시 돌리면 캐시
+
+
+def test_class_share_ticker_is_written_the_way_sec_and_yahoo_write_it(tmp_path, monkeypatch):
+    # 종목 디렉터리는 종류주를 BF.B 로 적는다. SEC 제출목록과 Yahoo 는 BF-B 다. 목록의 티커와 Yahoo 요청 모두 BF-B 로 맞춘다.
+    from screener import us_yahoo
+    sent = _us_site(monkeypatch, tmp_path, other_lines=["BF.B|Brown Forman Inc Class B Common Stock|N|BF.B|N|100|N|BF.B"],
+                    quote=lambda t: _quote(longName="Brown-Forman Corporation", marketCap=12549937152) if t == "BF-B" else _quote())
+    by = {r["ticker"]: r for r in us_yahoo.fetch_list()}
+    assert "BF.B" not in by and by["BF-B"]["mcap"] == 12549937152.0 and by["BF-B"]["name"] == "Brown-Forman Corporation"
+    asked = _asked_tickers(sent)
+    assert "BF-B" in asked and "BF.B" not in asked
+
+
+def test_non_common_securities_are_marked_and_not_asked(tmp_path, monkeypatch):
+    # 우선주 · 워런트 · 유닛 · 권리 · 예탁증서 · 채권은 종목 기호와 증권 이름으로 가린다(예전 목록에 쓰던 규칙 그대로).
+    from screener import us_yahoo
+    sent = _us_site(monkeypatch, tmp_path, nasdaq_lines=[
+        "AACIW|Armada Acquisition Corp. III - Warrant|G|N|N|100|N|N",
+        "AACIU|Armada Acquisition Corp. III - Units|G|N|N|100|N|N",
+        "AACPR|Apogee Acquisition Corp - Rights|G|N|N|100|N|N",
+        "AACG|ATA Creativity Global - American Depositary Shares, each representing two common shares|S|N|D|100|N|N",
+        "ADAMG|Adamas Trust, Inc. - 9.125% Senior Notes Due 2030|S|N|N|100|N|N",
+    ], other_lines=[
+        "ABR$D|Arbor Realty Trust 6.375% Series D Cumulative Redeemable Preferred Stock|N|ABRpD|N|100|N|ABR-D",
+        "AAC.U|Ares Acquisition Corporation III Units, each consisting of one Class A ordinary share|N|AAC.U|N|100|N|AAC=",
+    ])
+    by = {r["ticker"]: r for r in us_yahoo.fetch_list()}
+    assert by["ABR$D"]["excluded_reason"] == "기타 증권"
+    for ticker in ("AACIW", "AACIU", "AACPR", "AACG", "ADAMG", "AAC-U"):
+        assert by[ticker]["excluded_reason"] == "보통주 아님", ticker
+    asked = set(_asked_tickers(sent))
+    for ticker in ("ABR$D", "AACIW", "AACIU", "AACPR", "AACG", "ADAMG", "AAC-U", "AAC.U"):
+        assert ticker not in asked and (by.get(ticker) or {"mcap": None})["mcap"] is None, ticker
+    assert by["F0000"]["excluded_reason"] is None and "F0000" in asked
+
+
+def test_etf_rows_are_left_out_and_exchange_traded_notes_are_marked(tmp_path, monkeypatch):
+    # 예전 목록(주식 스크리너)에는 ETF 가 없었다 → ETF 는 행으로 싣지 않는다(깔때기의 '상장' 수가 예전과 같은 뜻이 된다).
+    # ETN 은 디렉터리에서 ETF 로 표시되지 않고 이름으로도 가려지지 않는다 → Yahoo 가 주식(EQUITY)이 아니라고 하면 뺀다.
+    from screener import us_yahoo
+    _us_site(monkeypatch, tmp_path,
+             nasdaq_lines=["AAAP|Pacer Barings CLO Market Flex ETF|G|N|N|100|Y|N"],
+             other_lines=["VXX|iPath Series B S&P 500 VIX Short-Term Futures ETN|Z|VXX|N|100|N|VXX"],
+             quote=lambda t: _quote(quoteType="ETF", typeDisp="ETF") if t == "VXX" else _quote())
+    by = {r["ticker"]: r for r in us_yahoo.fetch_list()}
+    assert "AAAP" not in by
+    assert by["VXX"]["excluded_reason"] == "보통주 아님" and by["VXX"]["mcap"] is None
+
+
+def test_stock_without_a_quote_or_market_cap_stays_without_one(tmp_path, monkeypatch):
+    # 시세가 오지 않은 종목 · 시총이 없는 종목은 값이 빈 채로 남는다(run_us 의 시총 하한에서 걸러진다). 시장 전체를 멈추지 않는다.
+    from screener import us_yahoo
+    odd = {"OAKH": None, "NOCAP": _quote(marketCap=...), "TEXT": _quote(marketCap="N/A", regularMarketPrice=True)}
+    _us_site(monkeypatch, tmp_path, nasdaq_lines=[f"{t}|{t} Corp. - Common Stock|Q|N|N|100|N|N" for t in odd],
+             quote=lambda t: odd[t] if t in odd else _quote())
+    by = {r["ticker"]: r for r in us_yahoo.fetch_list()}
+    assert (by["OAKH"]["price"], by["OAKH"]["mcap"], by["OAKH"]["excluded_reason"]) == (None, None, None)
+    assert (by["NOCAP"]["price"], by["NOCAP"]["mcap"], by["NOCAP"]["excluded_reason"]) == (10.0, None, None)
+    assert (by["TEXT"]["price"], by["TEXT"]["mcap"]) == (None, None)             # 숫자가 아닌 값은 싣지 않는다
+
+
+def test_list_is_a_failure_when_quotes_come_back_for_too_few_stocks(tmp_path, monkeypatch):
+    # Yahoo 가 오류 없이 일부 종목만 돌려주는 날: 물은 종목의 97% 에 못 미치면 온전한 목록이 아니다.
+    from screener import us_yahoo
+    gone = {"n": 180}
+    _us_site(monkeypatch, tmp_path, quote=lambda t: None if t.startswith("F") and int(t[1:]) < gone["n"] else _quote())
+    assert len(us_yahoo.fetch_list()) == 6000                                    # 6,000 가운데 5,820(97%)이 왔다
+    gone["n"] = 181
+    monkeypatch.setattr(net, "CACHE_ROOT", tmp_path / "again")
+    with pytest.raises(net.FetchError, match="시세"):
+        us_yahoo.fetch_list()
+
+
+def test_list_is_a_failure_when_market_caps_are_missing_wholesale(tmp_path, monkeypatch):
+    # 시세는 왔는데 시총이 통째로 빠진 날: 그대로 돌면 시총 하한에서 종목이 사라져 '통과 종목 없음'이 된다.
+    from screener import us_yahoo
+    bare = {"n": 600}
+    _us_site(monkeypatch, tmp_path,
+             quote=lambda t: _quote(marketCap=...) if t.startswith("G") and int(t[1:]) < bare["n"] else _quote())
+    assert len(us_yahoo.fetch_list()) == 6000                                    # 6,000 가운데 5,400(90%)에 시총이 있다
+    bare["n"] = 601
+    monkeypatch.setattr(net, "CACHE_ROOT", tmp_path / "again")
+    with pytest.raises(net.FetchError, match="시총"):
+        us_yahoo.fetch_list()
+
+
+def test_symbol_listed_in_both_files_is_one_row(tmp_path, monkeypatch):
+    from screener import us_yahoo
+    sent = _us_site(monkeypatch, tmp_path, nasdaq_lines=["DUPL|Duplicate Corp. - Common Stock|Q|N|N|100|N|N"],
+                    other_lines=["DUPL|Duplicate Corp. Common Stock|N|DUPL|N|100|N|DUPL"])
+    rows = us_yahoo.fetch_list()
+    assert [r["ticker"] for r in rows].count("DUPL") == 1 and _asked_tickers(sent).count("DUPL") == 1
+
+
+def test_name_falls_back_to_the_short_name_then_the_security_name(tmp_path, monkeypatch):
+    # Yahoo 의 정식 이름이 없는 종목이 있다(시총 3억 달러 이상 3,260종목 가운데 35개). 짧은 이름, 그것도 없으면 종목 파일의 이름을 쓴다.
+    from screener import us_yahoo
+    names = {"SHRT": _quote(longName=..., shortName="Short Name Co"), "NONM": _quote(longName=..., shortName=...),
+             "LZB": _quote(longName=..., shortName=...)}
+    _us_site(monkeypatch, tmp_path, nasdaq_lines=["SHRT|Short Name Company - Common Stock|Q|N|N|100|N|N",
+                                                 "NONM|No Name Corp. - Class A Common Stock|Q|N|N|100|N|N"],
+             other_lines=["LZB|La-Z-Boy Incorporated Common Stock|N|LZB|N|100|N|LZB"],
+             quote=lambda t: names[t] if t in names else _quote())
+    by = {r["ticker"]: r for r in us_yahoo.fetch_list()}
+    assert by["SHRT"]["name"] == "Short Name Co"
+    assert by["NONM"]["name"] == "No Name Corp." and by["LZB"]["name"] == "La-Z-Boy Incorporated"
+    assert by["F0000"]["name"] == "Filler Corporation"
