@@ -7,6 +7,7 @@
 
   python tools/dev/probe_us_sources.py nasdaq <req-prod|req-full|curl-h2-prod|curl-h2-full|curl-h1-full>
   python tools/dev/probe_us_sources.py alt
+  python tools/dev/probe_us_sources.py scale
 
 아무것도 쓰거나 커밋하지 않는다. 결과는 로그에 한 줄씩, 마지막에 RESULT 로 시작하는 JSON 한 줄. 종료 코드는 늘 0.
 """
@@ -312,6 +313,236 @@ def probe_alt():
     return result
 
 
+# ── 2차: 새 수집원을 전 종목 규모로(자료 모양 · 누락 · 속도) ─────────────────────────────
+SYMDIR = "https://www.nasdaqtrader.com/dynamic/symdir/{name}"
+YQ_FIELDS = ("symbol,quoteType,marketCap,sharesOutstanding,regularMarketPrice,regularMarketVolume,regularMarketTime,"
+             "averageDailyVolume3Month,longName,shortName,fullExchangeName,exchange,currency,financialCurrency")
+
+
+def parse_symdir(text, kind):
+    """나스닥 트레이더 종목 디렉터리 한 파일 → 행 목록. kind: nasdaq | other"""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return [], None
+    head = lines[0].split("|")
+    out, stamp = [], None
+    for ln in lines[1:]:
+        if ln.startswith("File Creation Time"):
+            stamp = ln.split("|")[0]
+            continue
+        cols = ln.split("|")
+        r = dict(zip(head, cols))
+        if kind == "nasdaq":
+            out.append({"symbol": r.get("Symbol", ""), "name": r.get("Security Name", ""), "exch": "NASDAQ",
+                        "etf": r.get("ETF", ""), "test": r.get("Test Issue", ""), "fin": r.get("Financial Status", ""),
+                        "cat": r.get("Market Category", "")})
+        else:
+            out.append({"symbol": r.get("ACT Symbol", ""), "name": r.get("Security Name", ""), "exch": r.get("Exchange", ""),
+                        "etf": r.get("ETF", ""), "test": r.get("Test Issue", ""), "cqs": r.get("CQS Symbol", ""),
+                        "nq": r.get("NASDAQ Symbol", "")})
+    return out, stamp
+
+
+def _dist(rows, key):
+    d = {}
+    for r in rows:
+        d[r.get(key) or ""] = d.get(r.get(key) or "", 0) + 1
+    return dict(sorted(d.items(), key=lambda kv: -kv[1])[:12])
+
+
+def yahoo_session():
+    s = requests.Session()
+    try:
+        s.get("https://fc.yahoo.com", headers=PROD, timeout=20)
+    except requests.RequestException:
+        pass
+    r = req_get("https://query1.finance.yahoo.com/v1/test/getcrumb", PROD, 20, session=s)
+    crumb = r["text"].strip() if (r.get("ok") and r["status"] == 200 and r["text"] and "<" not in r["text"]
+                                  and len(r["text"]) < 40) else None
+    return s, crumb, r
+
+
+def yq(s, crumb, symbols, fields=YQ_FIELDS, timeout=40):
+    url = (f"https://query1.finance.yahoo.com/v7/finance/quote?symbols={quote(','.join(symbols), safe=',')}"
+           + (f"&fields={fields}" if fields else "") + f"&crumb={quote(crumb, safe='')}")
+    r = req_get(url, PROD, timeout, session=s)
+    j = _json(r)
+    got = (((j or {}).get("quoteResponse") or {}).get("result")) if isinstance(j, dict) else None
+    return r, (got if isinstance(got, list) else None)
+
+
+def _trim_summary(res0):
+    """quoteSummary 한 건에서 쓸 부분만(로그에 남겨 시험 자료의 모양을 잡는다)."""
+    if not isinstance(res0, dict):
+        return res0
+    et = [{"period": t.get("period"), "endDate": t.get("endDate"), "growth": t.get("growth"),
+           "earningsEstimate": {k: (t.get("earningsEstimate") or {}).get(k) for k in ("avg", "numberOfAnalysts", "yearAgoEps", "growth")},
+           "epsRevisions": {k: (t.get("epsRevisions") or {}).get(k) for k in ("upLast30days", "downLast30days")}}
+          for t in ((res0.get("earningsTrend") or {}).get("trend") or [])]
+    fd = res0.get("financialData") or {}
+    rt = ((res0.get("recommendationTrend") or {}).get("trend") or [None])[0]
+    return {"earningsTrend": {"trend": et, "maxAge": (res0.get("earningsTrend") or {}).get("maxAge")},
+            "financialData": {k: fd.get(k) for k in ("numberOfAnalystOpinions", "targetMeanPrice", "recommendationKey",
+                                                    "currentPrice", "financialCurrency")},
+            "recommendationTrend0": rt}
+
+
+def _raw(d, *path):
+    for k in path:
+        d = (d or {}).get(k) if isinstance(d, dict) else None
+    return (d or {}).get("raw") if isinstance(d, dict) else None
+
+
+def probe_scale():
+    from screener import us_sec   # 보통주 판별 정규식(_NON_COMMON) · 티커 정규화는 운영 코드의 것을 쓴다
+    result = {}
+    # ── A. 종목 디렉터리 ──
+    rows = []
+    for name, kind in (("nasdaqlisted.txt", "nasdaq"), ("otherlisted.txt", "other")):
+        r = req_get(SYMDIR.format(name=name), {"User-Agent": SEC_UA}, 60)
+        got, stamp = parse_symdir(r.get("text") or "", kind) if r.get("ok") else ([], None)
+        log(f"[scale] {name}: status={r.get('status')} rows={len(got)} stamp={stamp} etf={_dist(got, 'etf')} "
+            f"test={_dist(got, 'test')} exch={_dist(got, 'exch')}"
+            + (f" fin={_dist(got, 'fin')} cat={_dist(got, 'cat')}" if kind == "nasdaq" else ""))
+        for x in got[:3]:
+            log(f"[scale]   sample {json.dumps(x, ensure_ascii=False)}")
+        odd = [x for x in got if not x["symbol"].isalnum()]
+        log(f"[scale]   기호가 섞인 심볼 {len(odd)}개: " + json.dumps([(x['symbol'], x.get('cqs'), x.get('nq'), x['name'][:50]) for x in odd[:14]], ensure_ascii=False))
+        for pat in ("Warrant", "Unit", "Right", "Preferred", "Depositary", "Notes", "%", "Ordinary Shares", "Class B", "Common Units",
+                    "Limited Partner", "Trust", "Fund"):
+            hit = [x for x in got if pat.lower() in x["name"].lower()]
+            log(f"[scale]   이름에 '{pat}' {len(hit)}개: " + json.dumps([(x['symbol'], x['name'][:70], x['etf']) for x in hit[:2]], ensure_ascii=False))
+        rows += got
+    want = {"BRK.A", "BRK.B", "BF.B", "GOOG", "GOOGL", "AAON", "BELFA", "BELFB", "LZB", "NVR", "FCX", "SCCO"}
+    for x in rows:
+        if x["symbol"] in want:
+            log(f"[scale]   known {json.dumps(x, ensure_ascii=False)}")
+    live = [x for x in rows if x["test"] != "Y" and x["symbol"]]
+    non_etf = [x for x in live if x["etf"] != "Y"]
+    common = [x for x in non_etf if not us_sec._NON_COMMON.search(x["name"]) and "$" not in x["symbol"] and " " not in x["symbol"]]
+    result["symdir"] = {"rows": len(rows), "live": len(live), "non_etf": len(non_etf), "common_by_name": len(common)}
+    log(f"[scale] symdir {json.dumps(result['symdir'])}")
+    dup = {}
+    for x in common:
+        dup[x["symbol"]] = dup.get(x["symbol"], 0) + 1
+    log(f"[scale]   두 파일에 겹치는 심볼 {sum(1 for v in dup.values() if v > 1)}개")
+
+    # ── B. Yahoo 시세 · 시총(여러 종목을 한 번에) ──
+    s, crumb, r = yahoo_session()
+    log(f"[scale] yahoo crumb: status={r.get('status')} got={bool(crumb)} err={r.get('err')}")
+    if not crumb:
+        result["yahoo"] = "crumb 을 받지 못함"
+        return result
+    ysym = lambda t: us_sec.norm_ticker(t)          # BRK.B → BRK-B
+    syms = sorted({ysym(x["symbol"]) for x in common})
+    name_by = {ysym(x["symbol"]): x["name"] for x in common}
+    # 한 번에 몇 종목까지 받는가
+    for n in (50, 200, 500, 1000):
+        t0 = time.monotonic()
+        r, got = yq(s, crumb, syms[:n])
+        log(f"[scale] yahoo quote batch {n}: status={r.get('status')} n={None if got is None else len(got)} "
+            f"sec={round(time.monotonic() - t0, 1)} bytes={r.get('bytes')} err={r.get('err') or ('' if got is not None else (r.get('text') or '')[:150])}")
+        time.sleep(0.5)
+    quotes, bad, t0, size = {}, 0, time.monotonic(), 200
+    for i in range(0, len(syms), size):
+        time.sleep(0.25)
+        r, got = yq(s, crumb, syms[i:i + size])
+        if got is None:
+            bad += 1
+            if bad <= 3:
+                log(f"[scale]   batch {i // size} 실패: status={r.get('status')} {r.get('err') or (r.get('text') or '')[:150]}")
+            continue
+        for q in got:
+            quotes[q.get("symbol")] = q
+    sec_all = round(time.monotonic() - t0, 1)
+    missing = [t for t in syms if t not in quotes]
+    qt, ex, cur = {}, {}, {}
+    for q in quotes.values():
+        qt[q.get("quoteType")] = qt.get(q.get("quoteType"), 0) + 1
+        ex[q.get("fullExchangeName")] = ex.get(q.get("fullExchangeName"), 0) + 1
+        cur[q.get("currency")] = cur.get(q.get("currency"), 0) + 1
+    eq = [q for q in quotes.values() if q.get("quoteType") == "EQUITY"]
+    result["yahoo_quotes"] = {
+        "asked": len(syms), "got": len(quotes), "failed_batches": bad, "sec": sec_all, "quoteType": qt, "exchange": ex, "currency": cur,
+        "equity": len(eq), "equity_with_mcap": sum(1 for q in eq if q.get("marketCap")),
+        "equity_with_price": sum(1 for q in eq if q.get("regularMarketPrice")),
+        "equity_mcap_ge_300m": sum(1 for q in eq if (q.get("marketCap") or 0) >= 300e6),
+        "missing": len(missing), "missing_sample": missing[:40]}
+    log(f"[scale] yahoo quotes {json.dumps(result['yahoo_quotes'], ensure_ascii=False)}")
+    no_mcap = [q.get("symbol") for q in eq if not q.get("marketCap")]
+    log(f"[scale]   EQUITY 인데 시총 없는 것 {len(no_mcap)}개: {no_mcap[:30]}")
+    noneq = [(q.get("symbol"), q.get("quoteType"), (name_by.get(q.get("symbol")) or "")[:50]) for q in quotes.values() if q.get("quoteType") != "EQUITY"]
+    log(f"[scale]   EQUITY 아닌 것 {len(noneq)}개 표본: {json.dumps(noneq[:14], ensure_ascii=False)}")
+    top = sorted(eq, key=lambda q: -(q.get("marketCap") or 0))[:62]
+    log(f"[scale]   시총 상위 60번째 ${(top[59].get('marketCap') if len(top) > 59 else None)} 상위 8: "
+        + json.dumps([(q['symbol'], round((q.get('marketCap') or 0) / 1e9)) for q in top[:8]]))
+    for t in ("AAON", "BRK-B"):
+        r, got = yq(s, crumb, [t], fields=None)
+        log(f"[scale]   전체 필드 {t}: {json.dumps((got or [None])[0], ensure_ascii=False)[:2600]}")
+        time.sleep(0.3)
+
+    # ── C. 12/15 공개 목록과 견주기(시총 · 이름) ──
+    try:
+        gems = json.loads((REPO / "gems.json").read_text(encoding="utf-8"))
+        old = {c["ticker"]: c for t in ("A", "B") for c in (gems.get("us") or {}).get(t) or []}
+    except (OSError, ValueError):
+        old = {}
+    for t, c in sorted(old.items()):
+        q = quotes.get(ysym(t)) or {}
+        ratio = round((q.get("marketCap") or 0) / c["mcap"], 3) if c.get("mcap") else None
+        log(f"[scale]   cmp {t:6s} mcap×{ratio} px {c.get('price')}→{q.get('regularMarketPrice')} | 지난 이름 '{c.get('name')}' | "
+            f"디렉터리 '{(name_by.get(ysym(t)) or '')[:60]}' | yahoo long '{q.get('longName')}' short '{q.get('shortName')}' | {q.get('fullExchangeName')}")
+
+    # ── D. Yahoo 애널리스트 자료(quoteSummary) — 지금 목록 47종목 + 다른 종목 60개 ──
+    big = sorted((q for q in eq if (q.get("marketCap") or 0) >= 300e6), key=lambda q: q["symbol"])
+    others = [q["symbol"] for q in big[:: max(1, len(big) // 60)] if q["symbol"] not in old][:60]
+    stats = {"asked": 0, "http200": 0, "with_result": 0, "eps_both": 0, "n_opinions": 0, "status": {}, "first_err": None}
+    t0 = time.monotonic()
+    dump = {"AAON", "BELFA", "EZPW", "LZB"}
+    for sym in sorted(old) + others + ["ZZZZZZ"]:
+        time.sleep(0.2)
+        r = req_get(f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{ysym(sym)}"
+                    f"?modules=earningsTrend,financialData,recommendationTrend&crumb={quote(crumb, safe='')}", PROD, 30, session=s)
+        stats["asked"] += 1
+        st = r.get("status") if r.get("ok") else "ERR"
+        stats["status"][str(st)] = stats["status"].get(str(st), 0) + 1
+        j = _json(r)
+        res0 = ((((j or {}).get("quoteSummary") or {}).get("result")) or [None])[0] if isinstance(j, dict) else None
+        if st == 200:
+            stats["http200"] += 1
+        if sym == "ZZZZZZ":
+            log(f"[scale]   없는 종목 ZZZZZZ: status={st} body={(r.get('text') or r.get('err') or '')[:300]}")
+            continue
+        if not res0:
+            if stats["first_err"] is None:
+                stats["first_err"] = f"{sym}: status={st} {(r.get('text') or r.get('err') or '')[:200]}"
+            if sym in old:
+                log(f"[scale]   qs {sym:6s} 결과 없음: status={st} {(r.get('text') or r.get('err') or '')[:160]}")
+            continue
+        stats["with_result"] += 1
+        tr = {t.get("period"): t for t in ((res0.get("earningsTrend") or {}).get("trend") or [])}
+        e0, e1 = _raw(tr.get("0y"), "earningsEstimate", "avg"), _raw(tr.get("+1y"), "earningsEstimate", "avg")
+        nop = _raw(res0.get("financialData"), "numberOfAnalystOpinions")
+        if e0 is not None and e1 is not None:
+            stats["eps_both"] += 1
+        if nop is not None:
+            stats["n_opinions"] += 1
+        if sym in old:
+            c = old[sym]
+            rt = ((res0.get("recommendationTrend") or {}).get("trend") or [{}])[0] or {}
+            rec_n = sum(int(rt.get(k) or 0) for k in ("strongBuy", "buy", "hold", "sell", "strongSell"))
+            was = [x for x in (c.get("reasons") or []) + (c.get("risks") or []) if "애널리스트" in x]
+            log(f"[scale]   qs {sym:6s} n_opinions={nop} rec_n={rec_n} 0y=({(tr.get('0y') or {}).get('endDate')}, {e0}, n={_raw(tr.get('0y'), 'earningsEstimate', 'numberOfAnalysts')}) "
+                f"+1y=({(tr.get('+1y') or {}).get('endDate')}, {e1}, n={_raw(tr.get('+1y'), 'earningsEstimate', 'numberOfAnalysts')}) "
+                f"g={None if not (e0 and e1 and e0 > 0) else round(e1 / e0 - 1, 3)} | 지난 목록: uncovered={c.get('uncovered')} {was}")
+        if sym in dump:
+            log(f"[scale]   raw {sym}: {json.dumps(_trim_summary(res0), ensure_ascii=False)}")
+    stats["sec"] = round(time.monotonic() - t0, 1)
+    result["yahoo_summary"] = stats
+    log(f"[scale] yahoo quoteSummary {json.dumps(stats, ensure_ascii=False)}")
+    return result
+
+
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
     try:
@@ -319,6 +550,9 @@ def main(argv):
             result = probe_nasdaq(argv[2])
         elif mode == "alt":
             result = probe_alt()
+        elif mode == "scale":
+            sys.path.insert(0, str(REPO))
+            result = probe_scale()
         else:
             log(__doc__)
             return 0
