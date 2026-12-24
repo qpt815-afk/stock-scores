@@ -64,7 +64,6 @@ BROWSER_USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537
 MIN_INTERVAL_SEC = {          # 호스트별 최소 요청 간격(초). 공용 서비스에 부담을 주지 않게
     "data.sec.gov": 0.125,    # SEC 상한 초당 10회 → 여유 있게 약 8회
     "m.stock.naver.com": 0.08,
-    "api.nasdaq.com": 0.3,
     "www.nasdaqtrader.com": 0.5,
     "query1.finance.yahoo.com": 0.15,
     "query2.finance.yahoo.com": 0.15,
@@ -72,7 +71,7 @@ MIN_INTERVAL_SEC = {          # 호스트별 최소 요청 간격(초). 공용 �
 }
 CACHE_TTL_HOURS = {           # 캐시 유효시간
     "frames": 20, "submissions": 24 * 30, "companyfacts": 24 * 6,
-    "naver_fin": 20, "naver_list": 6, "nasdaq_list": 6, "prices": 10,
-    "dart": 24 * 6, "dart_corp": 24 * 30, "nasdaq_fc": 24 * 3,
+    "naver_fin": 20, "naver_list": 6, "prices": 10,
+    "dart": 24 * 6, "dart_corp": 24 * 30,
     "us_symdir": 6, "yahoo_quote": 6, "yahoo_qs": 24 * 3,
 }

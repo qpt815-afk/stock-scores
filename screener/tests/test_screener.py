@@ -2,7 +2,7 @@
 """순수 함수 단위 테스트: 기간 계산, SEC 파싱, 재무 관문, A/B 판정."""
 import copy
 
-from screener import normalize, periods, rules, us_sec
+from screener import normalize, periods, rules, us_sec, us_yahoo
 
 
 # ── 기간(한국 네이버 분기) ────────────────────────────────────────────────
@@ -1207,7 +1207,8 @@ def test_failure_log_has_the_lines_the_operator_is_told_to_look_for(tmp_path, mo
     assert "그대로" in us_said and "비어" not in us_said, summary
 
 
-# ── 종목 목록이 비정상으로 작으면 실패로 본다 ───────────────────────────────────
+# ── 전송 흉내: net 의 요청 · 재시도 · 캐시는 그대로 타고 전송만 바꾼다 ─────────────
+# (미국 종목 목록 · 애널리스트 응답의 모양을 가리는 시험은 test_us_yahoo.py 에 있다)
 class _FakeResponse:
     def __init__(self, payload, status=200):
         import json
@@ -1238,60 +1239,6 @@ def _fake_transport(monkeypatch, tmp_path, respond):
     return sent
 
 
-def _nasdaq_rows(n):
-    return [{"symbol": f"T{i:04d}", "name": f"Test {i} Inc. Common Stock", "lastsale": "$10.00",
-             "marketCap": "1000000000.00", "volume": "1000", "sector": "Technology", "industry": "Software",
-             "country": "United States", "ipoyear": "2001"} for i in range(n)]
-
-
-def test_nasdaq_list_error_body_is_a_failure_and_is_not_cached(tmp_path, monkeypatch):
-    # 나스닥 목록 API 는 오류일 때도 HTTP 200 에 표 없는 본문을 준다. 그대로 두면 종목 0개로 끝까지 돌아
-    # '이번 주 통과 종목 없음'이 공개되고, 그 응답이 캐시에 남아 다시 돌려도 같은 결과가 나온다.
-    import pytest
-    from screener import net
-    sent = _fake_transport(monkeypatch, tmp_path,
-                           lambda url, params: {"data": None, "message": "error", "status": {"rCode": 400}})
-    with pytest.raises(net.FetchError):
-        us_sec.fetch_nasdaq_list()
-    first = len(sent)
-    assert first >= 1
-    with pytest.raises(net.FetchError):
-        us_sec.fetch_nasdaq_list()
-    assert len(sent) > first                                        # 캐시에서 꺼내지 않고 다시 물었다
-
-
-def test_nasdaq_list_cut_short_is_a_failure(tmp_path, monkeypatch):
-    # 정상 목록은 7천 개 안팎이다. 그 절반에도 못 미치면(3천 개 미만) 잘린 목록으로 본다.
-    import pytest
-    from screener import net
-    size = [25]
-    sent = _fake_transport(monkeypatch, tmp_path, lambda url, params: {"data": {"rows": _nasdaq_rows(size[0])}})
-    for n, size[0] in enumerate((25, 2999, 2999), 1):
-        with pytest.raises(net.FetchError):
-            us_sec.fetch_nasdaq_list()
-        assert len(sent) == n                                       # 잘린 목록은 캐시에 남기지 않고 매번 다시 묻는다
-
-
-def test_nasdaq_list_at_the_minimum_size_is_accepted(tmp_path, monkeypatch):
-    _fake_transport(monkeypatch, tmp_path, lambda url, params: {"data": {"rows": _nasdaq_rows(3000)}})
-    assert len(us_sec.fetch_nasdaq_list()) == 3000
-
-
-def test_nasdaq_list_request_that_times_out_is_a_failure_after_retries(tmp_path, monkeypatch):
-    # 2026-12-20 주간 실행에서 실제로 난 일: 목록 요청이 응답 없이 시간 초과 → 네 번 묻고 실패로 알린다.
-    import pytest
-    import requests
-    from screener import net
-    sent = _fake_transport(monkeypatch, tmp_path,
-                           lambda url, params: requests.exceptions.ReadTimeout("Read timed out. (read timeout=90)"))
-    with pytest.raises(net.FetchError, match="재시도 소진"):
-        us_sec.fetch_nasdaq_list()
-    assert len(sent) == 4
-    with pytest.raises(net.FetchError):
-        us_sec.fetch_nasdaq_list()
-    assert len(sent) == 8                                           # 실패는 캐시에 남지 않는다
-
-
 def test_fetch_error_text_is_one_line(tmp_path, monkeypatch):
     # 오류 문구에는 응답 본문의 앞부분이 실린다(차단 페이지의 HTML 등). 줄바꿈이 그대로면 로그 한 줄이 여러 줄로 갈라지고
     # 본문의 줄이 로그의 줄 머리에 온다(GitHub Actions 는 '::' 로 시작하는 로그 줄을 명령으로 읽는다). 문구는 한 줄로 접는다.
@@ -1310,26 +1257,52 @@ def test_fetch_error_text_is_one_line(tmp_path, monkeypatch):
     for status, head in ((403, "HTTP 403"), (200, "재시도 소진")):
         _fake_transport(monkeypatch, tmp_path / str(status), lambda url, params: Page(body, status))
         with pytest.raises(net.FetchError) as e:
-            net.get_json("https://api.nasdaq.com/api/analyst/T1/targetprice", kind="nasdaq_fc")
+            net.get_json("https://query2.finance.yahoo.com/v10/finance/quoteSummary/T1?modules=financialData", kind="yahoo_qs")
         said = str(e.value)
         assert said.startswith(head) and "Access Denied" in said and "::notice::x" in said, said
         assert said == " ".join(said.split()), said                  # 줄바꿈 · 탭 · 이어진 공백이 없다
     assert str(net.FetchError("a\n  b")) == "a b"
 
 
-def test_nasdaq_list_of_normal_size_is_parsed_and_cached(tmp_path, monkeypatch):
-    sent = _fake_transport(monkeypatch, tmp_path, lambda url, params: {"data": {"rows": _nasdaq_rows(7000)}})
-    rows = us_sec.fetch_nasdaq_list()                                # 실제 목록은 7천 개 안팎이다
-    assert len(rows) == 7000 and rows[0]["ticker"] == "T0000" and rows[0]["mcap"] == 1e9
-    assert len(us_sec.fetch_nasdaq_list()) == len(rows) and len(sent) == 1      # 둘째는 캐시
+# ── 애널리스트 자료가 막혀도 실행 시간을 다 쓰지 않는다 (screener/us_yahoo.py · net.FailStreak) ──
+def _yahoo_reply(url, opinions=None, **over):
+    """Yahoo 요약(quoteSummary) 본문 — 정상 응답. 주소가 묻는 모듈(earningsTrend · financialData)에 맞춰 만든다.
+    기본은 애널리스트가 없는 종목이다: 칸은 다 있고 값만 빈 표({})로 온다('자료 없음'인 정상 응답).
+    opinions 를 주면 의견을 낸 애널리스트 수(평균 목표가 12.5). over 로 모듈 안의 칸을 바꾼다(안쪽 모양이 바뀐 응답)."""
+    def cell(v):
+        return {} if v is None else {"raw": v, "fmt": str(v)}
+
+    module = url.rsplit("modules=", 1)[-1]
+    if module == "financialData":
+        body = {"maxAge": 86400, "currentPrice": cell(10.0), "targetMeanPrice": cell(12.5 if opinions else None),
+                "recommendationKey": "buy" if opinions else "none", "numberOfAnalystOpinions": cell(opinions),
+                "financialCurrency": "USD"}
+    else:
+        body = {"maxAge": 1, "trend": [
+            {"maxAge": 1, "period": period, "endDate": end, "growth": {},
+             "earningsEstimate": {"avg": {}, "low": {}, "high": {}, "yearAgoEps": {}, "numberOfAnalysts": {}, "growth": {}},
+             "epsRevisions": {"upLast7days": {}, "upLast30days": {}, "downLast30days": {}}}
+            for period, end in (("0q", "2026-12-31"), ("+1q", "2027-03-31"), ("0y", "2026-12-31"), ("+1y", "2027-12-31"))]}
+    body.update(over)
+    return {"quoteSummary": {"result": [{module: body}], "error": None}}
 
 
-# ── 애널리스트 자료가 막혀도 실행 시간을 다 쓰지 않는다 (screener/us_sec.py · net.FailStreak) ──
-def _nasdaq_reply(data=None, rcode=200, bcode=None):
-    """나스닥 애널리스트 API 본문. 이 API 는 오류도 HTTP 200 으로 주고 본문의 status.rCode 로 알린다.
-    자료가 없는 종목은 rCode 200 에 data 가 null 이고 bCodeMessage 에 1002(No record found)가 온다."""
-    msgs = [{"code": bcode, "errorMessage": "No record found." if bcode == 1002 else "error"}] if bcode else None
-    return {"data": data, "message": None, "status": {"rCode": rcode, "bCodeMessage": msgs, "developerMessage": None}}
+def _yahoo_unreadable(url):
+    """겉은 정상인데 안쪽 모양이 바뀌어, 읽다가 오류가 나는 응답(두 모듈 모두)."""
+    return _yahoo_reply(url, trend=["모양이 바뀜"], targetMeanPrice=["모양이 바뀜"])
+
+
+def _yahoo_error(code="Internal Server Error"):
+    """Yahoo 가 오류를 본문으로 알릴 때의 모양. 정상 응답이 아니다."""
+    return {"quoteSummary": {"result": None, "error": {"code": code, "description": code}}}
+
+
+def _asked_symbol(url):
+    """애널리스트 요청 주소(…/quoteSummary/S07?modules=financialData)가 묻는 종목."""
+    return url.rsplit("/", 1)[-1].split("?")[0]
+
+
+COVERAGE, FORECAST = "?modules=financialData", "?modules=earningsTrend"      # 커버리지 · 컨센서스 요청의 주소 끝
 
 
 def _analyst_transport(monkeypatch, outcomes):
@@ -1346,17 +1319,18 @@ def _analyst_transport(monkeypatch, outcomes):
         return r
 
     monkeypatch.setattr(net, "get_json", get_json)
+    monkeypatch.setattr(us_yahoo, "auth", lambda stale=None: (None, "crumb"))     # 쿠키 · crumb 을 받으러 나가지 않는다
     return sent
 
 
 def test_analyst_requests_stop_after_consecutive_failures(monkeypatch):
-    # 나스닥 애널리스트 주소가 응답을 붙잡아 두면 종목마다 재시도가 끝날 때까지 기다린다(약 600건 × 2분).
+    # 애널리스트 자료를 주는 곳이 응답을 붙잡아 두면 종목마다 재시도가 끝날 때까지 기다린다(약 600건 × 2분).
     # 주간 작업 제한 시간(90분)을 넘기면 한국 목록까지 커밋되지 못한다. 연달아 실패하면 그 실행에서는 더 묻지 않는다.
     from screener import net
-    sent = _analyst_transport(monkeypatch, [net.FetchError("재시도 소진: api.nasdaq.com (Read timed out.)")])
+    sent = _analyst_transport(monkeypatch, [net.FetchError("재시도 소진: query2.finance.yahoo.com (Read timed out.)")])
     streak = net.FailStreak(limit=6)                                # run_us 가 실행마다 하나 만든다
-    got = ([us_sec.analyst_forecast(f"T{i}", streak) for i in range(30)]
-           + [us_sec.analyst_coverage(f"T{i}", streak) for i in range(30)])
+    got = ([us_yahoo.analyst_forecast(f"T{i}", streak) for i in range(30)]
+           + [us_yahoo.analyst_coverage(f"T{i}", streak) for i in range(30)])
     assert got == [None] * 60                                       # 호출은 None 을 돌려준다(그만 묻은 실행은 run_us 가 수집 실패로 본다)
     assert len(sent) == 6                                           # 여섯 번 연달아 실패한 뒤로는 요청이 나가지 않는다
     assert (streak.asked, streak.failed, streak.stopped) == (60, 60, True)
@@ -1365,11 +1339,11 @@ def test_analyst_requests_stop_after_consecutive_failures(monkeypatch):
 
 def test_analyst_failures_that_are_not_consecutive_do_not_stop_requests(monkeypatch):
     from screener import net
-    err = net.FetchError("503 api.nasdaq.com")
-    ok = _nasdaq_reply({"consensusOverview": {"buy": "3", "hold": "1", "sell": "0", "priceTarget": "$12.50"}})
+    err = net.FetchError("503 query2.finance.yahoo.com")
+    ok = _yahoo_reply(COVERAGE, opinions=4)
     sent = _analyst_transport(monkeypatch, [err] * 5 + [ok] + [err] * 5 + [ok])
     streak = net.FailStreak(limit=6)
-    got = [us_sec.analyst_coverage(f"T{i}", streak) for i in range(12)]
+    got = [us_yahoo.analyst_coverage(f"T{i}", streak) for i in range(12)]
     assert len(sent) == 12                                          # 중간에 성공이 끼면 끊지 않는다
     assert got[5] == {"n": 4, "target": 12.5} and got[11] == {"n": 4, "target": 12.5}
     assert (streak.asked, streak.failed, streak.stopped) == (12, 10, False)
@@ -1381,7 +1355,7 @@ def test_analyst_requests_stop_when_the_time_budget_runs_out(monkeypatch):
     # 정해 둔 시간을 넘기면 그 실행에서는 더 묻지 않는다.
     from screener import net
     now = [0.0]                                                     # 가짜 시계(초)
-    ok = _nasdaq_reply({"consensusOverview": {"buy": "3", "hold": "1", "sell": "0", "priceTarget": "$12.50"}})
+    ok = _yahoo_reply(COVERAGE, opinions=4)
     sent = []
 
     def get_json(url, **kw):
@@ -1389,12 +1363,13 @@ def test_analyst_requests_stop_when_the_time_budget_runs_out(monkeypatch):
         hung = len(sent) % 3 == 0                                   # 셋에 하나가 붙잡힌다(연달아 실패는 없다)
         now[0] += 137 if hung else 2                                # 붙잡힌 요청은 재시도 끝까지 137초, 정상은 2초
         if hung:
-            raise net.FetchError("재시도 소진: api.nasdaq.com (Read timed out.)")
+            raise net.FetchError("재시도 소진: query2.finance.yahoo.com (Read timed out.)")
         return ok
 
     monkeypatch.setattr(net, "get_json", get_json)
+    monkeypatch.setattr(us_yahoo, "auth", lambda stale=None: (None, "crumb"))
     streak = net.FailStreak(limit=6, budget=600, clock=lambda: now[0])
-    got = [us_sec.analyst_coverage(f"T{i}", streak) for i in range(60)]
+    got = [us_yahoo.analyst_coverage(f"T{i}", streak) for i in range(60)]
     assert len(sent) == 15                                          # 요청 3건에 141초 → 15번째 뒤(705초)에 600초를 넘긴다
     assert got[15:] == [None] * 45                                  # 그 뒤는 묻지 않고 '받지 못함'으로 센다
     assert (streak.asked, streak.failed, streak.stopped) == (60, 5 + 45, True)
@@ -1475,124 +1450,6 @@ def test_fail_streak_stays_stopped_when_a_call_already_out_succeeds_later():
     with pytest.raises(net.FetchError):
         streak.call(lambda: ran.append(1))
     assert late == ["late"] and ran == [] and (streak.asked, streak.failed, streak.stopped) == (4, 3, True)
-
-
-def test_analyst_error_body_is_a_failure_and_is_not_cached(tmp_path, monkeypatch):
-    # 이 API 는 오류도 HTTP 200 으로 준다. 그런 본문을 '의견을 낸 애널리스트 0명'으로 읽으면 모든 종목에 '관심 밖' 표시가
-    # 붙고 A 갈래 구성이 달라진 목록이 정상처럼 공개된다. 요청 실패로 세고, 캐시에도 남기지 않는다.
-    from screener import net
-    sent = _fake_transport(monkeypatch, tmp_path, lambda url, params: _nasdaq_reply(rcode=400, bcode=1001))
-    streak = net.FailStreak(limit=6)
-    assert us_sec.analyst_coverage("T1", streak) is None            # {"n": 0}(애널리스트 없음)이 아니다
-    assert us_sec.analyst_forecast("T1", streak) is None
-    assert (streak.asked, streak.failed) == (2, 2)
-    first = len(sent)
-    assert us_sec.analyst_coverage("T1", streak) is None and len(sent) > first      # 캐시에서 꺼내지 않고 다시 물었다
-
-
-def test_analyst_404_and_empty_reply_are_failures_and_are_not_cached(tmp_path, monkeypatch):
-    # 정상일 때 이 API 는 자료가 없는 종목에도 HTTP 200 과 1002 를 준다(2026-12-15 실행의 응답 599건 가운데 404 는 없었다).
-    # 그러니 404 나 빈 본문(null)이 온다면 주소가 바뀌었거나 막힌 것이다. '자료 없는 종목'으로 넘기면 무더기로 와도
-    # 받지 못한 건수에 잡히지 않아, 그 자료 없이 판정한 목록이 정상처럼 공개된다.
-    from screener import net
-    replies = iter([_FakeResponse({}, status=404), None, _FakeResponse({}, status=404)])
-    sent = _fake_transport(monkeypatch, tmp_path, lambda url, params: next(replies))
-    streak = net.FailStreak(limit=6)
-    assert us_sec.analyst_coverage("T1", streak) is None            # 404
-    assert us_sec.analyst_forecast("T2", streak) is None            # 본문이 null
-    assert (streak.asked, streak.failed) == (2, 2)
-    assert us_sec.analyst_coverage("T1", streak) is None and len(sent) == 3         # 404 를 캐시에 남기지 않고 다시 물었다
-
-
-def test_analyst_reply_is_read_only_when_its_status_says_ok(tmp_path, monkeypatch):
-    from screener import net
-    overview = {"consensusOverview": {"buy": 3, "hold": 1, "sell": 0, "priceTarget": 12.5}}
-    replies = iter([{"data": None}, _nasdaq_reply(overview, rcode=500), _nasdaq_reply(overview)])
-    _fake_transport(monkeypatch, tmp_path, lambda url, params: next(replies))
-    streak = net.FailStreak(limit=6)
-    assert us_sec.analyst_coverage("T1", streak) is None            # status 가 없는 본문
-    assert us_sec.analyst_coverage("T1", streak) is None            # 자료가 실려 있어도 rCode 가 200 이 아니면 읽지 않는다
-    assert us_sec.analyst_coverage("T1", streak) == {"n": 4, "target": 12.5}
-    assert (streak.asked, streak.failed) == (3, 2)
-
-
-def test_analyst_reply_that_says_ok_without_data_or_the_no_record_code_is_a_failure(tmp_path, monkeypatch):
-    # rCode 200 이어도 자료(data)가 없고 '자료 없음'(1002)도 아니면 정상 응답이 아니다. '의견을 낸 애널리스트 0명'으로 읽지 않는다.
-    from screener import net
-    replies = iter([_nasdaq_reply(), _nasdaq_reply(bcode=1001), _nasdaq_reply([]), _nasdaq_reply(["x"]), _nasdaq_reply("x"),
-                    _nasdaq_reply(bcode=1002)])
-    sent = _fake_transport(monkeypatch, tmp_path, lambda url, params: next(replies))
-    streak = net.FailStreak(limit=6)
-    for why in ("data 도 코드도 없다", "1002 가 아닌 코드", "data 가 빈 목록", "data 가 목록", "data 가 글자"):
-        assert us_sec.analyst_coverage("T1", streak) is None, why
-    assert (streak.asked, streak.failed, len(sent)) == (5, 5, 5)    # 모두 요청 실패로 세고, 캐시에 남기지 않아 매번 다시 물었다
-    assert us_sec.analyst_coverage("T1", streak) == {"n": 0, "target": None}
-
-
-def test_analyst_reply_whose_status_has_another_shape_is_a_failure(tmp_path, monkeypatch):
-    # 막힌 날의 본문은 모양부터 다를 수 있다(status 가 글자, bCodeMessage 가 글자 · 글자 목록 · 숫자). 그런 본문을 가리다
-    # 오류가 나면 요청 실패로 세어지지 않아 '연달아 실패'에 들지 않는다 → 목록 끝에서 막히기 시작한 날에 그만 묻지 않고,
-    # 끝의 종목들이 커버리지 없이 판정된 목록이 그대로 나간다. 모양이 다른 본문도 '정상이 아닌 응답'(요청 실패)이다.
-    from screener import net
-    odd = [{"data": None, "message": None, "status": "Service Unavailable"},
-           {"data": None, "message": None, "status": {"rCode": 200, "bCodeMessage": "No record found."}},
-           {"data": None, "message": None, "status": {"rCode": 200, "bCodeMessage": ["No record found."]}},
-           {"data": None, "message": None, "status": {"rCode": 200, "bCodeMessage": 1002}}]
-    replies = iter(odd)
-    sent = _fake_transport(monkeypatch, tmp_path, lambda url, params: next(replies))
-    streak = net.FailStreak(limit=len(odd))
-    for body in odd:
-        assert us_sec.analyst_coverage("T1", streak) is None, body
-    assert (streak.asked, streak.failed, len(sent)) == (4, 4, 4)    # 모두 요청 실패로 세고, 캐시에 남기지 않아 매번 다시 물었다
-    assert streak.stopped and "연달아 4번" in streak.why             # '연달아 실패'에도 든다
-
-
-def test_analyst_reply_of_any_other_odd_shape_is_a_failure_too(tmp_path, monkeypatch):
-    # 위의 네 본문만이 아니다. status 가 숫자 · 목록 · 참거짓일 때, status 는 표가 아닌데 data 는 표일 때, 본문 자체가 표가
-    # 아닐 때, bCodeMessage 가 목록이 아니라 표 하나이거나 빈 목록일 때, status 에 rCode 가 없거나 null 일 때(data 가 차 있든
-    # 자료 없음 표가 있든)도 예외 없이 요청 실패로 센다.
-    from screener import net
-    no_record = {"code": 1002, "errorMessage": "No record found."}
-    odd = [{"data": None, "status": 503}, {"data": None, "status": ["x"]}, {"data": None, "status": True},
-           {"data": {"consensusOverview": {"buy": 3, "hold": 1, "sell": 0}}, "status": "OK"},
-           [], ["x"], "blocked", 7,
-           {"data": None, "status": {"rCode": 200, "bCodeMessage": no_record}},
-           {"data": None, "status": {"rCode": 200, "bCodeMessage": []}},
-           {"data": {"consensusOverview": {"buy": 3, "hold": 1, "sell": 0}}, "status": {}},
-           {"data": None, "status": {"bCodeMessage": [no_record]}},
-           {"data": None, "status": {"rCode": None, "bCodeMessage": [no_record]}}]
-    replies = iter(odd)
-    sent = _fake_transport(monkeypatch, tmp_path, lambda url, params: next(replies))
-    streak = net.FailStreak(limit=len(odd))
-    for body in odd:
-        assert us_sec.analyst_coverage("T1", streak) is None, body
-    assert (streak.asked, streak.failed, len(sent)) == (len(odd),) * 3      # 모두 요청 실패로 세고 캐시에 남기지 않았다
-    assert streak.stopped                                                   # '연달아 실패'에도 든다
-
-
-def test_analyst_no_record_reply_means_no_coverage_and_is_cached(tmp_path, monkeypatch):
-    # 진짜 '자료 없음'(rCode 200 + 1002)은 실패가 아니다. 의견을 낸 애널리스트가 없는 종목이다.
-    from screener import net
-    sent = _fake_transport(monkeypatch, tmp_path, lambda url, params: _nasdaq_reply(bcode=1002))
-    streak = net.FailStreak(limit=6)
-    assert us_sec.analyst_coverage("T1", streak) == {"n": 0, "target": None}
-    assert us_sec.analyst_forecast("T1", streak) is None
-    assert (streak.asked, streak.failed) == (2, 0)
-    assert us_sec.analyst_coverage("T1", streak) == {"n": 0, "target": None} and len(sent) == 2     # 셋째 호출은 캐시
-
-
-def test_analyst_no_record_code_counts_even_when_other_notes_are_not_tables(tmp_path, monkeypatch):
-    # bCodeMessage 목록에 표가 아닌 원소가 섞여 있어도 1002(자료 없음)인 표가 있으면 '자료 없음'으로 읽는다.
-    # 표가 아닌 원소는 건너뛰므로 원소의 순서에 따라 판정이 달라지지 않는다.
-    from screener import net
-    no_record = {"code": 1002, "errorMessage": "No record found."}
-    replies = iter([{"data": None, "status": {"rCode": 200, "bCodeMessage": notes}}
-                    for notes in (["x", no_record], [no_record, 7])])
-    _fake_transport(monkeypatch, tmp_path, lambda url, params: next(replies))
-    streak = net.FailStreak(limit=6)
-    assert us_sec.analyst_coverage("T1", streak) == {"n": 0, "target": None}
-    assert us_sec.analyst_coverage("T2", streak) == {"n": 0, "target": None}
-    assert (streak.asked, streak.failed) == (2, 0)
 
 
 # ── 수집 고장이 '정상 결과'처럼 공개되는 길을 막는다 ───────────────────────────
@@ -1763,16 +1620,17 @@ def test_trial_run_with_limit_is_not_judged_by_the_emptiness_guards(tmp_path, mo
 
 
 def _stub_us_sources(monkeypatch, run, symbols, exchanges=("NASDAQ",), analyst_fails=(), analyst_reply=None):
-    """run_us 가 묻는 원천(나스닥 목록·SEC·주가·애널리스트)을 바꿔 끼운다. 회사마다 재무는 facts_fixture(건전),
+    """run_us 가 묻는 원천(종목 목록·SEC·주가·애널리스트)을 바꿔 끼운다. 회사마다 재무는 facts_fixture(건전),
     주가 자료는 없다. analyst_fails 에 든 종목의 애널리스트 요청은 실패한다(재시도 소진).
     그 밖의 애널리스트 응답은 analyst_reply(본문, 또는 주소를 받아 본문을 돌려주는 함수), 안 주면 '자료 없음'(정상 응답)이다."""
     from screener import net
     ciks = {f"{i:010d}": s for i, s in enumerate(symbols, 1)}
-    monkeypatch.setattr(run.C, "EXCLUDE_APP_UNIVERSE", False)     # 종목 몇 개로는 '시총 상위 50' 컷을 정할 수 없다
-    monkeypatch.setattr(run.us_sec, "fetch_nasdaq_list", lambda: [
-        {"market": "us", "ticker": s, "name": f"{s} Inc. Common Stock", "price": 10.0, "mcap": 1e9, "volume": 1e6,
-         "sector": "Technology", "industry": "", "country": "", "ipo_year": "", "excluded_reason": None}
+    monkeypatch.setattr(run.us_yahoo, "fetch_list", lambda: [
+        {"market": "us", "ticker": s, "name": f"{s} Inc.", "price": 10.0, "mcap": 1e9, "volume": 1e6,
+         "sector": "", "industry": "", "country": "", "ipo_year": "", "excluded_reason": None}
         for s in symbols])
+    monkeypatch.setattr(run.us_yahoo, "auth", lambda stale=None: (None, "crumb"))     # 쿠키 · crumb 을 받으러 나가지 않는다
+    monkeypatch.setattr(run.C, "EXCLUDE_APP_UNIVERSE", False)     # 종목 몇 개로는 '시총 상위 50' 컷을 정할 수 없다
     monkeypatch.setattr(run.us_sec, "stage1", lambda today=None, log=None: dict.fromkeys(ciks))
     monkeypatch.setattr(run.us_sec, "submissions", lambda cik: {"sic": "3674", "sic_desc": "", "tickers": [ciks[cik]],
                                                                  "exchanges": list(exchanges)})
@@ -1780,11 +1638,28 @@ def _stub_us_sources(monkeypatch, run, symbols, exchanges=("NASDAQ",), analyst_f
     monkeypatch.setattr(run.prices, "fetch_history", lambda ticker: [])
 
     def get_json(url, **kw):                                      # 애널리스트 두 주소만 이 길로 온다
-        if any(f"/{s}/" in url for s in analyst_fails):
+        if _asked_symbol(url) in analyst_fails:
             raise net.FetchError(f"재시도 소진: {url} (Read timed out. (read timeout=30))")
-        return (analyst_reply(url) if callable(analyst_reply) else analyst_reply) or _nasdaq_reply(bcode=1002)
+        return (analyst_reply(url) if callable(analyst_reply) else analyst_reply) or _yahoo_reply(url)
 
     monkeypatch.setattr(net, "get_json", get_json)
+
+
+def test_us_run_reads_its_list_and_analyst_data_from_the_new_sources(monkeypatch):
+    # 2026-12-20: 깃허브 러너에서 api.nasdaq.com 이 응답하지 않아 미국 수집이 첫 단계에서 실패했다(12-24 에 러너에서 다시
+    # 확인: 요청 방식을 바꿔도 같다). 미국편은 러너에서 응답하는 곳만 묻는다: 종목 목록은 us_yahoo.fetch_list,
+    # 애널리스트 자료는 Yahoo 요약 주소에 목록의 티커 그대로.
+    from screener import net, run
+    _stub_us_sources(monkeypatch, run, ["TDS", "BF-B"])
+    asked, answer, charted = [], net.get_json, []
+    monkeypatch.setattr(net, "get_json", lambda url, **kw: (asked.append(url), answer(url, **kw))[1])
+    monkeypatch.setattr(run.prices, "fetch_history", lambda ticker: charted.append(ticker) or [])
+    cands, funnel, evaluated = run.run_us()
+    assert funnel["listed"] == 2 and funnel["joined"] == 2 and sorted(e["ticker"] for e in evaluated) == ["BF-B", "TDS"]
+    summary = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/"
+    assert sorted(asked) == sorted(summary + sym + end for sym in ("TDS", "BF-B") for end in (FORECAST, COVERAGE))
+    assert not any("nasdaq" in url for url in asked)
+    assert sorted(charted) == ["BF-B", "TDS"]                       # 주가 이력도 목록의 티커 그대로 묻는다
 
 
 def test_us_run_survives_null_in_sec_exchanges(monkeypatch):
@@ -1815,7 +1690,7 @@ def test_us_list_is_not_published_when_analyst_replies_are_error_bodies(monkeypa
     # 막힌 날의 응답이 시간 초과가 아니라 HTTP 200 오류 본문으로 올 때도 같다.
     import pytest
     from screener import run
-    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=_nasdaq_reply(rcode=403))
+    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=_yahoo_error("Forbidden"))
     with pytest.raises(run.CollectError, match="애널리스트"):
         run.run_us()
 
@@ -1835,12 +1710,11 @@ def test_us_run_gives_the_analyst_stage_a_time_budget(monkeypatch):
 
 
 def test_us_list_is_not_published_when_analyst_replies_cannot_be_read(monkeypatch):
-    # 정상 표시(rCode 200)는 달고 왔지만 안쪽 모양이 바뀌어 읽다가 오류가 나는 응답도 받지 못한 것으로 센다.
+    # 겉은 정상 응답인데 안쪽 모양이 바뀌어 읽다가 오류가 나는 응답도 받지 못한 것으로 센다.
     # 세지 않으면 종목마다 난 오류가 조용히 넘어가(_pmap), 그 자료 없이 판정한 목록이 정상처럼 나간다.
     import pytest
     from screener import run
-    odd = _nasdaq_reply({"consensusOverview": ["모양이 바뀜"], "yearlyForecast": {"rows": ["모양이 바뀜"]}})
-    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=odd)
+    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=_yahoo_unreadable)
     with pytest.raises(run.CollectError, match="애널리스트 자료 40건 중 40건"):
         run.run_us()
 
@@ -1848,9 +1722,8 @@ def test_us_list_is_not_published_when_analyst_replies_cannot_be_read(monkeypatc
 def test_unreadable_analyst_replies_are_recorded_in_the_funnel(monkeypatch):
     # 몇 건뿐이면 그 종목만 그 자료 없이 판정하되, 받지 못한 건수에는 넣어 깔때기에 남긴다.
     from screener import run
-    odd = _nasdaq_reply({"consensusOverview": ["모양이 바뀜"], "yearlyForecast": {"rows": ["모양이 바뀜"]}})
     _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)],
-                     analyst_reply=lambda url: odd if "/S07/" in url else None)
+                     analyst_reply=lambda url: _yahoo_unreadable(url) if _asked_symbol(url) == "S07" else None)
     cands, funnel, evaluated = run.run_us()
     assert (funnel["analyst_asked"], funnel["analyst_failed"]) == (40, 2)
 
@@ -1902,7 +1775,7 @@ def test_us_list_is_not_published_when_analyst_requests_were_cut_off_by_the_time
 
 
 def test_us_list_is_not_published_when_analyst_requests_stopped_near_the_end(monkeypatch, capsys):
-    # 커버리지 묶음의 끝에서 나스닥이 막히기 시작한 날: 연달아 실패해 그만 묻었고, 받지 못한 것은 열에 하나가 안 된다
+    # 커버리지 묶음의 끝에서 수집원이 막히기 시작한 날: 연달아 실패해 그만 묻었고, 받지 못한 것은 열에 하나가 안 된다
     # (160건 중 12~13건). 그래도 끝의 12종목은 커버리지 없이 판정되므로 그 목록은 쓰지 않는다.
     # 끝을 12종목으로 잡은 까닭: 요청이 둘씩 나란히 나가므로, 막히기 직전에 나가 있던 요청 하나가 실패 다섯 건 뒤에 성공으로
     # 돌아오면 연속 수가 0 으로 돌아간다. 어떤 순서에서도 그만 묻게 되는 것은 끝의 실패가 5 + 6 = 11건 이상일 때다.
@@ -1912,7 +1785,7 @@ def test_us_list_is_not_published_when_analyst_requests_stopped_near_the_end(mon
     tail = set(symbols[-12:])
 
     def reply(url):
-        if url.endswith("/targetprice") and url.split("/")[-2] in tail:
+        if url.endswith(COVERAGE) and _asked_symbol(url) in tail:
             raise net.FetchError(f"재시도 소진: {url} (Read timed out. (read timeout=30))")
 
     _stub_us_sources(monkeypatch, run, symbols, analyst_reply=reply)
@@ -1921,7 +1794,7 @@ def test_us_list_is_not_published_when_analyst_requests_stopped_near_the_end(mon
     # 수집 실패로 끝나는 실행에서도 건수와 까닭이 로그에 남는다(그 주에 다시 돌릴지 판단할 근거다)
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "받지 못함" in ln]
     assert len(lines) == 1 and "160건 중 1" in lines[0] and "연달아 6번" in lines[0], lines
-    assert "처음 실패한 요청" in lines[0] and "/targetprice" in lines[0] and "Read timed out" in lines[0], lines
+    assert "처음 실패한 요청" in lines[0] and COVERAGE in lines[0] and "Read timed out" in lines[0], lines
 
 
 def test_us_run_logs_why_an_analyst_request_failed(monkeypatch, capsys):
@@ -1931,19 +1804,19 @@ def test_us_run_logs_why_an_analyst_request_failed(monkeypatch, capsys):
     run.run_us()
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "받지 못함" in ln]
     assert len(lines) == 1 and "40건 중 2건" in lines[0], lines
-    assert "처음 실패한 요청" in lines[0] and "/S07/" in lines[0] and "Read timed out" in lines[0], lines
+    assert "처음 실패한 요청" in lines[0] and "/S07?" in lines[0] and "Read timed out" in lines[0], lines
 
 
 def test_us_list_is_not_published_when_odd_analyst_replies_pile_up_at_the_end(monkeypatch):
-    # 끝에서 막히기 시작한 날의 본문이 시간 초과가 아니라 모양이 다른 본문(status 가 글자)일 때도 같다:
+    # 끝에서 막히기 시작한 날의 본문이 시간 초과가 아니라 모양이 다른 본문(표가 올 자리에 글자)일 때도 같다:
     # 요청 실패로 세어 '연달아 실패'에 들고, 그만 묻은 실행이므로 그 목록은 쓰지 않는다.
     import pytest
     from screener import run
     symbols = [f"S{i:02d}" for i in range(80)]
     tail = set(symbols[-12:])
-    odd = {"data": None, "message": None, "status": "Service Unavailable"}
+    odd = {"quoteSummary": "Service Unavailable"}
     _stub_us_sources(monkeypatch, run, symbols, analyst_reply=lambda url: (
-        odd if url.endswith("/targetprice") and url.split("/")[-2] in tail else None))
+        odd if url.endswith(COVERAGE) and _asked_symbol(url) in tail else None))
     with pytest.raises(run.CollectError, match="연달아 6번"):
         run.run_us()
 
@@ -1956,9 +1829,9 @@ def test_us_run_logs_the_last_failed_analyst_request_when_it_is_not_the_first(mo
     tail = set(symbols[-12:])
 
     def reply(url):
-        if "/S02/earnings-forecast" in url:
-            return _nasdaq_reply(rcode=400)
-        if url.endswith("/targetprice") and url.split("/")[-2] in tail:
+        if "/S02" + FORECAST in url:
+            return _yahoo_error()
+        if url.endswith(COVERAGE) and _asked_symbol(url) in tail:
             raise net.FetchError(f"재시도 소진: {url} (Read timed out. (read timeout=30))")
 
     _stub_us_sources(monkeypatch, run, symbols, analyst_reply=reply)
@@ -1967,8 +1840,8 @@ def test_us_run_logs_the_last_failed_analyst_request_when_it_is_not_the_first(mo
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "받지 못함" in ln]
     assert len(lines) == 1, lines
     first, _, last = lines[0].partition("마지막으로 실패한 요청")
-    assert "처음 실패한 요청" in first and "/S02/earnings-forecast" in first and "정상이 아니다" in first, lines
-    assert "/targetprice" in last and "Read timed out" in last, lines
+    assert "처음 실패한 요청" in first and "/S02" + FORECAST in first and "정상이 아니다" in first, lines
+    assert COVERAGE in last and "Read timed out" in last, lines
 
 
 def test_us_run_logs_the_reason_once_when_a_single_analyst_request_failed(monkeypatch, capsys):
@@ -1976,13 +1849,13 @@ def test_us_run_logs_the_reason_once_when_a_single_analyst_request_failed(monkey
     from screener import net, run
 
     def reply(url):
-        if "/S07/targetprice" in url:
+        if "/S07" + COVERAGE in url:
             raise net.FetchError(f"재시도 소진: {url} (Read timed out. (read timeout=30))")
 
     _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=reply)
     run.run_us()
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "받지 못함" in ln]
-    assert len(lines) == 1 and "40건 중 1건" in lines[0] and lines[0].count("/S07/targetprice") == 1, lines
+    assert len(lines) == 1 and "40건 중 1건" in lines[0] and lines[0].count("/S07" + COVERAGE) == 1, lines
     assert "처음 실패한 요청" in lines[0] and "마지막으로 실패한 요청" not in lines[0], lines
 
 
@@ -1992,7 +1865,7 @@ def test_us_run_keeps_the_text_of_an_unread_analyst_reply_on_one_short_line(monk
     from screener import run
 
     def reply(url):
-        if "/S07/targetprice" in url:
+        if "/S07" + COVERAGE in url:
             raise RuntimeError("전송 계층에서\n::error::뜻밖의 오류 " + "가" * 500)
 
     _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=reply)
@@ -2009,8 +1882,8 @@ def test_us_run_logs_why_an_analyst_reply_could_not_be_read(monkeypatch, capsys)
     # 응답은 왔는데 안쪽 모양이 달라 읽지 못한 날: 건수만 남으면 다시 돌려도 소용없는 날(코드를 손봐야 하는 날)인지 알 수 없다.
     # 어느 종목의 어느 자료에서 무슨 오류가 났는지, 처음 것을 로그에 남긴다.
     from screener import run
-    cases = (("커버리지", "/S07/targetprice", _nasdaq_reply({"consensusOverview": ["buy", 3]})),
-             ("컨센서스", "/S07/earnings-forecast", _nasdaq_reply({"yearlyForecast": ["rows"]})))
+    cases = (("커버리지", "/S07" + COVERAGE, _yahoo_reply(COVERAGE, targetMeanPrice=["buy", 3])),
+             ("컨센서스", "/S07" + FORECAST, _yahoo_reply(FORECAST, trend=["rows"])))
     for label, path, changed in cases:
         _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)],
                          analyst_reply=lambda url, path=path, changed=changed: changed if path in url else None)
@@ -2027,16 +1900,16 @@ def test_us_run_logs_a_failed_request_and_an_unread_reply_together(monkeypatch, 
     from screener import net, run
 
     def reply(url):
-        if "/S03/targetprice" in url:
+        if "/S03" + COVERAGE in url:
             raise net.FetchError(f"재시도 소진: {url} (Read timed out. (read timeout=30))")
-        if "/S07/targetprice" in url:
-            return _nasdaq_reply({"consensusOverview": ["buy", 3]})        # 안쪽 모양이 달라 읽다가 오류가 난다
+        if "/S07" + COVERAGE in url:
+            return _yahoo_reply(url, targetMeanPrice=["buy", 3])           # 안쪽 모양이 달라 읽다가 오류가 난다
 
     _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(40)], analyst_reply=reply)
     run.run_us()
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "받지 못함" in ln]
     assert len(lines) == 1 and "80건 중 2건" in lines[0], lines
-    assert "처음 실패한 요청" in lines[0] and "/S03/targetprice" in lines[0], lines
+    assert "처음 실패한 요청" in lines[0] and "/S03" + COVERAGE in lines[0], lines
     assert "읽지 못한 응답" in lines[0] and "S07 커버리지" in lines[0] and "AttributeError" in lines[0], lines
 
 
@@ -2048,9 +1921,9 @@ def test_us_run_that_stopped_asking_still_logs_the_unread_reply(monkeypatch, cap
     tail = set(symbols[-12:])
 
     def reply(url):
-        if "/S07/earnings-forecast" in url:
-            return _nasdaq_reply({"yearlyForecast": ["rows"]})             # 안쪽 모양이 달라 읽다가 오류가 난다
-        if url.endswith("/targetprice") and url.split("/")[-2] in tail:
+        if "/S07" + FORECAST in url:
+            return _yahoo_reply(url, trend=["rows"])                       # 안쪽 모양이 달라 읽다가 오류가 난다
+        if url.endswith(COVERAGE) and _asked_symbol(url) in tail:
             raise net.FetchError(f"재시도 소진: {url} (Read timed out. (read timeout=30))")
 
     _stub_us_sources(monkeypatch, run, symbols, analyst_reply=reply)
@@ -2065,9 +1938,9 @@ def test_us_run_logs_the_last_failed_request_also_when_it_kept_asking(monkeypatc
     from screener import net, run
 
     def reply(url):
-        if "/S02/earnings-forecast" in url:
-            return _nasdaq_reply(rcode=400)
-        if "/S30/targetprice" in url:
+        if "/S02" + FORECAST in url:
+            return _yahoo_error()
+        if "/S30" + COVERAGE in url:
             raise net.FetchError(f"재시도 소진: {url} (Read timed out. (read timeout=30))")
 
     _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(40)], analyst_reply=reply)
@@ -2075,7 +1948,7 @@ def test_us_run_logs_the_last_failed_request_also_when_it_kept_asking(monkeypatc
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "받지 못함" in ln]
     assert len(lines) == 1 and "80건 중 2건" in lines[0], lines
     first, sep, last = lines[0].partition("마지막")
-    assert sep and "/S02/earnings-forecast" in first and "/S30/targetprice" in last and "Read timed out" in last, lines
+    assert sep and "/S02" + FORECAST in first and "/S30" + COVERAGE in last and "Read timed out" in last, lines
 
 
 def test_first_unread_reply_follows_the_order_of_the_requests_and_hides_keys():
@@ -2101,12 +1974,43 @@ def test_error_inside_an_analyst_request_is_counted_once(monkeypatch):
     from screener import run
 
     def reply(url):
-        if "/S07/" in url:
+        if _asked_symbol(url) == "S07":
             raise RuntimeError("전송 계층에서 난 뜻밖의 오류")
 
     _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=reply)
     cands, funnel, evaluated = run.run_us()
     assert (funnel["analyst_asked"], funnel["analyst_failed"]) == (40, 2)
+
+
+def test_analyst_forecast_reaches_the_judgment(monkeypatch):
+    # 예상 EPS 는 A 갈래의 PEG 와 화면 문구('애널리스트 Dec 2027 EPS +25% 예상 (선행 PER 4.0배)')에 쓰인다.
+    # 받아 놓고 판정에 싣지 않으면, 최근 실적 증가율로만 판정한 목록이 조용히 나간다.
+    import pytest
+    from screener import run
+
+    def year(period, end, eps):
+        return {"period": period, "endDate": end, "epsRevisions": {},
+                "earningsEstimate": {"avg": {"raw": eps, "fmt": str(eps)}, "numberOfAnalysts": {"raw": 6, "fmt": "6"}}}
+
+    def reply(url):
+        if "/S02" + FORECAST in url:
+            return _yahoo_reply(url, trend=[year("0y", "2026-12-31", 2.0), year("+1y", "2027-12-31", 2.5)])
+
+    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=reply)
+    seen, real = {}, run.evaluate
+
+    def spy(f, quote, px, extra=None):
+        ev = real(f, quote, px, extra)
+        if extra is not None:
+            seen[quote["ticker"]] = ev["metrics"]
+        return ev
+
+    monkeypatch.setattr(run, "evaluate", spy)
+    run.run_us()
+    got = seen["S02"]
+    assert got["fwd_eps_g"] == pytest.approx(0.25) and got["fwd_eps_label"] == "Dec 2027"
+    assert got["fwd_pe"] == pytest.approx(4.0) and got["n_analysts"] == 6          # 주가 10 ÷ 내년 예상 EPS 2.5
+    assert seen["S03"]["fwd_eps_g"] is None and seen["S03"]["fwd_eps_label"] is None    # 예상치가 없는 종목
 
 
 def test_stock_whose_coverage_request_failed_is_not_marked_as_outside_market_attention(monkeypatch):
@@ -2123,7 +2027,7 @@ def test_stock_whose_coverage_request_failed_is_not_marked_as_outside_market_att
     monkeypatch.setattr(run, "evaluate", spy)
     run.run_us()
     assert seen["S07"]["uncovered"] is False and seen["S07"]["hidden_note"] is None
-    assert seen["S06"]["uncovered"] is True and "애널리스트 없음" in seen["S06"]["hidden_note"]     # 정상 '자료 없음'(1002)
+    assert seen["S06"]["uncovered"] is True and "애널리스트 없음" in seen["S06"]["hidden_note"]     # 정상 '자료 없음'(값이 빈 응답)
 
 
 def test_stock_is_marked_as_outside_market_attention_only_up_to_two_analysts(monkeypatch):
@@ -2131,9 +2035,9 @@ def test_stock_is_marked_as_outside_market_attention_only_up_to_two_analysts(mon
     from screener import run
 
     def reply(url):
-        for sym, buy in (("S02", "2"), ("S03", "3")):
-            if f"/{sym}/targetprice" in url:
-                return _nasdaq_reply({"consensusOverview": {"buy": buy, "hold": "0", "sell": "0", "priceTarget": "$12.50"}})
+        for sym, opinions in (("S02", 2), ("S03", 3)):
+            if f"/{sym}{COVERAGE}" in url:
+                return _yahoo_reply(url, opinions=opinions)
 
     _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=reply)
     seen, real = {}, run.evaluate
@@ -2184,30 +2088,6 @@ def test_collection_failure_thresholds_are_the_documented_ones():
     # 작업(job) 수준의 제한만 본다. 단계에 따로 건 제한이나 줄 끝 주석을 더해도 이 시험이 깨지지 않게 한다
     limit_minutes = [int(n) for n in re.findall(r"^    timeout-minutes: (\d+)[ \t]*(?:#.*)?$", weekly, re.M)]
     assert len(limit_minutes) == 1 and run.ANALYST_MAX_SECONDS <= (limit_minutes[0] - 30) * 60, limit_minutes
-
-
-def test_analyst_request_waits_no_longer_than_planned_for_a_held_reply(tmp_path, monkeypatch):
-    # 붙잡힌 요청 한 건은 읽기 제한 30초 × 4회에 재시도 사이 대기(15~19초)를 더해 2분 20초 안쪽이다. 시간 예산(40분)과
-    # '연달아 6번'은 이 길이를 전제로 잡았다. 읽기 제한 · 재시도 횟수 · 대기를 늘리면 그만 묻기까지 걸리는 시간도 그만큼 늘어난다.
-    import requests
-    from screener import net
-    timeouts, waits = [], []
-
-    class Session:
-        def get(self, url, params=None, headers=None, timeout=None):
-            timeouts.append(timeout)
-            raise requests.exceptions.ReadTimeout("Read timed out. (read timeout=30)")
-
-    session = Session()
-    monkeypatch.setattr(net, "_session", lambda: session)
-    monkeypatch.setattr(net, "CACHE_ROOT", tmp_path / "cache")
-    monkeypatch.setattr(net, "_throttle", lambda host: None)        # 호스트별 요청 간격은 붙잡힌 요청의 길이와 따로다
-    monkeypatch.setattr(net.time, "sleep", waits.append)            # 재시도 사이 대기를 기다리지 않고 적어 둔다
-    for ask in (us_sec.analyst_forecast, us_sec.analyst_coverage):
-        del timeouts[:], waits[:]
-        assert ask("T1") is None
-        assert timeouts == [30] * 4, timeouts                       # 네 번 묻고, 번마다 30초까지 기다린다
-        assert sum(timeouts) + sum(waits) <= 140, (timeouts, waits)
 
 
 def test_us_run_result_passes_the_copy_guard_with_its_real_funnel_keys(tmp_path, monkeypatch):
