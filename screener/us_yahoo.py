@@ -8,7 +8,9 @@
 
 Yahoo 의 시세(v7 quote) · 요약(quoteSummary)은 쿠키와 crumb 이 있어야 응답한다(주가 이력을 받는 차트 API 는 필요 없다).
 """
+import datetime as dt
 import threading
+from urllib.parse import quote
 
 import requests
 
@@ -29,6 +31,9 @@ QUOTE_FIELDS = "quoteType,marketCap,regularMarketPrice,regularMarketVolume,longN
 QUOTE_BATCH = 200                        # 한 번에 묻는 종목 수(1,000개까지 응답하는 것을 확인했다. 주소 길이를 생각해 넉넉히 줄였다)
 QUOTE_MIN_SHARE = 0.97                   # 시세를 물은 종목 가운데 응답이 온 비율이 이에 못 미치면 수집 실패(정상은 거의 전부)
 MCAP_MIN_SHARE = 0.90                    # 응답이 온 보통주 가운데 시총이 실린 비율이 이에 못 미치면 수집 실패(정상은 99% 남짓)
+
+# 모듈을 주소에 적는다(매개변수로 넘기지 않는다): 실패 로그의 주소에서 어느 자료를 묻다 실패했는지 읽힌다
+SUMMARY = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/{sym}?modules={module}"
 
 _auth_lock = threading.Lock()
 _auth = {"session": None, "crumb": None}
@@ -183,7 +188,7 @@ def fetch_list():
         raise net.FetchError(f"Yahoo 시세 {len(equities):,}종목 가운데 시총이 실린 것이 {with_cap:,}종목뿐이다"
                              f"({MCAP_MIN_SHARE:.0%} 에 못 미친다. 정상은 99% 남짓이다)")
     for r in rows:
-        q = None if r["excluded_reason"] else got.get(r["ticker"])
+        q = got.get(r["ticker"])                         # 제외한 행은 묻지 않았으므로 시세도 없다
         if not q:
             continue
         if q.get("quoteType") != "EQUITY":
@@ -192,3 +197,82 @@ def fetch_list():
         r.update(name=q.get("longName") or q.get("shortName") or r["name"], price=_num(q.get("regularMarketPrice")),
                  mcap=_num(q.get("marketCap")), volume=_num(q.get("regularMarketVolume")))
     return rows
+
+
+# ── 애널리스트 자료 ────────────────────────────────────────────────────────
+_SUMMARY_NEEDS = {"earningsTrend": ("trend", list), "financialData": ("numberOfAnalystOpinions", dict)}
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _module(j, module):
+    """Yahoo 요약(quoteSummary) 응답이 정상이면 그 안의 module 표, 아니면 None.
+    정상은 error 가 null 이고 result 가 표 하나짜리 목록이며, 그 표에 module 이 표로 들어 있는 것이다. 거기에 더해
+    earningsTrend 는 기간 목록(trend)이, financialData 는 의견 수 칸(numberOfAnalystOpinions)이 있어야 한다:
+    애널리스트가 없는 종목도 이 칸들은 빈 값으로 온다. 칸이 없으면 응답의 모양이 바뀐 것이지 '자료 없음'이 아니다.
+    예외를 내지 않는다: 여기서 오류가 나면 요청 실패로 세어지지 않아 '연달아 실패'(net.FailStreak)에 들지 않는다."""
+    qs = j.get("quoteSummary") if isinstance(j, dict) else None
+    if not isinstance(qs, dict) or qs.get("error") is not None:
+        return None
+    result = qs.get("result")
+    if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+        return None
+    m = result[0].get(module)
+    key, kind = _SUMMARY_NEEDS[module]
+    return m if isinstance(m, dict) and isinstance(m.get(key), kind) else None
+
+
+def _summary(sym, module, streak):
+    """한 종목의 요약 자료 한 가지. streak(net.FailStreak)를 주면 그만 묻기로 한 뒤로는 요청 없이 FetchError 를 낸다.
+    정상이 아닌 응답(오류가 실린 본문, 모양이 다른 본문, 빈 본문)과 404 는 '자료 없음'으로 읽지 않고 요청 실패로 센다.
+    캐시에도 남기지 않는다."""
+    url = SUMMARY.format(sym=quote(sym, safe=""), module=module)
+
+    def get():
+        j = _get(url, kind="yahoo_qs", timeout=30, cache_if=lambda d: _module(d, module) is not None)
+        m = _module(j, module)
+        if m is None:
+            raise net.FetchError(f"Yahoo 애널리스트 응답이 정상이 아니다: {url} {str(j)[:200]}")
+        return m
+    return streak.call(get) if streak else get()
+
+
+def _raw(cell):
+    """Yahoo 의 숫자 칸({"raw": 2.865, "fmt": "2.87"})의 값. 값이 없는 칸은 빈 표({})로 온다 → None."""
+    return None if cell is None else cell.get("raw")
+
+
+def _fy_label(end):
+    """회계연도 끝 날짜('2027-12-31') → 'Dec 2027'(화면 문구 '애널리스트 Dec 2027 EPS … 예상'에 쓰인다). 읽을 수 없으면 None."""
+    try:
+        d = dt.date.fromisoformat(str(end)[:10])
+    except ValueError:
+        return None
+    return f"{_MONTHS[d.month - 1]} {d.year}"
+
+
+def analyst_forecast(sym, streak=None):
+    """애널리스트 연간 EPS 컨센서스. 반환 {fy0, eps0, fy1, eps1, n_est, up, down} 또는 None(예상치가 없거나 요청 실패).
+    0 은 진행 중인 회계연도(Yahoo 의 0y), 1 은 그다음 회계연도(+1y)다."""
+    try:
+        m = _summary(sym, "earningsTrend", streak)
+    except net.FetchError:
+        return None
+    by = {t.get("period"): t for t in m["trend"]}
+    y0, y1 = by.get("0y") or {}, by.get("+1y") or {}
+    est0, est1 = y0.get("earningsEstimate") or {}, y1.get("earningsEstimate") or {}
+    eps0, eps1 = _raw(est0.get("avg")), _raw(est1.get("avg"))
+    if eps0 is None and eps1 is None:
+        return None
+    rev = y0.get("epsRevisions") or {}
+    return {"fy0": _fy_label(y0.get("endDate")), "eps0": eps0, "fy1": _fy_label(y1.get("endDate")), "eps1": eps1,
+            "n_est": int(_raw(est0.get("numberOfAnalysts")) or 0),
+            "up": int(_raw(rev.get("upLast30days")) or 0), "down": int(_raw(rev.get("downLast30days")) or 0)}
+
+
+def analyst_coverage(sym, streak=None):
+    """의견을 낸 애널리스트 수와 평균 목표가. 애널리스트가 없는 종목은 n=0, 요청 실패면 None."""
+    try:
+        m = _summary(sym, "financialData", streak)
+    except net.FetchError:
+        return None
+    return {"n": int(_raw(m["numberOfAnalystOpinions"]) or 0), "target": _raw(m.get("targetMeanPrice"))}

@@ -74,5 +74,5 @@ CACHE_TTL_HOURS = {           # 캐시 유효시간
     "frames": 20, "submissions": 24 * 30, "companyfacts": 24 * 6,
     "naver_fin": 20, "naver_list": 6, "nasdaq_list": 6, "prices": 10,
     "dart": 24 * 6, "dart_corp": 24 * 30, "nasdaq_fc": 24 * 3,
-    "us_symdir": 6, "yahoo_quote": 6,
+    "us_symdir": 6, "yahoo_quote": 6, "yahoo_qs": 24 * 3,
 }
