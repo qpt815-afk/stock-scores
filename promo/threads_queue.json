@@ -20,11 +20,9 @@
     },
     {
       "id": "2026-W51-3",
-      "publish_at": "2026-12-19T20:30",
-      "text": "점수 앱을 만들며 제일 조심하는 건 \"이 점수면 오른다\"처럼 들리지 않게 하는 거예요. 기준충족은 사라는 뜻이 아니라, 앱이 정한 조건을 통과했다는 표시일 뿐이에요. 점수는 참고 정보이며 매수·매도 권유가 아니에요.",
-      "link_attachment": "https://play.google.com/store/apps/details?id=com.havacompany.maesuscouter&referrer=utm_source%3Dthreads",
-      "status": "failed",
-      "error": "HTTP 400: Fatal"
+      "publish_at": "2026-12-25T20:30",
+      "text": "점수 앱을 만들며 제일 조심하는 건 \"이 점수면 오른다\"처럼 들리지 않게 하는 거예요. 기준충족은 사라는 뜻이 아니라, 앱이 정한 조건을 통과했다는 표시일 뿐이에요. 점수는 참고 정보이며 매수·매도 권유가 아니에요.\n\n플레이 스토어: https://play.google.com/store/apps/details?id=com.havacompany.maesuscouter",
+      "status": "queued"
     }
   ]
 }
