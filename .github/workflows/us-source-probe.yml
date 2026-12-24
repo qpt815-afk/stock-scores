@@ -1,9 +1,9 @@
 name: US source probe (임시 진단)
 
 # 임시 진단용 — 가지 claude/us-source-probe 에만 있고 main 에는 넣지 않는다.
-# 깃허브 러너에서 발굴 미국편의 수집원(나스닥 · SEC · Yahoo)이 응답하는지 본다(2026-12-20 나스닥 시간 초과의 원인 조사).
-# 비밀을 쓰지 않고, 아무것도 쓰거나 커밋하지 않는다. 결과는 로그에만 남는다. 진단이라 실패로 끝나지 않는다.
-# 1차(나스닥 요청 방식 5가지 · SEC · Yahoo 응답 여부)는 2026-12-24 실행 51519124937, 2차(전 종목 규모)는 51520453226 에 남아 있다.
+# 4차: 수집원을 바꾼 코드(가지 claude/gems-us-source)로 미국 수집을 러너에서 끝까지 돌려 본다. 아무것도 커밋하지 않는다.
+# 결과(gems.json · evaluated_us.csv · 로그)는 아티팩트로만 남긴다. 비밀을 쓰지 않는다.
+# 1차(나스닥 요청 방식 5가지)는 실행 51519124937, 2차(전 종목 규모)는 51520453226, 3차(응답 모양 · 300건)는 51521139710.
 on:
   push:
     branches: ["claude/us-source-probe"]
@@ -16,15 +16,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  shapes:
+  full-us-run:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 라이브러리 설치(주간 발굴과 같은 requests)
-        run: pip install "requests==2.34.2"
-      - name: 3차 — Yahoo 응답의 가장자리 모양 · 운영 규모(300건)
-        run: python tools/dev/probe_us_sources.py shapes || true
+      - name: 라이브러리 설치(주간 발굴과 같다)
+        run: pip install "requests==2.34.2" pytest
+      - name: 단위 테스트(우분투 · 파이썬 3.12)
+        run: python -m pytest screener/tests -q
+      - name: 미국 수집을 끝까지(커밋하지 않는다)
+        run: |
+          set +e
+          mkdir -p screener/out/probe
+          python -m screener.run --market us --out screener/out/probe 2>&1 | tee screener/out/probe/run.log
+          echo "exit=${PIPESTATUS[0]}" | tee screener/out/probe/exit.txt
+      - name: 결과를 아티팩트로
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: us-run
+          path: screener/out/probe
+          retention-days: 7
