@@ -130,34 +130,59 @@ def _quote_rows(j):
     return rows if isinstance(rows, list) and rows else None
 
 
-def quotes(tickers):
-    """{티커: Yahoo 시세}. QUOTE_BATCH 개씩 묶어 묻는다. 응답이 정상 모양이 아닌 묶음이 있으면 FetchError(캐시하지 않는다).
-    Yahoo 가 모르는 종목은 응답에서 빠진다(빠진 것이 많은지는 부른 쪽이 본다)."""
-    out, want = {}, set(tickers)
-    for i in range(0, len(tickers), QUOTE_BATCH):
-        j = _get(QUOTE, params={"symbols": ",".join(tickers[i:i + QUOTE_BATCH]), "fields": QUOTE_FIELDS},
-                 kind="yahoo_quote", timeout=40, cache_if=lambda d: _quote_rows(d) is not None)
-        rows = _quote_rows(j)
-        if rows is None:
-            raise net.FetchError(f"Yahoo 시세 응답이 정상이 아니다: {QUOTE} {str(j)[:200]}")
-        for q in rows:
-            if isinstance(q, dict) and isinstance(q.get("symbol"), str) and q["symbol"] in want:
-                out[q["symbol"]] = q
-    return out
-
-
 def _num(v):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def fetch_list():
+def _asked_quotes(rows, asked):
+    """시세 목록에서 물은 종목의 것만(묻지 않은 종목 · 읽을 수 없는 원소는 버린다)."""
+    want = set(asked)
+    return [q for q in rows if isinstance(q, dict) and isinstance(q.get("symbol"), str) and q["symbol"] in want]
+
+
+def _with_cap(quotes_):
+    """(보통주 시세 수, 그 가운데 시총이 실린 수)."""
+    equities = [q for q in quotes_ if q.get("quoteType") == "EQUITY"]
+    return len(equities), sum(1 for q in equities if _num(q.get("marketCap")))
+
+
+def _batch_whole(j, asked):
+    """이 묶음의 응답을 캐시에 둬도 되는가: 정상 모양이고, 물은 종목의 QUOTE_MIN_SHARE 이상이 왔고, 온 보통주의
+    MCAP_MIN_SHARE 이상에 시총이 실렸다. 모자라게 온 묶음을 캐시에 두면, 수집 실패 뒤 다시 돌려도 캐시가 살아 있는 동안
+    같은 응답을 꺼내 같은 실패가 난다."""
+    rows = _quote_rows(j)
+    if rows is None:
+        return False
+    mine = _asked_quotes(rows, asked)
+    equities, capped = _with_cap(mine)
+    return len(mine) >= len(asked) * QUOTE_MIN_SHARE and capped >= equities * MCAP_MIN_SHARE
+
+
+def quotes(tickers):
+    """{티커: Yahoo 시세}. QUOTE_BATCH 개씩 묶어 묻는다. 응답이 정상 모양이 아닌 묶음이 있으면 FetchError(캐시하지 않는다).
+    Yahoo 가 모르는 종목은 응답에서 빠진다(빠진 것이 많은지는 부른 쪽이 본다. 모자라게 온 묶음은 캐시하지 않는다)."""
+    out = {}
+    for i in range(0, len(tickers), QUOTE_BATCH):
+        asked = tickers[i:i + QUOTE_BATCH]
+        j = _get(QUOTE, params={"symbols": ",".join(asked), "fields": QUOTE_FIELDS},
+                 kind="yahoo_quote", timeout=40, cache_if=lambda d, asked=asked: _batch_whole(d, asked))
+        rows = _quote_rows(j)
+        if rows is None:
+            raise net.FetchError(f"Yahoo 시세 응답이 정상이 아니다: {QUOTE} {str(j)[:200]}")
+        out.update((q["symbol"], q) for q in _asked_quotes(rows, asked))
+    return out
+
+
+def fetch_list(log=None):
     """미국 상장 종목 목록(run.run_us 가 읽는 행): 종목 디렉터리의 증권(ETF 제외)에 Yahoo 의 시세 · 시총 · 이름을 붙인다.
     보통주가 아닌 것에는 excluded_reason 을 단다: 종목 기호에 $ 등이 든 것(우선주)은 '기타 증권', 증권 이름으로 가려지는
     워런트 · 유닛 · 권리 · 예탁증서 · 채권과 Yahoo 가 주식(EQUITY)이 아니라고 하는 것(ETN)은 '보통주 아님'.
     티커는 SEC 제출목록 · Yahoo 와 같은 표기다(종류주 BF.B → BF-B). 업종 · 국가 · 상장연도는 이 수집원에 없어 빈 값이다
     (업종은 run_us 가 SEC 의 SIC 로 정한다).
     온전하지 않은 날에는 FetchError 로 수집 실패를 알린다: 종목 디렉터리가 온전하지 않거나, 시세가 물은 종목의
-    QUOTE_MIN_SHARE 에 못 미치게 왔거나, 시총이 실린 시세가 MCAP_MIN_SHARE 에 못 미친다."""
+    QUOTE_MIN_SHARE 에 못 미치게 왔거나, 시총이 실린 시세가 MCAP_MIN_SHARE 에 못 미친다.
+    그 기준 안에서 시세나 시총이 빠진 종목은 값이 빈 채로 남아 run_us 의 시총 하한에서 빠진다. 몇 종목이 그랬는지는
+    log(한 줄을 받는 함수)로 알린다(수집 실패로 끝나는 날에도 알린다)."""
     rows, seen = [], set()
     for d in symbol_directory():
         if d["etf"]:
@@ -179,13 +204,15 @@ def fetch_list():
                      "ipo_year": "", "excluded_reason": reason})
     asked = [r["ticker"] for r in rows if not r["excluded_reason"]]
     got = quotes(asked)
+    equities, capped = _with_cap(got.values())
+    if log:
+        log(f"  종목 디렉터리 {len(rows):,}행(ETF 제외) · 시세를 물은 {len(asked):,}종목 가운데 {len(got):,}종목 응답 · "
+            f"응답이 온 보통주 {equities:,}종목 가운데 시총이 실린 것 {capped:,}종목")
     if len(got) < len(asked) * QUOTE_MIN_SHARE:
         raise net.FetchError(f"Yahoo 시세가 물은 {len(asked):,}종목 가운데 {len(got):,}종목만 왔다"
                              f"({QUOTE_MIN_SHARE:.0%} 에 못 미친다. 정상은 거의 전부다)")
-    equities = [q for q in got.values() if q.get("quoteType") == "EQUITY"]
-    with_cap = sum(1 for q in equities if _num(q.get("marketCap")))
-    if not equities or with_cap < len(equities) * MCAP_MIN_SHARE:
-        raise net.FetchError(f"Yahoo 시세 {len(equities):,}종목 가운데 시총이 실린 것이 {with_cap:,}종목뿐이다"
+    if not equities or capped < equities * MCAP_MIN_SHARE:
+        raise net.FetchError(f"Yahoo 시세 {equities:,}종목 가운데 시총이 실린 것이 {capped:,}종목뿐이다"
                              f"({MCAP_MIN_SHARE:.0%} 에 못 미친다. 정상은 99% 남짓이다)")
     for r in rows:
         q = got.get(r["ticker"])                         # 제외한 행은 묻지 않았으므로 시세도 없다
@@ -237,8 +264,15 @@ def _summary(sym, module, streak):
 
 
 def _raw(cell):
-    """Yahoo 의 숫자 칸({"raw": 2.865, "fmt": "2.87"})의 값. 값이 없는 칸은 빈 표({})로 온다 → None."""
-    return None if cell is None else cell.get("raw")
+    """Yahoo 의 숫자 칸({"raw": 2.865, "fmt": "2.87"})의 값. 값이 없는 칸은 빈 표({})로 온다 → None(칸이 아예 없을 때도).
+    값이 있는데 읽을 수 없는 칸(열쇠 이름이 바뀜 · 숫자가 아님)은 '없음'으로 읽지 않고 오류를 낸다. 그렇게 읽으면 모든 종목이
+    '예상치 없음' · '의견을 낸 애널리스트 0명'이 되고 받지 못한 건수에도 잡히지 않아, 그 목록이 정상처럼 공개된다."""
+    if cell is None or cell == {}:
+        return None
+    raw = cell.get("raw")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"숫자 칸의 모양이 다르다: {str(cell)[:80]}")
+    return raw
 
 
 def _fy_label(end):
@@ -252,19 +286,25 @@ def _fy_label(end):
 
 def analyst_forecast(sym, streak=None):
     """애널리스트 연간 EPS 컨센서스. 반환 {fy0, eps0, fy1, eps1, n_est, up, down} 또는 None(예상치가 없거나 요청 실패).
-    0 은 진행 중인 회계연도(Yahoo 의 0y), 1 은 그다음 회계연도(+1y)다."""
+    0 은 진행 중인 회계연도(Yahoo 의 0y), 1 은 그다음 회계연도(+1y)다.
+    애널리스트가 없는 종목에도 두 해의 칸은 온다(값만 빈다). 두 해 가운데 하나가 없거나 예상치 칸(avg)이 없으면 응답의 모양이
+    바뀐 것이라 '예상치 없음'으로 읽지 않고 오류를 낸다(run_us 가 '읽지 못한 응답'으로 세고 까닭을 로그에 남긴다)."""
     try:
         m = _summary(sym, "earningsTrend", streak)
     except net.FetchError:
         return None
     by = {t.get("period"): t for t in m["trend"]}
-    y0, y1 = by.get("0y") or {}, by.get("+1y") or {}
-    est0, est1 = y0.get("earningsEstimate") or {}, y1.get("earningsEstimate") or {}
-    eps0, eps1 = _raw(est0.get("avg")), _raw(est1.get("avg"))
+    y0, y1 = by["0y"], by["+1y"]
+    est0, est1 = y0["earningsEstimate"], y1["earningsEstimate"]
+    eps0, eps1 = _raw(est0["avg"]), _raw(est1["avg"])
     if eps0 is None and eps1 is None:
         return None
+    fy0, fy1 = _fy_label(y0.get("endDate")), _fy_label(y1.get("endDate"))
+    if (eps0 is not None and fy0 is None) or (eps1 is not None and fy1 is None):
+        # 연도 표기는 화면 문구에 그대로 들어간다. 읽지 못한 채 실으면 '애널리스트 None EPS … 예상'이 공개된다
+        raise ValueError(f"예상 EPS 는 있는데 회계연도 끝 날짜를 읽을 수 없다: {y0.get('endDate')!r} · {y1.get('endDate')!r}")
     rev = y0.get("epsRevisions") or {}
-    return {"fy0": _fy_label(y0.get("endDate")), "eps0": eps0, "fy1": _fy_label(y1.get("endDate")), "eps1": eps1,
+    return {"fy0": fy0, "eps0": eps0, "fy1": fy1, "eps1": eps1,
             "n_est": int(_raw(est0.get("numberOfAnalysts")) or 0),
             "up": int(_raw(rev.get("upLast30days")) or 0), "down": int(_raw(rev.get("downLast30days")) or 0)}
 
