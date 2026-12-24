@@ -2082,7 +2082,10 @@ def test_collection_failure_thresholds_are_the_documented_ones():
     for said in (f"공개본에 {run.SUSPECT_EMPTY_FROM}개 이상 있던 갈래", f"연달아 {run.ANALYST_MAX_FAILS}번 실패",
                  f"{run.ANALYST_MAX_SECONDS // 60}분 넘게", f"받지 못한 비율 {run.ANALYST_MAX_FAIL_SHARE:.0%} 초과",
                  # 그만 묻지 않고 지나갈 수 있는 끝의 빠른 실패: (연달아 기준 - 1) × 나란히 보내는 요청 수(2)
-                 f"빠르게 실패한 요청이 {(run.ANALYST_MAX_FAILS - 1) * 2}건 이하"):
+                 f"빠르게 실패한 요청이 {(run.ANALYST_MAX_FAILS - 1) * 2}건 이하",
+                 # 미국 종목 목록(종목 디렉터리 + Yahoo 시세)이 온전한지 가리는 기준
+                 f"{us_yahoo.SYMDIR_MIN_ROWS:,}행 미만", f"물은 종목의 {us_yahoo.QUOTE_MIN_SHARE:.0%} 에 못 미치",
+                 f"시총이 실린 것이 {us_yahoo.MCAP_MIN_SHARE:.0%} 에 못 미치", f"{us_yahoo.QUOTE_BATCH}종목씩"):
         assert said in readme, said
     weekly = (root / ".github" / "workflows" / "gems-weekly.yml").read_text(encoding="utf-8")
     # 작업(job) 수준의 제한만 본다. 단계에 따로 건 제한이나 줄 끝 주석을 더해도 이 시험이 깨지지 않게 한다

@@ -33,7 +33,7 @@ EXIT_COPY_GUARD = 3
 EXIT_MARKET_FAILED = 4
 EXIT_NO_LIST = 5
 ANALYST_MAX_FAILS = 6                 # 미국 애널리스트 자료: 이만큼 연달아 실패하면 그 실행에서는 더 묻지 않는다
-ANALYST_MAX_SECONDS = 40 * 60         # 그 자료를 묻는 데 이만큼 넘게 걸려도 더 묻지 않는다(보통은 12분 안팎)
+ANALYST_MAX_SECONDS = 40 * 60         # 그 자료를 묻는 데 이만큼 넘게 걸려도 더 묻지 않는다(보통은 몇 분이면 끝난다)
 ANALYST_MAX_FAIL_SHARE = 0.1          # 그 자료를 받지 못한 비율이 이보다 높으면 미국 목록을 새로 내지 않는다
 SUSPECT_EMPTY_FROM = 10               # 지난 목록에 이만큼 있던 갈래가 통째로 비면 수집 고장으로 본다
 
