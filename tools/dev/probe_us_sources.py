@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+"""임시 진단(가지 claude/us-source-probe 전용. main 에 넣지 않는다).
+
+깃허브 러너에서 발굴 미국편의 수집원이 응답하는지 본다. 2026-12-20 주간 실행에서 나스닥 종목 목록 요청이
+시간 초과(90초 × 4회)로 실패한 것이 매번 그런지, 요청하는 쪽(클라이언트 · 헤더)에 따라 달라지는지,
+그리고 미국 수집의 나머지 단계(SEC · Yahoo)와 대신 쓸 만한 곳이 러너에서 열리는지를 한 번에 확인한다.
+
+  python tools/dev/probe_us_sources.py nasdaq <req-prod|req-full|curl-h2-prod|curl-h2-full|curl-h1-full>
+  python tools/dev/probe_us_sources.py alt
+
+아무것도 쓰거나 커밋하지 않는다. 결과는 로그에 한 줄씩, 마지막에 RESULT 로 시작하는 JSON 한 줄. 종료 코드는 늘 0.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import requests
+
+REPO = Path(__file__).resolve().parents[2]
+# screener/config.py 의 값 그대로(운영 코드가 보내는 것과 같은 요청을 재현한다)
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+SEC_UA = "MaesuScoutScreener/0.1"
+PROD = {"User-Agent": BROWSER_UA, "Accept": "application/json, text/plain, */*"}
+FULL = {**PROD, "Accept-Language": "en-US,en;q=0.9", "Origin": "https://www.nasdaq.com",
+        "Referer": "https://www.nasdaq.com/", "Cache-Control": "no-cache", "Pragma": "no-cache"}
+
+LIST_SMALL = "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=25&offset=0"
+LIST_FULL = "https://api.nasdaq.com/api/screener/stocks?tableonly=true&download=true"
+FC = "https://api.nasdaq.com/api/analyst/{sym}/earnings-forecast"
+TP = "https://api.nasdaq.com/api/analyst/{sym}/targetprice"
+
+
+def log(*a):
+    print(*a, flush=True)
+
+
+def gems_us_tickers():
+    try:
+        d = json.loads((REPO / "gems.json").read_text(encoding="utf-8"))
+        return sorted({c["ticker"] for t in ("A", "B") for c in (d.get("us") or {}).get(t) or []})
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def req_get(url, headers, timeout, session=None):
+    t0 = time.monotonic()
+    try:
+        r = (session or requests).get(url, headers=headers, timeout=timeout)
+    except requests.RequestException as e:
+        return {"ok": False, "sec": round(time.monotonic() - t0, 1), "err": f"{type(e).__name__}: {str(e)[:140]}"}
+    return {"ok": True, "status": r.status_code, "sec": round(time.monotonic() - t0, 1),
+            "bytes": len(r.content), "text": r.text}
+
+
+def curl_get(url, headers, timeout, http1=False):
+    fd, tmp = tempfile.mkstemp(suffix=".body")
+    os.close(fd)
+    args = ["curl", "-sS", "-m", str(timeout), "--compressed", "-o", tmp,
+            "-w", "%{http_code} %{http_version} %{time_total} %{size_download}"]
+    if http1:
+        args.append("--http1.1")
+    for k, v in headers.items():
+        args += ["-H", f"{k}: {v}"]
+    args.append(url)
+    t0 = time.monotonic()
+    p = subprocess.run(args, capture_output=True, text=True)
+    sec = round(time.monotonic() - t0, 1)
+    try:
+        text = Path(tmp).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    parts = (p.stdout or "").split()
+    if p.returncode != 0 or len(parts) < 4:
+        return {"ok": False, "sec": sec, "err": f"curl exit {p.returncode}: {(p.stderr or '').strip()[:140]}"}
+    return {"ok": True, "status": int(parts[0]), "http": parts[1], "sec": sec, "bytes": int(float(parts[3])), "text": text}
+
+
+def brief(res, kind):
+    """응답 한 건을 한 줄 요약으로. kind: list | analyst | raw"""
+    if not res["ok"]:
+        return {"ok": False, "sec": res["sec"], "err": res["err"]}
+    out = {"ok": res["status"] == 200, "status": res["status"], "sec": res["sec"], "bytes": res["bytes"]}
+    if "http" in res:
+        out["http"] = res["http"]
+    try:
+        j = json.loads(res["text"])
+    except ValueError:
+        out["ok"] = False
+        out["body"] = " ".join(res["text"][:120].split())
+        return out
+    if kind == "list":
+        data = (j or {}).get("data") or {}
+        rows = data.get("rows") or ((data.get("table") or {}).get("rows")) or []
+        out["rows"] = len(rows)
+        out["rCode"] = ((j or {}).get("status") or {}).get("rCode")
+        if rows:
+            out["keys"] = sorted(rows[0].keys())[:14]
+        out["ok"] = out["ok"] and len(rows) > 0
+    elif kind == "analyst":
+        st = (j or {}).get("status") or {}
+        out["rCode"] = st.get("rCode")
+        out["has_data"] = isinstance((j or {}).get("data"), dict)
+        codes = [m.get("code") for m in (st.get("bCodeMessage") or []) if isinstance(m, dict)]
+        if codes:
+            out["bCodes"] = codes
+        out["ok"] = out["ok"] and st.get("rCode") == 200
+    return out
+
+
+def probe_nasdaq(variant):
+    use_curl = variant.startswith("curl")
+    headers = FULL if variant.endswith("full") else PROD
+    http1 = "h1" in variant
+    session = None if use_curl else requests.Session()
+
+    def get(url, timeout):
+        if use_curl:
+            return curl_get(url, headers, timeout, http1=http1)
+        return req_get(url, headers, timeout, session=session)
+
+    result = {"variant": variant}
+    log(f"[{variant}] client={'curl' if use_curl else 'requests ' + requests.__version__} "
+        f"headers={'FULL' if headers is FULL else 'PROD'} http1={http1}")
+    # 1) 운영과 같은 요청(전 종목 목록). 운영은 timeout 90초 × 4회였다. 여기서는 한 번만 본다
+    result["list_full"] = brief(get(LIST_FULL, 90), "list")
+    log(f"[{variant}] list_full  {json.dumps(result['list_full'], ensure_ascii=False)}")
+    time.sleep(1)
+    result["list_small"] = brief(get(LIST_SMALL, 40), "list")
+    log(f"[{variant}] list_small {json.dumps(result['list_small'], ensure_ascii=False)}")
+    time.sleep(1)
+    result["fc_AAPL"] = brief(get(FC.format(sym="AAPL"), 30), "analyst")
+    log(f"[{variant}] fc AAPL    {json.dumps(result['fc_AAPL'], ensure_ascii=False)}")
+    time.sleep(0.5)
+    result["tp_AAPL"] = brief(get(TP.format(sym="AAPL"), 30), "analyst")
+    log(f"[{variant}] tp AAPL    {json.dumps(result['tp_AAPL'], ensure_ascii=False)}")
+    # 2) 애널리스트 자료를 연달아 물을 때(운영은 종목 300개 안팎 × 2). 첫 요청이 됐을 때만 15종목을 본다
+    burst = {"asked": 0, "ok": 0, "fail": 0, "slowest": 0.0, "first_err": None}
+    if result["fc_AAPL"]["ok"] or result["tp_AAPL"]["ok"]:
+        streak = 0
+        for sym in gems_us_tickers()[:15]:
+            for label, url in (("fc", FC), ("tp", TP)):
+                time.sleep(0.35)
+                b = brief(get(url.format(sym=sym), 20), "analyst")
+                burst["asked"] += 1
+                burst["slowest"] = max(burst["slowest"], b["sec"])
+                if b["ok"]:
+                    burst["ok"] += 1
+                    streak = 0
+                else:
+                    burst["fail"] += 1
+                    streak += 1
+                    if burst["first_err"] is None:
+                        burst["first_err"] = f"{sym} {label}: {json.dumps(b, ensure_ascii=False)[:200]}"
+                if streak >= 4:
+                    break
+            if streak >= 4:
+                burst["stopped"] = "연달아 4번 실패"
+                break
+    result["analyst_burst"] = burst
+    log(f"[{variant}] burst      {json.dumps(burst, ensure_ascii=False)}")
+    return result
+
+
+def _line(name, res, extra=None):
+    out = {"ok": bool(res.get("ok")) and res.get("status") == 200, "sec": res.get("sec")}
+    if res.get("ok"):
+        out["status"], out["bytes"] = res["status"], res["bytes"]
+    else:
+        out["err"] = res.get("err")
+    if extra:
+        out.update(extra)
+    log(f"[alt] {name:28s} {json.dumps(out, ensure_ascii=False)}")
+    return out
+
+
+def _json(res):
+    try:
+        return json.loads(res["text"]) if res.get("ok") else None
+    except ValueError:
+        return None
+
+
+def probe_alt():
+    result = {}
+    sec_h = {"User-Agent": SEC_UA, "Accept-Encoding": "gzip, deflate"}
+
+    # ── SEC(운영 코드가 쓰는 곳. 러너에서는 12/20 에 이 단계까지 가 보지 못했다) ──
+    r = req_get("https://data.sec.gov/api/xbrl/frames/us-gaap/Assets/USD/CY2026Q3I.json", sec_h, 60)
+    j = _json(r)
+    result["sec_frames_assets"] = _line("sec frames Assets Q3I", r, {"n": len((j or {}).get("data") or [])})
+    time.sleep(0.3)
+    r = req_get("https://data.sec.gov/submissions/CIK0000320193.json", sec_h, 40)
+    j = _json(r)
+    result["sec_submissions"] = _line("sec submissions AAPL", r, {"tickers": (j or {}).get("tickers"),
+                                                                 "exchanges": (j or {}).get("exchanges")})
+    time.sleep(0.3)
+    r = req_get("https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json", sec_h, 90)
+    j = _json(r)
+    dei = sorted(((j or {}).get("facts") or {}).get("dei") or {})
+    result["sec_companyfacts"] = _line("sec companyfacts AAPL", r, {"dei_tags": dei[:6]})
+    time.sleep(0.3)
+    # ── SEC 로 종목 목록 · 주식 수를 대신할 수 있는가 ──
+    r = req_get("https://www.sec.gov/files/company_tickers_exchange.json", sec_h, 60)
+    j = _json(r)
+    rows = (j or {}).get("data") or []
+    ex = {}
+    for row in rows:
+        ex[str(row[3])] = ex.get(str(row[3]), 0) + 1
+    result["sec_tickers_exchange"] = _line("sec company_tickers_exchange", r,
+                                           {"fields": (j or {}).get("fields"), "n": len(rows), "by_exchange": ex})
+    time.sleep(0.3)
+    for per in ("CY2026Q3I", "CY2026Q2I"):
+        r = req_get(f"https://data.sec.gov/api/xbrl/frames/dei/EntityCommonStockSharesOutstanding/shares/{per}.json", sec_h, 60)
+        j = _json(r)
+        result[f"sec_frames_shares_{per}"] = _line(f"sec frames shares {per}", r, {"n": len((j or {}).get("data") or [])})
+        time.sleep(0.3)
+
+    # ── 나스닥 트레이더 종목 디렉터리(공개 배포 파일) ──
+    for name in ("nasdaqlisted.txt", "otherlisted.txt"):
+        r = req_get(f"https://www.nasdaqtrader.com/dynamic/symdir/{name}", {"User-Agent": SEC_UA}, 40)
+        text = r.get("text") or ""
+        lines = text.splitlines()
+        result[f"nasdaqtrader_{name}"] = _line(f"nasdaqtrader {name}", r,
+                                               {"lines": len(lines), "head": lines[0][:110] if lines else None,
+                                                "tail": lines[-1][:60] if lines else None})
+        time.sleep(0.3)
+
+    # ── Yahoo(운영의 점수 갱신 로봇이 러너에서 매일 쓰는 곳) ──
+    yh = dict(PROD)
+    r = req_get("https://query1.finance.yahoo.com/v8/finance/chart/AAPL?range=5d&interval=1d", yh, 30)
+    j = _json(r)
+    meta = ((((j or {}).get("chart") or {}).get("result") or [{}])[0] or {}).get("meta") or {}
+    result["yahoo_chart"] = _line("yahoo chart AAPL", r, {"price": meta.get("regularMarketPrice")})
+    time.sleep(0.3)
+    r = req_get("https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/AAPL"
+                "?type=quarterlyDilutedAverageShares,trailingMarketCap,quarterlyMarketCap"
+                f"&period1=1700000000&period2={int(time.time())}", yh, 30)
+    j = _json(r)
+    types = []
+    for it in (((j or {}).get("timeseries") or {}).get("result") or []):
+        t = ((it.get("meta") or {}).get("type") or [None])[0]
+        vals = it.get(t) or []
+        last = vals[-1] if vals else None
+        types.append({"type": t, "n": len(vals), "last": (last or {}).get("asOfDate"),
+                      "val": ((last or {}).get("reportedValue") or {}).get("raw")})
+    result["yahoo_timeseries"] = _line("yahoo timeseries AAPL", r, {"series": types})
+    time.sleep(0.3)
+    # 쿠키 + crumb 이 필요한 quoteSummary(애널리스트 예상치 · 의견 수 · 시총)
+    s = requests.Session()
+    crumb = None
+    try:
+        s.get("https://fc.yahoo.com", headers=yh, timeout=20)
+    except requests.RequestException as e:
+        log(f"[alt] yahoo cookie: {type(e).__name__}")
+    r = req_get("https://query1.finance.yahoo.com/v1/test/getcrumb", yh, 20, session=s)
+    if r.get("ok") and r["status"] == 200 and r["text"] and "<" not in r["text"] and len(r["text"]) < 40:
+        crumb = r["text"].strip()
+    result["yahoo_crumb"] = _line("yahoo crumb", r, {"got": bool(crumb)})
+    qs = {"asked": 0, "ok": 0, "with_eps_est": 0, "with_n_opinions": 0, "with_mcap": 0, "first_err": None}
+    if crumb:
+        for sym in ["AAPL"] + gems_us_tickers()[:11]:
+            time.sleep(0.4)
+            r = req_get(f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{sym}"
+                        f"?modules=earningsTrend,financialData,price&crumb={quote(crumb, safe='')}", yh, 30, session=s)
+            qs["asked"] += 1
+            j = _json(r)
+            res0 = ((((j or {}).get("quoteSummary") or {}).get("result")) or [None])[0]
+            if not (r.get("ok") and r["status"] == 200 and res0):
+                if qs["first_err"] is None:
+                    qs["first_err"] = f"{sym}: status={r.get('status')} {r.get('err') or (r.get('text') or '')[:120]}"
+                continue
+            qs["ok"] += 1
+            trend = ((res0.get("earningsTrend") or {}).get("trend")) or []
+            if any(((t.get("earningsEstimate") or {}).get("avg") or {}).get("raw") is not None
+                   for t in trend if t.get("period") in ("0y", "+1y")):
+                qs["with_eps_est"] += 1
+            if ((res0.get("financialData") or {}).get("numberOfAnalystOpinions") or {}).get("raw") is not None:
+                qs["with_n_opinions"] += 1
+            if ((res0.get("price") or {}).get("marketCap") or {}).get("raw") is not None:
+                qs["with_mcap"] += 1
+            if sym == "AAPL":
+                qs["sample_AAPL"] = {
+                    "trend": [{"period": t.get("period"), "end": t.get("endDate"),
+                               "eps_avg": ((t.get("earningsEstimate") or {}).get("avg") or {}).get("raw"),
+                               "n": ((t.get("earningsEstimate") or {}).get("numberOfAnalysts") or {}).get("raw")}
+                              for t in trend if t.get("period") in ("0y", "+1y")],
+                    "n_opinions": ((res0.get("financialData") or {}).get("numberOfAnalystOpinions") or {}).get("raw"),
+                    "mcap": ((res0.get("price") or {}).get("marketCap") or {}).get("raw")}
+        # 여러 종목 시세 · 시총을 한 번에(v7 quote)
+        time.sleep(0.4)
+        syms = ",".join(gems_us_tickers()[:40])
+        r = req_get(f"https://query1.finance.yahoo.com/v7/finance/quote?symbols={syms}&crumb={quote(crumb, safe='')}",
+                    yh, 30, session=s)
+        j = _json(r)
+        got = (((j or {}).get("quoteResponse") or {}).get("result")) or []
+        result["yahoo_quote_batch"] = _line("yahoo v7 quote x40", r,
+                                            {"n": len(got), "with_mcap": sum(1 for q in got if q.get("marketCap")),
+                                             "with_shares": sum(1 for q in got if q.get("sharesOutstanding"))})
+    result["yahoo_quote_summary"] = qs
+    log(f"[alt] {'yahoo quoteSummary x12':28s} {json.dumps(qs, ensure_ascii=False)}")
+    return result
+
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else ""
+    try:
+        if mode == "nasdaq":
+            result = probe_nasdaq(argv[2])
+        elif mode == "alt":
+            result = probe_alt()
+        else:
+            log(__doc__)
+            return 0
+    except Exception as e:  # noqa: BLE001 — 진단은 어디서 멈췄는지만 남기고 끝낸다
+        import traceback
+        log("probe 예외:\n" + traceback.format_exc())
+        result = {"mode": mode, "crashed": f"{type(e).__name__}: {e}"}
+    log("RESULT " + json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
