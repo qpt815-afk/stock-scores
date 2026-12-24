@@ -5,7 +5,8 @@ name: US source probe (임시 진단)
 # 실제 Yahoo 에서 crumb 이 거절됐을 때(HTTP 401) 새로 받아 다시 묻는지도 본다. 아무것도 커밋하지 않는다.
 # 결과(gems.json · evaluated_us.csv · 로그)는 아티팩트로만 남긴다. 비밀을 쓰지 않는다.
 # 1차(나스닥 요청 방식 5가지)는 실행 51519124937, 2차(전 종목 규모)는 51520453226, 3차(응답 모양 · 300건)는 51521139710,
-# 4차(검토 전 코드로 끝까지)는 51525882014.
+# 4차(검토 전 코드로 끝까지)는 51525882014, 5차(검토 반영 코드 + crumb 갱신)는 51534276621.
+# 6차: 5차에서 Yahoo 시세에 시총이 실리지 않은 보통주가 84종목이었다(2차에서는 28). 어떤 종목이 왜 빠지는지 본다(mcap-gaps).
 on:
   push:
     branches: ["claude/us-source-probe"]
@@ -18,6 +19,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  mcap-gaps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "requests==2.34.2"
+      - name: 시총이 실리지 않은 종목 살펴보기
+        run: |
+          mkdir -p screener/out/gaps
+          python tools/dev/probe_mcap_gaps.py screener/out/gaps 2>&1 | tee screener/out/gaps/gaps.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mcap-gaps
+          path: screener/out/gaps
+          retention-days: 7
+
   full-us-run:
     runs-on: ubuntu-latest
     timeout-minutes: 60
