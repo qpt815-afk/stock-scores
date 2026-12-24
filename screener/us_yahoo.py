@@ -263,6 +263,14 @@ def _summary(sym, module, streak):
     return streak.call(get) if streak else get()
 
 
+def forget_analyst(symbols):
+    """이 종목들의 애널리스트 응답을 캐시에서 지운다. run_us 가 그 자료를 통째로 빈 것으로 본 날에 쓴다: 값이 빈 응답도
+    하나하나는 정상 모양이라 캐시에 남는데, 그대로 두면 캐시가 사는 동안 다시 돌려도 요청 없이 같은 응답을 꺼내 같은 실패가 난다."""
+    for sym in symbols:
+        for module in _SUMMARY_NEEDS:
+            net.cache_path("yahoo_qs", SUMMARY.format(sym=quote(sym, safe=""), module=module)).unlink(missing_ok=True)
+
+
 def _raw(cell):
     """Yahoo 의 숫자 칸({"raw": 2.865, "fmt": "2.87"})의 값. 값이 없는 칸은 빈 표({})로 온다 → None(칸이 아예 없을 때도).
     값이 있는데 읽을 수 없는 칸(열쇠 이름이 바뀜 · 숫자가 아님)은 '없음'으로 읽지 않고 오류를 낸다. 그렇게 읽으면 모든 종목이

@@ -2082,6 +2082,33 @@ def test_analyst_emptiness_guard_counts_opinions_only_among_answered_requests(mo
     assert (funnel["analyst_covered"], funnel["analyst_failed"]) == (9, 4)
 
 
+def test_analyst_replies_of_a_day_judged_empty_are_asked_again_on_the_next_run(tmp_path, monkeypatch):
+    # 통째로 빈 것으로 본 날의 응답도 하나하나는 정상 모양('애널리스트 없음')이라 캐시에 남는다(사흘). 그대로 두면 다시 돌려도
+    # 요청 없이 같은 응답을 꺼내 같은 실패가 난다 → 그날 받은 애널리스트 응답은 캐시에서 지워 다음 실행이 새로 묻게 한다.
+    import pytest
+    from screener import net, run
+    through_cache = net.get_json
+    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)])
+    monkeypatch.setattr(net, "get_json", through_cache)             # 애널리스트 요청이 net 의 캐시를 그대로 타게 한다
+    empty = {"day": True}
+
+    def respond(url, params):
+        if not empty["day"]:
+            return _yahoo_covered(url)
+        # 한 종목은 요청이 실패했다(실패한 요청은 캐시에 남지 않는다. 지울 것이 없어도 탈이 없어야 한다)
+        return _FakeResponse({}, status=404) if _asked_symbol(url) == "S19" else _yahoo_reply(url)
+
+    sent = _fake_transport(monkeypatch, tmp_path, respond)
+    with pytest.raises(run.CollectError, match="애널리스트 자료가 통째로"):
+        run.run_us()
+    assert len(sent) == 40
+    empty["day"] = False                                            # 자료 제공이 돌아왔다
+    cands, funnel, evaluated = run.run_us()
+    assert len(sent) == 80 and (funnel["analyst_with_forecast"], funnel["analyst_covered"]) == (20, 20)
+    run.run_us()
+    assert len(sent) == 80                                          # 받은 실행의 응답은 캐시에 남아 다시 묻지 않는다
+
+
 def test_trial_run_with_limit_is_not_judged_by_the_analyst_emptiness_guard(monkeypatch):
     # --limit 시험 실행은 몇 종목만 본다. 그 몇 종목에 애널리스트가 없다고 수집 고장은 아니다.
     from screener import run
