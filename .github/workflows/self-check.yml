@@ -1,0 +1,69 @@
+name: Self check (자기 점검)
+
+# 무엇: tools/selfcheck.py 가 앱 데이터 · 로봇(워크플로) · 바깥 주소를 검사해 ✅ 정상 / ⚠️ 주의 / 🚨 문제를 매기고,
+#       결과(selfcheck.json · selfcheck.md)를 selfcheck-status 가지에 덮어쓴다(커밋 1개만 유지 — main 은 건드리지 않는다).
+#       Claude 예약작업이 매일 아침 그 결과를 읽어 형석님께 알린다.
+#       이 워크플로는 문제를 찾아도 '성공'으로 끝난다. '실패'로 끝났다면 점검 스크립트 자체가 죽은 것이다.
+# 왜:   깃허브 실패 메일은 읽히지 않았고, 로봇이 안 돈 경우 · 성공으로 끝났지만 결과가 빈 경우(2026-12-20 발굴 미국편) ·
+#       깃허브 밖의 고장(Supabase 일시중지)은 그 메일조차 없었다.
+# 언제: ① 점수 갱신(Daily v2.2 Scores) · 발굴 타이밍(Gems timing)이 끝날 때마다 — 하루 약 8회
+#       ② 예비 예약 07:07 · 20:37 KST — 위 워크플로들이 아예 안 돌아도 점검은 돌게(깃허브 예약은 몇 시간 늦을 수 있다)
+#       ③ 수동(workflow_dispatch)
+# 비밀: 없음. 권한은 실행 기록 읽기와 결과 가지 쓰기뿐이다.
+# 점검 항목을 늘리려면: tools/selfcheck.py 의 EXPECT_DATA · EXPECT_WORKFLOWS (README '자기 점검' 절).
+on:
+  workflow_run:
+    workflows: ["Daily v2.2 Scores", "Gems timing (발굴 타이밍 점수)"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "7 22 * * *"    # 07:07 KST
+    - cron: "37 11 * * *"   # 20:37 KST
+  workflow_dispatch:
+
+permissions:
+  contents: write   # selfcheck-status 가지에 결과를 올린다
+  actions: read     # 워크플로 실행 기록을 읽는다
+
+concurrency:
+  group: self-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: 코드 가져오기(지금의 main)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      # 직전 결과와 이어 붙여야 '처음 관측 시각'과 '해결됨'을 계산할 수 있다. 가지가 아직 없으면(첫 실행) 빈 값으로 시작한다.
+      - name: 직전 결과 가져오기
+        run: |
+          if git fetch -q --depth 1 origin selfcheck-status 2>/dev/null; then
+            git show FETCH_HEAD:selfcheck.json > "$RUNNER_TEMP/prev.json" || echo '{}' > "$RUNNER_TEMP/prev.json"
+          else
+            echo '{}' > "$RUNNER_TEMP/prev.json"
+          fi
+
+      # 러너에 들어 있는 파이썬을 그대로 쓴다(표준 라이브러리만 쓰므로 설치 단계가 없다 — 고장 날 곳을 줄인다).
+      - name: 점검
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/selfcheck.py --prev "$RUNNER_TEMP/prev.json" --out "$RUNNER_TEMP/status"
+
+      - name: 결과 올리기(selfcheck-status 가지 — 커밋 1개만 유지)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/status"
+          git init -q -b selfcheck-status
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "self-check $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" selfcheck-status

@@ -21,10 +21,16 @@ UA = {"User-Agent": "Mozilla/5.0"}
 
 
 def load_corp_map(key):
-    """종목코드(6자리) → DART corp_code(8자리) 매핑. corpCode.xml(zip) 1회 다운로드."""
-    r = requests.get(f"{BASE}/corpCode.xml", params={"crtfc_key": key}, headers=UA, timeout=60)
+    """종목코드(6자리) → DART corp_code(8자리) 매핑. corpCode.xml(zip) 1회 다운로드.
+    requests 의 접속 오류 문구에는 crtfc_key 가 든 요청 주소가 들어가고 호출부는 예외 문구를 그대로 찍는다.
+    그래서 오류 종류만 남긴 새 예외로 바꾸고 원인 사슬도 끊는다(from None — 없으면 traceback 에 원래 문구가 찍힌다)."""
+    try:
+        r = requests.get(f"{BASE}/corpCode.xml", params={"crtfc_key": key}, headers=UA, timeout=60)
+    except requests.RequestException as e:
+        raise RuntimeError(f"corpCode 접속 실패: {type(e).__name__}") from None
     if "zip" not in (r.headers.get("content-type") or "") and r.content[:2] != b"PK":
-        raise RuntimeError(f"corpCode 응답이 zip이 아님(키 확인): {r.text[:120]}")
+        # 본문이 키를 되돌려 줘도 남지 않게, 자르기 전에 가린다
+        raise RuntimeError(f"corpCode 응답이 zip이 아님(키 확인): {r.text.replace(key, '***')[:120]}")
     z = zipfile.ZipFile(io.BytesIO(r.content))
     root = ET.fromstring(z.read(z.namelist()[0]))
     m = {}

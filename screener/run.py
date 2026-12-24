@@ -6,6 +6,11 @@
   python -m screener.run --limit 200  # 시험용(시장별 앞쪽 N개만)
 
 결과: screener/out/gems.json(앱 연동용), evaluated_{kr,us}.csv(전수 감사용), report.html(사람용)
+
+종료 코드: 0 정상 · 3 문구 검사 실패(gems.json 을 공개하지 말 것)
+          · 4 받지 못한 시장이 있음(그 시장은 공개본의 지난 목록 그대로이거나, 되살릴 목록이 없었다면 비어 있다.
+            gems.json 은 공개해도 된다)
+          · 5 받은 시장도 되살릴 지난 목록도 없음(gems.json 을 쓰지 않았다)
 """
 import argparse
 import csv
@@ -18,11 +23,25 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import config as C
-from . import kr_naver, normalize, prices, rules, sectors, us_sec
+from . import kr_naver, net, normalize, prices, rules, sectors, us_sec
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
 OUT = ROOT / "out"
+PUBLISHED_GEMS = REPO / "gems.json"   # 주간 워크플로가 올리는 공개본. 받지 못한 시장에는 여기 있는 지난 목록을 되살린다
+EXIT_COPY_GUARD = 3
+EXIT_MARKET_FAILED = 4
+EXIT_NO_LIST = 5
+ANALYST_MAX_FAILS = 6                 # 미국 애널리스트 자료: 이만큼 연달아 실패하면 그 실행에서는 더 묻지 않는다
+ANALYST_MAX_SECONDS = 40 * 60         # 그 자료를 묻는 데 이만큼 넘게 걸려도 더 묻지 않는다(보통은 12분 안팎)
+ANALYST_MAX_FAIL_SHARE = 0.1          # 그 자료를 받지 못한 비율이 이보다 높으면 미국 목록을 새로 내지 않는다
+SUSPECT_EMPTY_FROM = 10               # 지난 목록에 이만큼 있던 갈래가 통째로 비면 수집 고장으로 본다
+
+
+class CollectError(Exception):
+    """수집이 온전하지 않아 그 시장의 이번 결과를 쓰지 않는다(main 이 지난 목록을 그대로 둔다)."""
+
+
 FIN_SECTOR_SIC = range(6000, 6800)   # 금융·보험·부동산(리츠)·스팩(6770)
 
 
@@ -248,6 +267,15 @@ def _fails(ev):
 
 
 # ── 미국 ───────────────────────────────────────────────────────────────────
+def _first_unread(stage, fcs, covs):
+    """애널리스트 응답을 읽다 난 첫 오류를 로그에 실을 말로(없으면 None): 어느 종목의 어느 자료에서 무슨 오류였는가."""
+    for label, got in (("컨센서스", fcs), ("커버리지", covs)):
+        for (r, _), x in zip(stage, got):
+            if isinstance(x, Exception):
+                return net.oneline(net.redact(f"{r['ticker']} {label} — {type(x).__name__}: {x}"))[:200]
+    return None
+
+
 def run_us(limit=None, app=None, today=None):
     log("[US] 나스닥 전 종목 목록")
     allrows = us_sec.fetch_nasdaq_list()
@@ -298,7 +326,8 @@ def run_us(limit=None, app=None, today=None):
     evaluated, stage = [], []
     for (cik, sb, r), fj in zip(joined, facts):
         r = {**r, "name": us_sec.clean_name(r["name"]),
-             "exchange_sec": ",".join(sb.get("exchanges") or []), "cik": cik, "sic": sb.get("sic"),
+             "exchange_sec": ",".join(x for x in sb.get("exchanges") or [] if x),   # null 이 섞인 회사가 있다
+             "cik": cik, "sic": sb.get("sic"),
              "sector": sectors.us_sector(sb.get("sic"), fallback=r.get("sector") or sb.get("sic_desc") or "")}
         if isinstance(fj, Exception) or not fj:
             evaluated.append({**_brief(r), "status": "데이터없음"})
@@ -316,8 +345,34 @@ def run_us(limit=None, app=None, today=None):
     funnel["health_prelim_ok"] = len(stage)
     log(f"  1차 재무 통과 {len(stage)} → 주가 수집")
     hists = _pmap(lambda x: prices.fetch_history(x[0]["ticker"].replace("/", "-")), stage, workers=4, label="주가")
-    fcs = _pmap(lambda x: us_sec.analyst_forecast(x[0]["ticker"].replace("/", ".")), stage, workers=2, label="컨센서스")
-    covs = _pmap(lambda x: us_sec.analyst_coverage(x[0]["ticker"].replace("/", ".")), stage, workers=2, label="커버리지")
+    # 애널리스트 자료가 없는 종목은 정상이다: 예상치가 없으면 최근 실적 증가율로 PEG 를 보고, 의견을 낸 애널리스트가
+    # 두 명 이하(없음 포함)면 '관심 밖' 표시를 붙인다. 요청이 실패해 알 수 없는 종목에는 그 표시를 붙이지 않는다.
+    # 그러나 요청이 무더기로 실패한 날에 그대로 판정하면 A 갈래에 드는 종목과 '관심 밖' 표시가 통째로 달라진다 → 그 목록은 쓰지 않는다.
+    # 나스닥이 응답을 붙잡아 두는 날에 건마다 재시도 끝까지 기다리면 작업 제한 시간을 넘긴다(그러면 한국 목록도 커밋되지 못한다)
+    # → 연달아 실패하거나, 실패가 띄엄띄엄 나서 이 단계가 너무 오래 걸리면 그만 묻는다.
+    # 요청은 둘씩 나란히 보낸다(workers=2). 막히기 직전에 나가 있던 요청 하나가 실패 다섯 건 뒤에 성공으로 돌아오면 연속 수가
+    # 0 으로 돌아가므로, 목록 끝의 빠른 실패는 10건까지 그만 묻지 않고 지나갈 수 있다(그때는 아래 비율 기준만 적용된다).
+    # 워커를 늘리면 이 한계도 그만큼 늘어난다.
+    analyst = net.FailStreak(limit=ANALYST_MAX_FAILS, budget=ANALYST_MAX_SECONDS)
+    fcs = _pmap(lambda x: us_sec.analyst_forecast(x[0]["ticker"].replace("/", "."), analyst), stage, workers=2, label="컨센서스")
+    covs = _pmap(lambda x: us_sec.analyst_coverage(x[0]["ticker"].replace("/", "."), analyst), stage, workers=2, label="커버리지")
+    # 응답을 읽다 난 오류(안쪽 모양이 바뀐 응답)도 받지 못한 것으로 센다('연달아 실패'에는 들지 않는다: 요청은 응답을 받았다).
+    # 그런 오류는 _pmap 이 종목별 값으로 돌려준다
+    lost = analyst.failed + sum(isinstance(x, Exception) for x in fcs + covs)
+    if lost:
+        # 까닭도 남긴다: 시간 초과인지, 차단(오류 본문)인지, 응답 모양이 바뀐 것인지에 따라 다시 돌릴지 코드를 손볼지가 갈린다.
+        # 처음 실패가 따로 난 한 건일 수 있어, 마지막으로 실패한 요청(그만 묻게 만든 쪽)의 까닭이 다르면 함께 적는다
+        unread = _first_unread(stage, fcs, covs)
+        log(f"  애널리스트 자료 {analyst.asked}건 중 {lost}건을 받지 못함" + (f" ({analyst.why})" if analyst.stopped else "")
+            + (f". 처음 실패한 요청: {analyst.first_error}" if analyst.first_error else "")
+            + (f". 마지막으로 실패한 요청: {analyst.last_error}" if analyst.last_error != analyst.first_error else "")
+            + (f". 처음 읽지 못한 응답: {unread}" if unread else ""))
+    # 그만 묻기로 한 실행은 받지 못한 비율과 상관없이 쓰지 않는다. 멈춘 뒤의 요청은 모두 건너뛰므로 빠진 자료가 목록의 끝
+    # (시총이 작은 종목. '관심 밖' 표시가 몰린 곳)에 몰린다.
+    if analyst.stopped or lost > analyst.asked * ANALYST_MAX_FAIL_SHARE:
+        raise CollectError(f"애널리스트 자료 {analyst.asked}건 중 {lost}건을 받지 못했다"
+                           + (f"({analyst.why})" if analyst.stopped else "")
+                           + ". 그 자료 없이 판정한 목록은 쓰지 않는다")
     cands = {"A": [], "B": []}
     n_pass = n_prov = n_liq = 0
     for (r, f), hist, fc, cov in zip(stage, hists, fcs, covs):
@@ -352,7 +407,8 @@ def run_us(limit=None, app=None, today=None):
             if ev[t]["ok"]:
                 cands[t].append(candidate(r, f, ev, t, extra))
     funnel.update({"liquidity_fail": n_liq, "health_pass": n_pass, "health_provisional": n_prov,
-                   "track_a": len(cands["A"]), "track_b": len(cands["B"])})
+                   "track_a": len(cands["A"]), "track_b": len(cands["B"]),
+                   "analyst_asked": analyst.asked, "analyst_failed": lost})
     return cands, funnel, evaluated
 
 
@@ -380,12 +436,66 @@ def write_csv(path, rows):
             w.writerow(r)
 
 
+def _load_gems(path):
+    """gems.json 을 읽는다. 없으면 None. 있는데 깨졌거나 형식(version)이 다르면 이유를 알리고 None
+    (필드 이름이 다른 옛 형식은 섞지 않는다)."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        d = json.loads(path.read_text(encoding="utf-8-sig"))     # 손으로 고쳐 BOM 이 붙은 파일도 읽는다
+    except (OSError, ValueError) as e:
+        log(f"지난 목록 파일을 읽지 못해 쓰지 않는다: {path} ({type(e).__name__})")
+        return None
+    version = d.get("version") if isinstance(d, dict) else None
+    if version != GEMS_VERSION:
+        log(f"지난 목록 파일의 형식({version})이 지금({GEMS_VERSION})과 달라 쓰지 않는다: {path}")
+        return None
+    return d
+
+
+def _market_part(d, mk):
+    """gems.json 한 벌에서 한 시장 몫(목록·개수·깔때기·생성 시각)을 떼어 낸다. 그 시장이 없으면(null) None."""
+    if not d or d.get(mk) is None:
+        return None
+    return {"list": d[mk], "counts": d.get(mk + "_all_counts"), "funnel": (d.get("funnel") or {}).get(mk),
+            "at": (d.get("generated_at_by_market") or {}).get(mk) or d.get("generated_at")}
+
+
+def _vanished(cands, prev):
+    """지난 목록에 SUSPECT_EMPTY_FROM 개 이상 있던 갈래 가운데 이번에 하나도 남지 않은 것.
+    원천 응답이 비거나 막히면 예외 없이 빈 목록이 나온다. 그것을 '이번 주 통과 종목 없음'으로 공개하지 않으려는 것이다."""
+    prev = prev or {}
+    was = prev.get("counts") or {t: len(v) for t, v in (prev.get("list") or {}).items() if isinstance(v, list)}
+    return [t for t in ("A", "B") if not cands.get(t) and (was.get(t) or 0) >= SUSPECT_EMPTY_FROM]
+
+
+def _when(iso):
+    """생성 시각 문자열 → 비교용 시각. 읽을 수 없으면 가장 옛날로 친다."""
+    try:
+        t = dt.datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def _last_part(mk, sources):
+    """한 시장의 지난 목록: 여러 gems.json(이 폴더의 직전 실행, 저장소 루트의 공개본) 가운데 가장 새것. 없으면 None."""
+    parts = [p for p in (_market_part(d, mk) for d in sources) if p]
+    return max(parts, key=lambda p: _when(p["at"])) if parts else None
+
+
 def criteria():
     keys = [k for k in dir(C) if k.isupper() and not k.startswith(("MIN_INTERVAL", "CACHE", "SEC_USER", "BROWSER"))]
     return {k: getattr(C, k) for k in keys}
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):       # 콘솔 인코딩에 없는 글자가 로그에 섞여도 죽지 않게 한다(Windows 에서 출력을
+        try:                                      # 파일로 돌리면 cp949 다). 죽으면 지난 목록을 지키는 데까지 가지 못한다
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--market", choices=["kr", "us", "all"], default="all")
     ap.add_argument("--limit", type=int, default=None)
@@ -396,42 +506,58 @@ def main(argv=None):
     app = app_universe()
     log(f"앱 유니버스(제외) 티커 표기 {len(app)}개")
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    result = {"version": GEMS_VERSION, "generated_at": now, "generated_at_by_market": {},
+    markets = ("kr", "us") if a.market == "all" else (a.market,)
+    gems_path = out_dir / "gems.json"
+    local, published = _load_gems(gems_path), _load_gems(PUBLISHED_GEMS)
+    parts, failed = {}, []
+    for mk in ("kr", "us"):
+        if mk not in markets:
+            parts[mk] = _last_part(mk, [local, published])     # 돌리지 않는 시장은 지난 결과를 그대로 둔다
+            continue
+        # 수집이 실패한 시장에 되살리는 것도, 아래 '통째로 빔'의 기준선도 공개본(이용자가 지금 보는 목록)뿐이다.
+        # 이 폴더의 직전 실행은 --limit 시험이거나 손보던 코드의 결과일 수 있다.
+        shown = _market_part(published, mk)
+        t0 = time.time()
+        try:
+            cands, funnel, evaluated = (run_kr if mk == "kr" else run_us)(limit=a.limit, app=app)
+            if not a.limit:                             # --limit 시험 실행은 몇 종목만 보므로 아래 두 검사에서 뺀다
+                # 원천 응답이 비거나 막히면 예외 없이 빈 결과가 나온다. 그것을 '이번 주 통과 종목 없음'으로 공개하지 않는다.
+                if not (funnel.get("health_pass") or funnel.get("health_provisional")):
+                    raise CollectError("재무 관문을 통과한 종목이 하나도 없다. 수집 고장으로 보고 이번 결과를 쓰지 않는다")
+                gone = _vanished(cands, shown)
+                if gone:
+                    raise CollectError(f"지난 목록에 {SUSPECT_EMPTY_FROM}개 이상 있던 {'·'.join(gone)} 갈래가 통째로 비었다. "
+                                       "수집 고장으로 보고 이번 결과를 쓰지 않는다")
+        except Exception:
+            # 받지 못한 시장을 빈 목록(null)으로 덮어쓰지 않는다. 지난 목록과 그 생성 시각을 그대로 두고 종료 코드로 알린다.
+            # (2026-12-20: 나스닥 목록이 시간 초과로 실패했는데 us 가 null 인 gems.json 이 '성공'으로 커밋돼 앱에서 미국 종목이 사라졌다)
+            log(f"[{mk}] 실패\n" + traceback.format_exc())
+            failed.append(mk)
+            parts[mk] = shown
+            log(f"[{mk}] " + (f"지난 목록({shown['at']})을 그대로 둔다" if shown else "지난 목록이 없어 비워 둔다"))
+            continue
+        funnel["seconds"] = round(time.time() - t0)
+        parts[mk] = {"list": _list(cands), "counts": {t: len(cands[t]) for t in cands}, "funnel": funnel, "at": now}
+        write_csv(out_dir / f"evaluated_{mk}.csv", evaluated)
+        log(f"[{mk}] 깔때기 {json.dumps(funnel, ensure_ascii=False)}")
+    if failed and not any(parts.values()):
+        # 실을 목록이 하나도 없다. kr·us 가 모두 null 인 파일을 쓰면 주간 워크플로가 그것으로 공개본을 덮는다.
+        log(f"받지 못한 시장: {', '.join(failed)}. 되살릴 지난 목록도 없어 gems.json 을 쓰지 않는다")
+        return EXIT_NO_LIST
+    ats = [p["at"] for p in parts.values() if p and p["at"]]
+    # generated_at 은 가장 최근에 받은 시장의 시각이다. 아무 시장도 받지 못하면 지난 값 그대로라서 파일이 바뀌지 않는다.
+    result = {"version": GEMS_VERSION, "generated_at": max(ats, key=_when) if ats else now, "generated_at_by_market": {},
               "criteria": criteria(), "funnel": {}, "kr": None, "us": None,
               "notes": ["규칙 기반 선별 결과이며 투자 권유가 아닙니다. 원금 손실이 날 수 있습니다.",
                         "목록은 순위가 아닙니다. 조건을 모두 충족한 종목 전체를 이름순으로 보여 줍니다.",
                         "재무 수치는 공시·데이터 제공처 기준이며 지연·오류가 있을 수 있습니다."]}
-    markets = ("kr", "us") if a.market == "all" else (a.market,)
-    gems_path = out_dir / "gems.json"
-    if a.market != "all" and gems_path.exists():
-        # 한 시장만 다시 돌릴 때는 다른 시장의 직전 결과를 그대로 둔다
-        try:
-            prev = json.loads(gems_path.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            prev = {}
-        if prev.get("version") != GEMS_VERSION:
-            prev = {}   # 필드 이름이 다른 옛 형식은 섞지 않는다(두 시장을 다시 돌려야 한다)
-        for mk in ("kr", "us"):
-            if mk not in markets and prev.get(mk) is not None:
-                result[mk] = prev[mk]
-                result[mk + "_all_counts"] = prev.get(mk + "_all_counts")
-                result["funnel"][mk] = (prev.get("funnel") or {}).get(mk)
-                result["generated_at_by_market"][mk] = ((prev.get("generated_at_by_market") or {}).get(mk)
-                                                        or prev.get("generated_at"))
-    for mk in markets:
-        t0 = time.time()
-        try:
-            cands, funnel, evaluated = (run_kr if mk == "kr" else run_us)(limit=a.limit, app=app)
-        except Exception:
-            log(f"[{mk}] 실패\n" + traceback.format_exc())
-            continue
-        funnel["seconds"] = round(time.time() - t0)
-        result["funnel"][mk] = funnel
-        result["generated_at_by_market"][mk] = now
-        result[mk] = _list(cands)
-        result[mk + "_all_counts"] = {t: len(cands[t]) for t in cands}
-        write_csv(out_dir / f"evaluated_{mk}.csv", evaluated)
-        log(f"[{mk}] 깔때기 {json.dumps(funnel, ensure_ascii=False)}")
+    for mk in ("kr", "us"):
+        p = parts[mk]
+        if p:
+            result[mk] = p["list"]
+            result[mk + "_all_counts"] = p["counts"]
+            result["funnel"][mk] = p["funnel"]
+            result["generated_at_by_market"][mk] = p["at"]
     gems_path.write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     from . import copy_guard, preview, report
     report.write(result, out_dir / "report.html")
@@ -440,7 +566,14 @@ def main(argv=None):
     errs = copy_guard.check_outputs(result, [out_dir / "report.html", out_dir / "app_preview.html"])
     if errs:
         log(f"문구 검사 실패 {len(errs)}건 — gems.json 을 공개하지 말 것\n  " + "\n  ".join(errs[:30]))
-        return 3
+        return EXIT_COPY_GUARD
+    if failed:
+        kept = ", ".join(mk for mk in failed if parts[mk])
+        empty = ", ".join(mk for mk in failed if not parts[mk])
+        log("받지 못한 시장: " + " / ".join(filter(None, [kept and f"{kept}(공개본의 지난 목록을 그대로 뒀다)",
+                                                       empty and f"{empty}(되살릴 지난 목록이 없어 비어 있다)"]))
+            + f" → {out_dir}")
+        return EXIT_MARKET_FAILED
     log(f"완료 → {out_dir}")
     return 0
 
