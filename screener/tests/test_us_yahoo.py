@@ -4,8 +4,19 @@
 응답 모양은 2026-12-24 에 깃허브 러너에서 실제로 받은 것을 따른다. 그날 api.nasdaq.com 은 러너의 요청에 응답하지
 않았고(HTTP/1.1 은 시간 초과, HTTP/2 는 즉시 끊김), 여기서 쓰는 세 곳은 응답했다.
 """
+import pytest
+
 from screener import config, net
 from screener.tests.test_screener import _FakeResponse, _fake_transport
+
+
+@pytest.fixture(autouse=True)
+def _fresh_yahoo_auth():
+    """받아 둔 Yahoo 쿠키 · crumb 은 모듈에 남는다. 시험마다 비우고 시작한다."""
+    from screener import us_yahoo
+    us_yahoo._reset_auth()
+    yield
+    us_yahoo._reset_auth()
 
 
 # ── net.get_json: 쿠키 세션과, 캐시 열쇠에 넣지 않는 매개변수 ────────────────
@@ -67,3 +78,120 @@ def test_symbol_directory_host_is_asked_with_the_identifying_user_agent(tmp_path
     net.get_json("https://query1.finance.yahoo.com/v8/finance/chart/T1", kind="t")
     assert seen["https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt"]["User-Agent"] == config.SEC_USER_AGENT
     assert seen["https://query1.finance.yahoo.com/v8/finance/chart/T1"]["User-Agent"] == config.BROWSER_USER_AGENT
+
+
+# ── Yahoo 인증: 쿠키를 받고 crumb 을 받아, 한 실행에서 함께 쓴다 ─────────────
+INVALID_CRUMB = {"finance": {"result": None, "error": {"code": "Unauthorized", "description": "Invalid Crumb"}}}
+INVALID_COOKIE = '{"finance":{"result":null,"error":{"code":"Unauthorized","description":"Invalid Cookie"}}}'
+
+
+def _yahoo_site(monkeypatch, tmp_path, crumb_replies, respond=None):
+    """Yahoo 를 대신한다: us_yahoo.auth 가 여는 세션을 바꿔 끼운다. 쿠키 주소는 실제처럼 404 를 주고,
+    crumb 주소는 crumb_replies 의 (상태 코드, 본문)을 차례로 준다(다 쓰면 마지막 것). 그 밖의 주소(자료 요청)는
+    respond(url, params) 가 답한다: 본문(HTTP 200), 상태 코드를 정한 _FakeResponse, 또는 예외.
+    반환: 온 요청 목록. 쿠키 · crumb 요청은 주소만, 자료 요청은 (주소, 매개변수)."""
+    from screener import us_yahoo
+    asked = []
+
+    class Reply:
+        def __init__(self, status, text):
+            self.status_code, self.text = status, text
+
+    class Session:
+        def get(self, url, params=None, headers=None, timeout=None):
+            if url == us_yahoo.COOKIE:
+                asked.append(url)
+                return Reply(404, "")
+            if url == us_yahoo.CRUMB:
+                asked.append(url)
+                return Reply(*crumb_replies[min(asked.count(url), len(crumb_replies)) - 1])
+            asked.append((url, params))
+            r = respond(url, params)
+            if isinstance(r, Exception):
+                raise r
+            return r if isinstance(r, _FakeResponse) else _FakeResponse(r)
+
+    monkeypatch.setattr(us_yahoo.requests, "Session", Session)
+    monkeypatch.setattr(net, "CACHE_ROOT", tmp_path / "cache")
+    monkeypatch.setattr(net.time, "sleep", lambda s: None)
+    return asked
+
+
+def test_auth_gets_a_cookie_then_a_crumb_once_per_run(tmp_path, monkeypatch):
+    from screener import us_yahoo
+    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "aBcDeFgH1jK")])
+    session, crumb = us_yahoo.auth()
+    again = us_yahoo.auth()
+    assert crumb == "aBcDeFgH1jK" and again == (session, crumb) and session is not None
+    assert asked == [us_yahoo.COOKIE, us_yahoo.CRUMB]       # 쿠키가 먼저다(crumb 은 그 쿠키에 묶인다). 두 번째 호출은 묻지 않는다
+
+
+def test_auth_rejects_replies_that_are_not_a_crumb(tmp_path, monkeypatch):
+    # 쿠키가 거절되면 401 과 JSON 이, 막힌 날에는 안내 쪽(HTML)이 온다. 그런 본문을 crumb 으로 실어 보내지 않는다.
+    from screener import us_yahoo
+    for status, body in ((401, INVALID_COOKIE), (200, "<html><body>Too Many Requests</body></html>"), (200, ""),
+                         (200, "x" * 41), (200, "two words"), (429, "aBcDeFgH1jK")):
+        us_yahoo._reset_auth()
+        asked = _yahoo_site(monkeypatch, tmp_path, [(status, body)])
+        with pytest.raises(net.FetchError, match="crumb"):
+            us_yahoo.auth()
+        assert asked == [us_yahoo.COOKIE, us_yahoo.CRUMB] * 3, (status, body)      # 세 번까지 새 쿠키로 다시 해 본다
+
+
+def test_auth_that_failed_is_tried_again_by_the_next_caller(tmp_path, monkeypatch):
+    # 받지 못한 것을 기억해 두지 않는다. 다음 요청이 다시 받아 본다.
+    from screener import us_yahoo
+    _yahoo_site(monkeypatch, tmp_path, [(429, "Too Many Requests")] * 3 + [(200, "aBcDeFgH1jK")])
+    with pytest.raises(net.FetchError):
+        us_yahoo.auth()
+    assert us_yahoo.auth()[1] == "aBcDeFgH1jK"
+
+
+def test_auth_recovers_within_its_retries(tmp_path, monkeypatch):
+    from screener import us_yahoo
+    asked = _yahoo_site(monkeypatch, tmp_path, [(429, "Too Many Requests"), (200, "aBcDeFgH1jK")])
+    assert us_yahoo.auth()[1] == "aBcDeFgH1jK"
+    assert asked == [us_yahoo.COOKIE, us_yahoo.CRUMB] * 2
+
+
+def test_rejected_crumb_is_renewed_once(tmp_path, monkeypatch):
+    # 실행 도중 crumb 이 거절되면(HTTP 401) 한 번 새로 받아 같은 요청을 다시 보낸다.
+    from screener import us_yahoo
+    url = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/T1?modules=financialData"
+    replies = iter([_FakeResponse(INVALID_CRUMB, status=401), {"answer": 42}])
+    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002")], lambda u, params: next(replies))
+    assert us_yahoo._get(url, params={"a": "1"}, kind="t") == {"answer": 42}
+    assert asked == [us_yahoo.COOKIE, us_yahoo.CRUMB, (url, {"a": "1", "crumb": "oldCrumb001"}),
+                     us_yahoo.COOKIE, us_yahoo.CRUMB, (url, {"a": "1", "crumb": "newCrumb002"})]
+
+
+def test_crumb_rejected_twice_is_a_failure(tmp_path, monkeypatch):
+    # 새로 받은 crumb 도 거절되면 요청 실패다. 끝없이 다시 받지 않는다.
+    from screener import us_yahoo
+    url = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/T1?modules=financialData"
+    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002")],
+                        lambda u, params: _FakeResponse(INVALID_CRUMB, status=401))
+    with pytest.raises(net.FetchError, match="HTTP 401"):
+        us_yahoo._get(url, kind="t")
+    assert [a for a in asked if isinstance(a, tuple)] == [(url, {"crumb": "oldCrumb001"}), (url, {"crumb": "newCrumb002"})]
+    assert asked.count(us_yahoo.CRUMB) == 2
+
+
+def test_other_failures_do_not_renew_the_crumb(tmp_path, monkeypatch):
+    # crumb 을 새로 받는 것은 crumb 이 거절됐을 때(401)뿐이다. 다른 실패마다 새로 받으면 막힌 날에 요청이 곱절이 된다.
+    from screener import us_yahoo
+    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002")],
+                        lambda u, params: _FakeResponse({"error": "Not Found"}, status=404))
+    with pytest.raises(net.FetchError, match="HTTP 404"):
+        us_yahoo._get("https://query2.finance.yahoo.com/v10/finance/quoteSummary/T1?modules=financialData", kind="t")
+    assert asked.count(us_yahoo.CRUMB) == 1 and len([a for a in asked if isinstance(a, tuple)]) == 1
+
+
+def test_crumb_already_renewed_by_another_request_is_not_asked_for_again(tmp_path, monkeypatch):
+    # 요청은 둘씩 나란히 나간다. 둘 다 같은 옛 crumb 으로 401 을 받아도 새 crumb 은 한 번만 받는다.
+    from screener import us_yahoo
+    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002"), (200, "thirdCrumb3")])
+    assert us_yahoo.auth()[1] == "oldCrumb001"
+    assert us_yahoo.auth(stale="oldCrumb001")[1] == "newCrumb002"
+    assert us_yahoo.auth(stale="oldCrumb001")[1] == "newCrumb002"       # 이미 바뀌었다 → 묻지 않는다
+    assert asked.count(us_yahoo.CRUMB) == 2
