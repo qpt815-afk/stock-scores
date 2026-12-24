@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import config as C
-from . import kr_naver, net, normalize, prices, rules, sectors, us_sec
+from . import kr_naver, net, normalize, prices, rules, sectors, us_sec, us_yahoo
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
@@ -33,8 +33,9 @@ EXIT_COPY_GUARD = 3
 EXIT_MARKET_FAILED = 4
 EXIT_NO_LIST = 5
 ANALYST_MAX_FAILS = 6                 # 미국 애널리스트 자료: 이만큼 연달아 실패하면 그 실행에서는 더 묻지 않는다
-ANALYST_MAX_SECONDS = 40 * 60         # 그 자료를 묻는 데 이만큼 넘게 걸려도 더 묻지 않는다(보통은 12분 안팎)
+ANALYST_MAX_SECONDS = 40 * 60         # 그 자료를 묻는 데 이만큼 넘게 걸려도 더 묻지 않는다(보통은 몇 분이면 끝난다)
 ANALYST_MAX_FAIL_SHARE = 0.1          # 그 자료를 받지 못한 비율이 이보다 높으면 미국 목록을 새로 내지 않는다
+ANALYST_MIN_KNOWN_SHARE = 0.5         # 그 자료에 값이 있는 종목의 비율이 이에 못 미치면 통째로 빈 것으로 본다(2026-12-24 실행: 96%)
 SUSPECT_EMPTY_FROM = 10               # 지난 목록에 이만큼 있던 갈래가 통째로 비면 수집 고장으로 본다
 
 
@@ -277,11 +278,16 @@ def _first_unread(stage, fcs, covs):
 
 
 def run_us(limit=None, app=None, today=None):
-    log("[US] 나스닥 전 종목 목록")
-    allrows = us_sec.fetch_nasdaq_list()
+    # 종목 목록 · 시세 · 애널리스트 자료는 깃허브 러너에서 응답하는 곳에서 받는다(us_yahoo.py 머리말: api.nasdaq.com 은
+    # 러너의 요청에 응답하지 않는다). 목록의 티커는 SEC 제출목록 · Yahoo 와 같은 표기다(종류주 BF-B)
+    log("[US] 종목 목록(나스닥 트레이더 종목 디렉터리 + Yahoo 시세 · 시총)")
+    allrows = us_yahoo.fetch_list(log=log)
     funnel = {"listed": len(allrows)}
     rows = [r for r in allrows if not r["excluded_reason"]]
     funnel["common_stock"] = len(rows)
+    # 시세나 시총이 오지 않은 종목은 아래 시총 하한에서 빠진다. 몇 종목이 그랬는지 남긴다. Yahoo 는 같은 종목의 시총을 실행에 따라
+    # 싣기도 하고 빼기도 한다(2026-12-24 의 러너 실행들에서는 30종목인 실행도 86종목인 실행도 있었다. README '데이터 출처')
+    funnel["mcap_unknown"] = sum(1 for r in rows if r["mcap"] is None)
     rows = [r for r in rows if (r["mcap"] or 0) >= C.US_MIN_MCAP_USD]
     funnel["mcap_ok"] = len(rows)
     if C.EXCLUDE_APP_UNIVERSE:
@@ -344,18 +350,18 @@ def run_us(limit=None, app=None, today=None):
         stage.append((r, f))
     funnel["health_prelim_ok"] = len(stage)
     log(f"  1차 재무 통과 {len(stage)} → 주가 수집")
-    hists = _pmap(lambda x: prices.fetch_history(x[0]["ticker"].replace("/", "-")), stage, workers=4, label="주가")
+    hists = _pmap(lambda x: prices.fetch_history(x[0]["ticker"]), stage, workers=4, label="주가")
     # 애널리스트 자료가 없는 종목은 정상이다: 예상치가 없으면 최근 실적 증가율로 PEG 를 보고, 의견을 낸 애널리스트가
     # 두 명 이하(없음 포함)면 '관심 밖' 표시를 붙인다. 요청이 실패해 알 수 없는 종목에는 그 표시를 붙이지 않는다.
     # 그러나 요청이 무더기로 실패한 날에 그대로 판정하면 A 갈래에 드는 종목과 '관심 밖' 표시가 통째로 달라진다 → 그 목록은 쓰지 않는다.
-    # 나스닥이 응답을 붙잡아 두는 날에 건마다 재시도 끝까지 기다리면 작업 제한 시간을 넘긴다(그러면 한국 목록도 커밋되지 못한다)
+    # 수집원이 응답을 붙잡아 두는 날에 건마다 재시도 끝까지 기다리면 작업 제한 시간을 넘긴다(그러면 한국 목록도 커밋되지 못한다)
     # → 연달아 실패하거나, 실패가 띄엄띄엄 나서 이 단계가 너무 오래 걸리면 그만 묻는다.
     # 요청은 둘씩 나란히 보낸다(workers=2). 막히기 직전에 나가 있던 요청 하나가 실패 다섯 건 뒤에 성공으로 돌아오면 연속 수가
     # 0 으로 돌아가므로, 목록 끝의 빠른 실패는 10건까지 그만 묻지 않고 지나갈 수 있다(그때는 아래 비율 기준만 적용된다).
     # 워커를 늘리면 이 한계도 그만큼 늘어난다.
     analyst = net.FailStreak(limit=ANALYST_MAX_FAILS, budget=ANALYST_MAX_SECONDS)
-    fcs = _pmap(lambda x: us_sec.analyst_forecast(x[0]["ticker"].replace("/", "."), analyst), stage, workers=2, label="컨센서스")
-    covs = _pmap(lambda x: us_sec.analyst_coverage(x[0]["ticker"].replace("/", "."), analyst), stage, workers=2, label="커버리지")
+    fcs = _pmap(lambda x: us_yahoo.analyst_forecast(x[0]["ticker"], analyst), stage, workers=2, label="컨센서스")
+    covs = _pmap(lambda x: us_yahoo.analyst_coverage(x[0]["ticker"], analyst), stage, workers=2, label="커버리지")
     # 응답을 읽다 난 오류(안쪽 모양이 바뀐 응답)도 받지 못한 것으로 센다('연달아 실패'에는 들지 않는다: 요청은 응답을 받았다).
     # 그런 오류는 _pmap 이 종목별 값으로 돌려준다
     lost = analyst.failed + sum(isinstance(x, Exception) for x in fcs + covs)
@@ -373,11 +379,23 @@ def run_us(limit=None, app=None, today=None):
         raise CollectError(f"애널리스트 자료 {analyst.asked}건 중 {lost}건을 받지 못했다"
                            + (f"({analyst.why})" if analyst.stopped else "")
                            + ". 그 자료 없이 판정한 목록은 쓰지 않는다")
+    # 응답은 정상 모양으로 왔는데 값이 통째로 빈 날에도 그 목록은 쓰지 않는다(자료 제공이 끊겼거나 칸의 뜻이 바뀐 날의 모습).
+    # 요청 실패도 읽기 오류도 0건이라 위 기준에는 걸리지 않고, 그대로 두면 모든 종목에 '관심 밖' 표시가 붙고 A 갈래가
+    # 최근 실적 증가율로만 판정된다. 2026-12-24 실행에서는 301종목 가운데 288 · 290종목에 값이 있었다. 예상 EPS 는 종목 전체에서, 의견 수는 답을 받은
+    # 종목에서 센다(요청이 실패한 종목의 의견 수는 '0명'이 아니라 '모름'이다). --limit 시험 실행은 몇 종목만 보므로 뺀다.
+    with_fc = sum(isinstance(x, dict) for x in fcs)
+    answered = [x for x in covs if isinstance(x, dict)]
+    covered = sum(x["n"] > 0 for x in answered)
+    log(f"  애널리스트 자료: 예상 EPS 가 있는 종목 {with_fc}/{len(stage)} · 의견을 낸 애널리스트가 있는 종목 {covered}/{len(answered)}")
+    if not limit and (with_fc < len(stage) * ANALYST_MIN_KNOWN_SHARE or covered < len(answered) * ANALYST_MIN_KNOWN_SHARE):
+        us_yahoo.forget_analyst(x[0]["ticker"] for x in stage)     # 캐시에 두면 다시 돌려도 같은 응답을 꺼낸다 → 새로 묻게 한다
+        raise CollectError(f"애널리스트 자료가 통째로 비어 왔다(예상 EPS 가 있는 종목 {with_fc}/{len(stage)} · 의견을 낸 애널리스트가 "
+                           f"있는 종목 {covered}/{len(answered)}. 평소에는 거의 전부다). 그 자료 없이 판정한 목록은 쓰지 않는다")
     cands = {"A": [], "B": []}
     n_pass = n_prov = n_liq = 0
     for (r, f), hist, fc, cov in zip(stage, hists, fcs, covs):
         px = prices.stats(hist) if not isinstance(hist, Exception) else None
-        # 나스닥 목록 가격은 하루 늦을 때가 있다 → Yahoo 최신 종가로 바꾸고 시총도 같은 비율로 보정
+        # 목록의 시세는 받은 때의 값이다(장중이거나 하루 늦을 수 있다) → 주가 이력의 최신 종가로 바꾸고 시총도 같은 비율로 보정
         if px and r.get("price") and px.get("close") and 0.5 < px["close"] / r["price"] < 2:
             ratio = px["close"] / r["price"]
             r = {**r, "price": round(px["close"], 4), "mcap": (r.get("mcap") or 0) * ratio}
@@ -408,7 +426,8 @@ def run_us(limit=None, app=None, today=None):
                 cands[t].append(candidate(r, f, ev, t, extra))
     funnel.update({"liquidity_fail": n_liq, "health_pass": n_pass, "health_provisional": n_prov,
                    "track_a": len(cands["A"]), "track_b": len(cands["B"]),
-                   "analyst_asked": analyst.asked, "analyst_failed": lost})
+                   "analyst_asked": analyst.asked, "analyst_failed": lost,
+                   "analyst_with_forecast": with_fc, "analyst_covered": covered})
     return cands, funnel, evaluated
 
 

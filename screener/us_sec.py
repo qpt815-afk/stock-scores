@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""미국: 나스닥 전 종목 목록 + SEC EDGAR XBRL(공식 공시 재무).
+"""미국: SEC EDGAR XBRL(공식 공시 재무). 종목 목록 · 시세 · 애널리스트 자료는 us_yahoo.py 에 있다.
 
 흐름
 1) frames API(개념 하나 × 기간 하나 = 전 회사)로 CIK 단위 1차 거름(가볍다)
-2) 통과한 CIK 만 submissions 로 티커·업종(SIC) 확인 → 나스닥 목록과 티커로 합침
+2) 통과한 CIK 만 submissions 로 티커·업종(SIC) 확인 → 종목 목록(us_yahoo.fetch_list)과 티커로 합침
 3) 합쳐진 회사만 companyfacts 를 받아 정확한 연간·분기·TTM·재무상태를 계산
 companyfacts 의 각 값에는 제출일(filed)이 있어, asof 를 주면 그날까지 공시된 값만 쓴다(백테스트용).
 """
@@ -15,7 +15,6 @@ from . import net
 FRAMES = "https://data.sec.gov/api/xbrl/frames/{tax}/{tag}/{unit}/{per}.json"
 SUBM = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 FACTS = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
-NASDAQ = "https://api.nasdaq.com/api/screener/stocks"
 
 # ── 태그(앞쪽이 우선) ──────────────────────────────────────────────────────
 DUR_TAGS = {
@@ -409,98 +408,3 @@ def clean_name(name):
     """표시용 회사명: 'Deckers Outdoor Corporation Common Stock' → 'Deckers Outdoor Corporation'."""
     s = _NAME_TAIL.sub("", (name or "").strip())
     return s or (name or "")
-
-
-def _f(s):
-    try:
-        return float(str(s).replace("$", "").replace(",", "").strip())
-    except (ValueError, TypeError):
-        return None
-
-
-def _analyst_ok(j):
-    """나스닥 애널리스트 응답이 정상인가. 이 API 는 오류도 HTTP 200 으로 주고 본문의 status.rCode 로 알린다.
-    정상은 rCode 200 이다. 자료가 없는 종목은 data 가 null 이고 bCodeMessage 에 1002(No record found)가 온다.
-    모양이 다른 본문(status 가 표가 아닌 것, data 가 표가 아닌데 bCodeMessage 가 목록이 아니거나 그 안에 1002 인 표가 없는 것)도
-    정상이 아니다. 목록에 섞인 표가 아닌 원소는 건너뛴다(1002 인 표가 하나라도 있으면 '자료 없음'이다). 예외를 내지 않는다:
-    여기서 오류가 나면 요청 실패로 세어지지 않아 '연달아 실패'(net.FailStreak)에 들지 않는다."""
-    status = j.get("status") if isinstance(j, dict) else None
-    if not isinstance(status, dict) or status.get("rCode") != 200:
-        return False
-    if isinstance(j.get("data"), dict):
-        return True
-    notes = status.get("bCodeMessage")
-    return isinstance(notes, list) and any(isinstance(m, dict) and m.get("code") == 1002 for m in notes)
-
-
-def _analyst_json(url, streak):
-    """애널리스트 자료 한 건. streak(net.FailStreak)를 주면 그만 묻기로 한 뒤로는 요청 없이 FetchError 를 낸다.
-    오류 본문(HTTP 200 인데 정상 응답이 아닌 것), 빈 본문, 404 는 '자료 없음'으로 읽지 않고 요청 실패로 센다.
-    캐시에도 남기지 않는다. 정상일 때 이 API 는 자료가 없는 종목에도 200 과 1002 를 준다."""
-    def get():
-        j = net.get_json(url, kind="nasdaq_fc", timeout=30, cache_if=_analyst_ok)
-        if not _analyst_ok(j):
-            raise net.FetchError(f"나스닥 애널리스트 응답이 정상이 아니다: {url} {str(j)[:200]}")
-        return j
-    return streak.call(get) if streak else get()
-
-
-def analyst_forecast(sym, streak=None):
-    """나스닥 애널리스트 연간 EPS 컨센서스. 반환 {fy0, eps0, fy1, eps1, n_est, up, down} 또는 None."""
-    try:
-        j = _analyst_json(f"https://api.nasdaq.com/api/analyst/{sym}/earnings-forecast", streak)
-    except net.FetchError:
-        return None
-    rows = ((((j or {}).get("data") or {}).get("yearlyForecast")) or {}).get("rows") or []
-    if not rows:
-        return None
-    r0 = rows[0]
-    r1 = rows[1] if len(rows) > 1 else {}
-    return {"fy0": r0.get("fiscalEnd"), "eps0": _f(r0.get("consensusEPSForecast")),
-            "fy1": r1.get("fiscalEnd"), "eps1": _f(r1.get("consensusEPSForecast")),
-            "n_est": int(_f(r0.get("noOfEstimates")) or 0),
-            "up": int(_f(r0.get("up")) or 0), "down": int(_f(r0.get("down")) or 0)}
-
-
-def analyst_coverage(sym, streak=None):
-    """의견을 낸 애널리스트 수(매수+보유+매도)와 평균 목표가. 데이터가 없으면 n=0, 요청 실패면 None."""
-    try:
-        j = _analyst_json(f"https://api.nasdaq.com/api/analyst/{sym}/targetprice", streak)
-    except net.FetchError:
-        return None
-    co = ((j or {}).get("data") or {}).get("consensusOverview") or {}
-    n = sum(int(_f(co.get(k)) or 0) for k in ("buy", "hold", "sell"))
-    return {"n": n, "target": _f(co.get("priceTarget"))}
-
-
-NASDAQ_MIN_ROWS = 3000   # 정상 목록은 7천 개 안팎이다. 이보다 훨씬 적으면 오류 응답이거나 잘린 목록이다
-
-
-def _nasdaq_rows(j):
-    return ((j or {}).get("data") or {}).get("rows") or []
-
-
-def fetch_nasdaq_list():
-    j = net.get_json(NASDAQ, params={"tableonly": "true", "download": "true"}, kind="nasdaq_list",
-                     timeout=90, cache_if=lambda d: len(_nasdaq_rows(d)) >= NASDAQ_MIN_ROWS)
-    rows = _nasdaq_rows(j)
-    if len(rows) < NASDAQ_MIN_ROWS:
-        # 이 API 는 오류일 때도 HTTP 200 에 표 없는 본문을 준다. 빈 목록으로 끝까지 돌면 '통과 종목 없음'이 공개되므로
-        # 수집 실패로 알린다(run.main 이 지난 목록을 그대로 둔다). 이런 응답은 캐시에도 남기지 않는다.
-        raise net.FetchError(f"나스닥 종목 목록이 {len(rows)}개뿐이다(정상은 수천 개): {str(j)[:200]}")
-    out = []
-    for r in rows:
-        sym = (r.get("symbol") or "").strip()
-        name = r.get("name") or ""
-        row = {"market": "us", "ticker": sym, "name": name, "price": _f(r.get("lastsale")),
-               "mcap": _f(r.get("marketCap")), "volume": _f(r.get("volume")),
-               "sector": r.get("sector") or "", "industry": r.get("industry") or "",
-               "country": r.get("country") or "", "ipo_year": r.get("ipoyear") or ""}
-        reason = None
-        if not sym or "^" in sym or " " in sym:
-            reason = "기타 증권"
-        elif _NON_COMMON.search(name):
-            reason = "보통주 아님"
-        row["excluded_reason"] = reason
-        out.append(row)
-    return out
