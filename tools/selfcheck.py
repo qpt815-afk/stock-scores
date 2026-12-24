@@ -491,6 +491,8 @@ EXPECT_WORKFLOWS = {
                          "impact": "예약한 스레드 글이 올라가지 않음(앱에는 영향 없음)"},
     "web-smoke.yml": {"label": "코드 검사", "on_change": True, "critical": False,
                       "impact": "검사에 실패한 코드가 main 에 있음"},
+    "gems-tests.yml": {"label": "발굴 시험", "on_change": True, "critical": False,
+                       "impact": "시험에 실패한 발굴 코드가 main 에 있음 — 다음 주간 발굴 · 발굴 타이밍이 시험 단계에서 멈춤"},
     "pages-build-deployment": {"label": "웹앱 배포", "on_change": True, "critical": False,
                                "impact": "웹앱(github.io)에 최신 화면이 반영되지 않았을 수 있음"},
     "ios-testflight.yml": {"label": "아이폰 빌드", "manual": True},

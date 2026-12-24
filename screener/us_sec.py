@@ -418,11 +418,37 @@ def _f(s):
         return None
 
 
-def analyst_forecast(sym):
+def _analyst_ok(j):
+    """나스닥 애널리스트 응답이 정상인가. 이 API 는 오류도 HTTP 200 으로 주고 본문의 status.rCode 로 알린다.
+    정상은 rCode 200 이다. 자료가 없는 종목은 data 가 null 이고 bCodeMessage 에 1002(No record found)가 온다.
+    모양이 다른 본문(status 가 표가 아닌 것, data 가 표가 아닌데 bCodeMessage 가 목록이 아니거나 그 안에 1002 인 표가 없는 것)도
+    정상이 아니다. 목록에 섞인 표가 아닌 원소는 건너뛴다(1002 인 표가 하나라도 있으면 '자료 없음'이다). 예외를 내지 않는다:
+    여기서 오류가 나면 요청 실패로 세어지지 않아 '연달아 실패'(net.FailStreak)에 들지 않는다."""
+    status = j.get("status") if isinstance(j, dict) else None
+    if not isinstance(status, dict) or status.get("rCode") != 200:
+        return False
+    if isinstance(j.get("data"), dict):
+        return True
+    notes = status.get("bCodeMessage")
+    return isinstance(notes, list) and any(isinstance(m, dict) and m.get("code") == 1002 for m in notes)
+
+
+def _analyst_json(url, streak):
+    """애널리스트 자료 한 건. streak(net.FailStreak)를 주면 그만 묻기로 한 뒤로는 요청 없이 FetchError 를 낸다.
+    오류 본문(HTTP 200 인데 정상 응답이 아닌 것), 빈 본문, 404 는 '자료 없음'으로 읽지 않고 요청 실패로 센다.
+    캐시에도 남기지 않는다. 정상일 때 이 API 는 자료가 없는 종목에도 200 과 1002 를 준다."""
+    def get():
+        j = net.get_json(url, kind="nasdaq_fc", timeout=30, cache_if=_analyst_ok)
+        if not _analyst_ok(j):
+            raise net.FetchError(f"나스닥 애널리스트 응답이 정상이 아니다: {url} {str(j)[:200]}")
+        return j
+    return streak.call(get) if streak else get()
+
+
+def analyst_forecast(sym, streak=None):
     """나스닥 애널리스트 연간 EPS 컨센서스. 반환 {fy0, eps0, fy1, eps1, n_est, up, down} 또는 None."""
     try:
-        j = net.get_json(f"https://api.nasdaq.com/api/analyst/{sym}/earnings-forecast", kind="nasdaq_fc",
-                         allow_404=True, timeout=30)
+        j = _analyst_json(f"https://api.nasdaq.com/api/analyst/{sym}/earnings-forecast", streak)
     except net.FetchError:
         return None
     rows = ((((j or {}).get("data") or {}).get("yearlyForecast")) or {}).get("rows") or []
@@ -436,24 +462,32 @@ def analyst_forecast(sym):
             "up": int(_f(r0.get("up")) or 0), "down": int(_f(r0.get("down")) or 0)}
 
 
-def analyst_coverage(sym):
+def analyst_coverage(sym, streak=None):
     """의견을 낸 애널리스트 수(매수+보유+매도)와 평균 목표가. 데이터가 없으면 n=0, 요청 실패면 None."""
     try:
-        j = net.get_json(f"https://api.nasdaq.com/api/analyst/{sym}/targetprice", kind="nasdaq_fc",
-                         allow_404=True, timeout=30)
+        j = _analyst_json(f"https://api.nasdaq.com/api/analyst/{sym}/targetprice", streak)
     except net.FetchError:
-        return None
-    if j is None:
         return None
     co = ((j or {}).get("data") or {}).get("consensusOverview") or {}
     n = sum(int(_f(co.get(k)) or 0) for k in ("buy", "hold", "sell"))
     return {"n": n, "target": _f(co.get("priceTarget"))}
 
 
+NASDAQ_MIN_ROWS = 3000   # 정상 목록은 7천 개 안팎이다. 이보다 훨씬 적으면 오류 응답이거나 잘린 목록이다
+
+
+def _nasdaq_rows(j):
+    return ((j or {}).get("data") or {}).get("rows") or []
+
+
 def fetch_nasdaq_list():
     j = net.get_json(NASDAQ, params={"tableonly": "true", "download": "true"}, kind="nasdaq_list",
-                     timeout=90)
-    rows = ((j or {}).get("data") or {}).get("rows") or []
+                     timeout=90, cache_if=lambda d: len(_nasdaq_rows(d)) >= NASDAQ_MIN_ROWS)
+    rows = _nasdaq_rows(j)
+    if len(rows) < NASDAQ_MIN_ROWS:
+        # 이 API 는 오류일 때도 HTTP 200 에 표 없는 본문을 준다. 빈 목록으로 끝까지 돌면 '통과 종목 없음'이 공개되므로
+        # 수집 실패로 알린다(run.main 이 지난 목록을 그대로 둔다). 이런 응답은 캐시에도 남기지 않는다.
+        raise net.FetchError(f"나스닥 종목 목록이 {len(rows)}개뿐이다(정상은 수천 개): {str(j)[:200]}")
     out = []
     for r in rows:
         sym = (r.get("symbol") or "").strip()
