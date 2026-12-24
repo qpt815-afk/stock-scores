@@ -543,6 +543,129 @@ def probe_scale():
     return result
 
 
+# ── 3차: Yahoo 응답의 가장자리 모양(애널리스트 없는 종목 · crumb 오류) + 운영 규모(300건) ───────────
+def _keys(d):
+    return sorted(d.keys()) if isinstance(d, dict) else type(d).__name__
+
+
+def probe_shapes():
+    from screener import us_sec
+    result = {}
+    rows = []
+    for name, kind in (("nasdaqlisted.txt", "nasdaq"), ("otherlisted.txt", "other")):
+        r = req_get(SYMDIR.format(name=name), {"User-Agent": SEC_UA}, 60)
+        rows += parse_symdir(r.get("text") or "", kind)[0] if r.get("ok") else []
+    common = [x for x in rows if x["test"] != "Y" and x["etf"] != "Y" and x["symbol"]
+              and not us_sec._NON_COMMON.search(x["name"]) and "$" not in x["symbol"] and " " not in x["symbol"]]
+    syms = sorted({us_sec.norm_ticker(x["symbol"]) for x in common})
+
+    # 쿠키 없이 · 틀린 crumb 으로 물으면 무엇이 오는가(실패를 가려내는 데 쓴다)
+    bare = requests.Session()
+    r = req_get("https://query1.finance.yahoo.com/v1/test/getcrumb", PROD, 20, session=bare)
+    log(f"[shape] 쿠키 없이 getcrumb: status={r.get('status')} body={(r.get('text') or r.get('err') or '')[:200]!r}")
+    r = req_get("https://query2.finance.yahoo.com/v10/finance/quoteSummary/AAPL?modules=financialData", PROD, 20, session=requests.Session())
+    log(f"[shape] crumb 없이 quoteSummary: status={r.get('status')} body={(r.get('text') or r.get('err') or '')[:240]!r}")
+    r = req_get("https://query1.finance.yahoo.com/v7/finance/quote?symbols=AAPL", PROD, 20, session=requests.Session())
+    log(f"[shape] crumb 없이 quote: status={r.get('status')} body={(r.get('text') or r.get('err') or '')[:240]!r}")
+
+    s = requests.Session()
+    try:
+        r0 = s.get("https://fc.yahoo.com", headers=PROD, timeout=20)
+        log(f"[shape] fc.yahoo.com: status={r0.status_code} 쿠키 이름={sorted(c.name for c in s.cookies)} "
+            f"도메인={sorted({c.domain for c in s.cookies})}")
+    except requests.RequestException as e:
+        log(f"[shape] fc.yahoo.com: {type(e).__name__}: {str(e)[:120]}")
+    r = req_get("https://query1.finance.yahoo.com/v1/test/getcrumb", PROD, 20, session=s)
+    crumb = r["text"].strip() if (r.get("ok") and r["status"] == 200 and r["text"] and "<" not in r["text"] and len(r["text"]) < 40) else None
+    log(f"[shape] getcrumb: status={r.get('status')} len={len(r.get('text') or '')} got={bool(crumb)} "
+        f"모양={''.join('a' if ch.isalpha() else '9' if ch.isdigit() else ch for ch in (crumb or ''))!r}")
+    if not crumb:
+        return {"crumb": False}
+    r = req_get("https://query2.finance.yahoo.com/v10/finance/quoteSummary/AAPL?modules=financialData&crumb=WRONGcrumb1", PROD, 20, session=s)
+    log(f"[shape] 틀린 crumb quoteSummary: status={r.get('status')} body={(r.get('text') or r.get('err') or '')[:240]!r}")
+    r = req_get("https://query1.finance.yahoo.com/v7/finance/quote?symbols=AAPL&crumb=WRONGcrumb1", PROD, 20, session=s)
+    log(f"[shape] 틀린 crumb quote: status={r.get('status')} body={(r.get('text') or r.get('err') or '')[:240]!r}")
+    # 같은 crumb 을 다른 세션(쿠키 없음)에서 쓰면
+    r = req_get(f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/AAPL?modules=financialData&crumb={quote(crumb, safe='')}",
+                PROD, 20, session=requests.Session())
+    log(f"[shape] 맞는 crumb + 쿠키 없는 세션: status={r.get('status')} body={(r.get('text') or r.get('err') or '')[:200]!r}")
+
+    # 시세 · 시총(필드 지정) — epsCurrentYear · epsForward 도 오는가
+    quotes = {}
+    fields = YQ_FIELDS + ",epsCurrentYear,epsForward,averageAnalystRating"
+    for i in range(0, len(syms), 200):
+        time.sleep(0.25)
+        r, got = yq(s, crumb, syms[i:i + 200], fields=fields)
+        for q in got or []:
+            quotes[q.get("symbol")] = q
+    eq = [q for q in quotes.values() if q.get("quoteType") == "EQUITY" and (q.get("marketCap") or 0) >= 300e6]
+    log(f"[shape] 시총 3억달러 이상 보통주 {len(eq)}개 · epsForward 있음 {sum(1 for q in eq if q.get('epsForward') is not None)} · "
+        f"epsCurrentYear 있음 {sum(1 for q in eq if q.get('epsCurrentYear') is not None)} · "
+        f"averageAnalystRating 있음 {sum(1 for q in eq if q.get('averageAnalystRating'))} · longName 없음 {sum(1 for q in eq if not q.get('longName'))}")
+    log(f"[shape] 필드 지정 응답의 키: {_keys(eq[0]) if eq else None}")
+    one = [q for q in eq if q.get("symbol") in ("BRK-B", "BF-B", "GOOG")]
+    log(f"[shape] 종류주 표본: {json.dumps([(q['symbol'], q.get('longName'), q.get('marketCap'), q.get('fullExchangeName')) for q in one], ensure_ascii=False)}")
+
+    # 애널리스트 자료가 없는 종목의 본문 모양
+    none = sorted((q for q in eq if q.get("epsForward") is None and not q.get("averageAnalystRating")), key=lambda q: -q["marketCap"])
+    log(f"[shape] 예상치도 의견도 없는 종목 {len(none)}개. 큰 것부터: {[q['symbol'] for q in none[:12]]}")
+    mods = "earningsTrend,financialData,recommendationTrend"
+    for q in none[:6] + [x for x in eq if x.get("symbol") in ("PLPC", "PBYI")]:
+        time.sleep(0.2)
+        r = req_get(f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{q['symbol']}?modules={mods}&crumb={quote(crumb, safe='')}",
+                    PROD, 30, session=s)
+        j = _json(r)
+        qs_ = (j or {}).get("quoteSummary") if isinstance(j, dict) else None
+        res0 = ((qs_ or {}).get("result") or [None])[0]
+        if not isinstance(res0, dict):
+            log(f"[shape]   {q['symbol']}: status={r.get('status')} body={(r.get('text') or r.get('err') or '')[:260]!r}")
+            continue
+        fd = res0.get("financialData") or {}
+        log(f"[shape]   {q['symbol']}: status={r.get('status')} error={(qs_ or {}).get('error')} 모듈={_keys(res0)} "
+            f"financialData.numberOfAnalystOpinions={fd.get('numberOfAnalystOpinions')!r} targetMeanPrice={fd.get('targetMeanPrice')!r} "
+            f"recommendationKey={fd.get('recommendationKey')!r} currentPrice={fd.get('currentPrice')!r} "
+            f"trend={json.dumps([{'period': t.get('period'), 'endDate': t.get('endDate'), 'avg': (t.get('earningsEstimate') or {}).get('avg'), 'n': (t.get('earningsEstimate') or {}).get('numberOfAnalysts')} for t in ((res0.get('earningsTrend') or {}).get('trend') or [])], ensure_ascii=False)} "
+            f"rec0={json.dumps(((res0.get('recommendationTrend') or {}).get('trend') or [None])[0])}")
+    # 기초 자료가 아예 없는 증권(워런트 등)에 물으면
+    odd = [us_sec.norm_ticker(x["symbol"]) for x in rows if x["test"] != "Y" and "warrant" in x["name"].lower() and x["symbol"].isalnum()][:2]
+    for sym in odd:
+        time.sleep(0.2)
+        r = req_get(f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{sym}?modules={mods}&crumb={quote(crumb, safe='')}", PROD, 30, session=s)
+        log(f"[shape]   워런트 {sym}: status={r.get('status')} body={(r.get('text') or r.get('err') or '')[:300]!r}")
+
+    # 운영 규모: 300종목을 설정된 간격(0.15초)으로 둘씩 나란히
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    pick = [q["symbol"] for q in sorted(eq, key=lambda q: q["symbol"])[:: max(1, len(eq) // 300)]][:300]
+    lock, nxt, stat = threading.Lock(), [0.0], {"asked": 0, "status": {}, "with_result": 0, "slowest": 0.0, "first_bad": None}
+
+    def one_call(sym):
+        with lock:
+            now = time.monotonic()
+            wait = nxt[0] - now
+            nxt[0] = max(now, nxt[0]) + 0.15
+        if wait > 0:
+            time.sleep(wait)
+        r = req_get(f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{sym}?modules={mods}&crumb={quote(crumb, safe='')}", PROD, 30, session=s)
+        j = _json(r)
+        ok = bool((((j or {}).get("quoteSummary") or {}).get("result") or [None])[0]) if isinstance(j, dict) else False
+        with lock:
+            stat["asked"] += 1
+            st = str(r.get("status") if r.get("ok") else "ERR")
+            stat["status"][st] = stat["status"].get(st, 0) + 1
+            stat["with_result"] += ok
+            stat["slowest"] = max(stat["slowest"], r.get("sec") or 0)
+            if not ok and stat["first_bad"] is None:
+                stat["first_bad"] = f"{sym}: status={st} {(r.get('text') or r.get('err') or '')[:200]}"
+    t0 = time.monotonic()
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        list(ex.map(one_call, pick))
+    stat["sec"] = round(time.monotonic() - t0, 1)
+    result["volume_300"] = stat
+    log(f"[shape] quoteSummary {len(pick)}건(0.15초 간격 · 2개씩): {json.dumps(stat, ensure_ascii=False)}")
+    return result
+
+
 def main(argv):
     mode = argv[1] if len(argv) > 1 else ""
     try:
@@ -553,6 +676,9 @@ def main(argv):
         elif mode == "scale":
             sys.path.insert(0, str(REPO))
             result = probe_scale()
+        elif mode == "shapes":
+            sys.path.insert(0, str(REPO))
+            result = probe_shapes()
         else:
             log(__doc__)
             return 0

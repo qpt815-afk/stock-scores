@@ -3,7 +3,7 @@ name: US source probe (임시 진단)
 # 임시 진단용 — 가지 claude/us-source-probe 에만 있고 main 에는 넣지 않는다.
 # 깃허브 러너에서 발굴 미국편의 수집원(나스닥 · SEC · Yahoo)이 응답하는지 본다(2026-12-20 나스닥 시간 초과의 원인 조사).
 # 비밀을 쓰지 않고, 아무것도 쓰거나 커밋하지 않는다. 결과는 로그에만 남는다. 진단이라 실패로 끝나지 않는다.
-# 1차(나스닥 요청 방식 5가지 · SEC · Yahoo 응답 여부)는 2026-12-24 실행 51519124937 에 남아 있다.
+# 1차(나스닥 요청 방식 5가지 · SEC · Yahoo 응답 여부)는 2026-12-24 실행 51519124937, 2차(전 종목 규모)는 51520453226 에 남아 있다.
 on:
   push:
     branches: ["claude/us-source-probe"]
@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  scale:
+  shapes:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,5 +26,5 @@ jobs:
           python-version: "3.12"
       - name: 라이브러리 설치(주간 발굴과 같은 requests)
         run: pip install "requests==2.34.2"
-      - name: 2차 — 종목 디렉터리 · Yahoo 시총 · 애널리스트 자료를 전 종목 규모로
-        run: python tools/dev/probe_us_sources.py scale || true
+      - name: 3차 — Yahoo 응답의 가장자리 모양 · 운영 규모(300건)
+        run: python tools/dev/probe_us_sources.py shapes || true
