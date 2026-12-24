@@ -72,7 +72,7 @@ ZERO_SLP = 50.0                                # 0값 봉 오염 판정: stop_lo
 ZERO_SHARE = 0.20                              #   그런 행이 20% 초과면 그 시장 제외
 KR_TICKER_RE = re.compile(r"^\d{6}\.(KS|KQ)$")
 PREFERRED = {"009155.KS": "삼성전기우", "006405.KS": "삼성SDI우"}
-V3_VERSIONS = ("v3.0", "v3.1")
+V3_VERSIONS = ("v3.0", "v3.1", "v3.2")
 IN_START, IN_END = "2026-07-01", "2026-08-21"  # docstring 근거 표본 창(명목)
 V31_START = "2026-08-31"
 # v3.1 결정 커밋(engine.py GATE_PARAMS 변경). 정보 시점 구간(IS/회색/엄격 OOS)의 기준 시각.
@@ -98,6 +98,8 @@ GATE_PARAMS = {
     "v3.0": {"kr": {"a_ok_cut": 60, "b_ok_cut": 70, "b_slp_max": 10},
              "us": {"a_ok_cut": 60, "b_ok_cut": 70, "b_slp_max": 10}},
     "v3.1": {"kr": {"a_ok_cut": 60, "b_ok_cut": 70, "b_slp_max": 10},
+             "us": {"a_ok_cut": 70, "b_ok_cut": 65, "b_slp_max": 15}},
+    "v3.2": {"kr": {"a_ok_cut": 60, "b_ok_cut": 70, "b_slp_max": 10},     # v3.2 는 기준점수를 바꾸지 않았다(v3.1 과 같다)
              "us": {"a_ok_cut": 70, "b_ok_cut": 65, "b_slp_max": 15}},
 }
 RULE = {"min_episodes": 30, "min_stocks": 10, "min_days": 60}

@@ -92,6 +92,7 @@
   .stat .l{ font-size:11px; color:var(--faint); margin-top:6px; }
 
   .ctx{ margin:2px 20px 12px; font-size:13px; line-height:1.65; color:var(--muted); }
+  .skipline{ font-size:12.5px; line-height:1.55; color:var(--muted); }
   .ctx b{ color:var(--text); font-weight:600; }
 
   /* Filter chips */
@@ -112,6 +113,8 @@
   .typetag.tb{ color:#bd8cff; background:rgba(189,140,255,.15); }
   .typetag.tc{ color:#9aa3ae; background:rgba(154,163,174,.15); }
   .drv{ font-size:12px; color:var(--muted); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* 펀더·손절폭 정렬의 A·B·C 행, 시총순의 이탈일 B 행, 검토제외 행(9번 보완): 좁은 화면에서 접두어·유형·이탈 표시·제외 사유가 잘리지 않게 두 줄까지 */
+  .drv.wrap{ white-space:normal; word-break:keep-all; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
   .right{ display:flex; flex-direction:column; align-items:flex-end; gap:5px; flex-shrink:0; }
   .pill{ font-size:11.5px; font-weight:700; padding:4px 9px; border-radius:7px; white-space:nowrap; }
   .chg{ font-size:12px; font-weight:600; }
@@ -153,11 +156,11 @@
   /* Detail grid (restored sub-scores) */
   .dtop{ color:var(--faint); margin-bottom:9px; }
   .dgrid{ display:flex; flex-wrap:wrap; gap:6px; margin-bottom:9px; }
-  .kv{ display:inline-flex; align-items:baseline; gap:5px; background:var(--bg); border:1px solid var(--line-soft); border-radius:8px; padding:5px 9px; }
+  .kv{ display:inline-flex; flex-wrap:wrap; align-items:baseline; gap:5px; background:var(--bg); border:1px solid var(--line-soft); border-radius:8px; padding:5px 9px; }
   .kv .k{ font-size:11px; color:var(--muted); }
   .kv .v{ font-size:13px; font-weight:700; color:var(--text); }
   .dnote{ color:#c4c9d2; line-height:1.55; }
-  .star{ color:var(--gold); font-size:12px; margin-right:1px; }
+  .dline{ color:var(--muted); margin-bottom:6px; }
 
   /* ── v3.4 관심종목 · 알림 · 온보딩 ───────────────────────────── */
   .wbtn{ width:34px; height:34px; display:grid; place-items:center; border:0; background:transparent; color:var(--faint); cursor:pointer; flex-shrink:0; margin-left:-4px; border-radius:9px; }
@@ -224,6 +227,7 @@
   .info{ font-size:14px; }
   .leg{ font-size:13px; }
   .ctx{ font-size:14px; }
+  .skipline{ font-size:13.5px; }
   .chip{ font-size:14px; }
   .name{ font-size:16.5px; }
   .drv{ font-size:13px; }
@@ -691,6 +695,115 @@ const GATE_ORDER = { ok: 0, breakout_watch: 1, setup: 1, watch: 1, hot: 2, below
 const chgColor = c => c >= 0 ? "#ec4d4d" : "#4d82e6";
 const fmt = n => typeof n === "number" ? n.toLocaleString() : n;
 const typeLabel = t => t === "A" ? "추세추종형" : "바닥회복형";
+// 유형 B 회복 조건 2개(종가>5일선 · 5일 등락률>0). 새 필드(recovery_conditions·recovery_condition_count)가 없는 옛 데이터는
+// 옛 3신호 개수에서 환산한다 — '5일선 상향전환'은 '5일 등락률>0'과 같은 조건이라 옛 개수 0·1·2·3 = 없음·종가>5일선만·5일 등락률>0만·둘 다.
+const recConds = x => Array.isArray(x.recovery_conditions)
+  ? { ma5: x.recovery_conditions.includes("종가>5일선"), r5: x.recovery_conditions.includes("5일 등락률>0") }
+  : { ma5: x.recovery_signal_count === 1 || x.recovery_signal_count === 3, r5: x.recovery_signal_count >= 2 };
+const recCount = x => x.recovery_condition_count ?? [0, 1, 1, 2][x.recovery_signal_count] ?? 0;
+const recLine = x => { const c = recConds(x); return "회복 조건: 종가>5일선 " + (c.ma5 ? "✓" : "✗") + " · 5일 등락률>0 " + (c.r5 ? "✓" : "✗"); };
+// 순위에서 빠진 종목(scores.json skipped — 시총 순위에 있었지만 행이 만들어지지 않은 종목) 한 줄. 필드가 없는 옛 데이터·빈 목록이면 null.
+// 순위는 '시총 07'처럼 두 자리로 적는다(시총 01이 빠져도 순위 낱말을 만들지 않는다). 사유는 앞부분만("상장 19거래일").
+const skippedLine = (d, m) => {
+  const sk = d && d.skipped && Array.isArray(d.skipped[m]) ? d.skipped[m].filter(s => s && (s.name || s.ticker)) : [];
+  if (!sk.length) return null;
+  const MAX = 5;                         // 더 많으면 앞의 5종목만 적고 '외 N종목'
+  const one = s => (s.name || s.ticker) + (typeof s.rank === "number" ? "(시총 " + String(s.rank).padStart(2, "0") + ")" : "")
+    + (s.reason ? " — " + String(s.reason).split(" — ")[0] : "");
+  return "순위에서 빠진 종목: " + sk.slice(0, MAX).map(one).join(" · ") + (sk.length > MAX ? " 외 " + (sk.length - MAX) + "종목" : "");
+};
+// ── 9번 점수 탭 순수 함수: 정렬·행 요약 줄·상한 설명 줄·수급위험 칸 메모(8번)(tools/dev/tests/test_dev_engine.py 가 이 구간을 node 로 돌린다) ──
+const tv3Of = x => x.type_v3_0 || x.type;
+const isAbcRow = x => x.total != null && ["A", "B", "C"].indexOf(tv3Of(x)) >= 0;   // 검토제외·데이터대기가 아닌 행
+// 행 요약 줄(종합 정렬 · 검토제외 · 데이터대기는 이 문구 그대로)
+const baseSummary = x => { const tv3 = tv3Of(x); return x.total == null ? `데이터대기` : tv3 === "A" ? `유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === "B" ? (x.broke_low_20d ? `유형B · 20일 저점 이탈 · 회복 ${recCount(x)}/2` : `유형B · 회복 ${recCount(x)}/2 · 손절 ${x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—"}`) : tv3 === "C" ? `유형C 박스권 · 폭 ${x.range20_pct ?? "—"}% · 위치 ${x.box_position_pct ?? "—"}%` : `검토제외 · ${x.exclude_reason || "조건 미달"}`; };
+const SORT_MENU = [["total", "종합"], ["op_profit_yoy", "펀더"], ["chg_pct", "등락률"], ["stop_loss_pct", "손절폭"], ["rank", "시총순"]];
+// 종합이 아닌 정렬: 값과 방향(-1 높은 순 · 1 낮은 순). 값이 없으면 맨 아래, 같은 값이면 시총순.
+const SORT_KEYS = {
+  // 펀더: 영업이익 증감률 높은 순. 검토제외·데이터대기는 요약 줄이 지금 문구 그대로라 값이 화면에 없다 → 맨 아래(손절폭과 같다)
+  op_profit_yoy: { dir: -1, val: x => isAbcRow(x) ? x.op_profit_yoy : null },
+  chg_pct: { dir: -1, val: x => x.chg_pct },                      // 등락률 높은 순
+  // 손절폭 좁은 순. 20일 저점 이탈일(오늘의 새 저가가 들어가 손절폭이 아주 작게 나온다)·검토제외·데이터대기는 맨 아래
+  stop_loss_pct: { dir: 1, val: x => isAbcRow(x) && !x.broke_low_20d ? x.stop_loss_pct : null },
+  rank: { dir: 1, val: x => x.rank }                              // 시총순
+};
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k) ? o[k] : null;   // 자기 키만(내장 이름과 겹쳐도 엉뚱한 값을 집지 않게)
+const sortNum = v => typeof v === "number" && isFinite(v) ? v : null;
+const byRankAsc = (a, b) => (sortNum(a.rank) ?? 1e9) - (sortNum(b.rank) ?? 1e9);
+const rowCmp = k => {
+  const s = own(SORT_KEYS, k);
+  // 종합: 게이트 순서 → 총점 높은 순 → 시총순(같은 게이트·같은 점수를 입력 순서에 맡기지 않는다 — 시총순 입력이라 순서는 9번 전과 같다)
+  if (!s) return (a, b) => ((GATE_ORDER[gv(a)] ?? 9) - (GATE_ORDER[gv(b)] ?? 9)) || ((b.total ?? -1) - (a.total ?? -1)) || byRankAsc(a, b);
+  return (a, b) => {
+    const va = sortNum(s.val(a)), vb = sortNum(s.val(b));
+    if (va == null || vb == null) return ((va == null) - (vb == null)) || byRankAsc(a, b);
+    return ((va - vb) * s.dir) || byRankAsc(a, b);
+  };
+};
+// 펀더 정렬의 앞 값(9번 보완). 범주값·상한값(op_profit_yoy_basis)은 증감률이 아니라 자리값이라 말로 쓴다.
+// 'rate'·null(모름)·옛 데이터는 숫자 — 야후 값(정수로 반올림됨)·정수 값은 소수점 없이, DART 값은 한 자리.
+const FUND_BASIS_TEXT = { turnaround: "흑자전환", loss_widened: "적자확대", loss_narrowed: "적자축소", capped_high: "+999% 이상", capped_low: "-99% 이하" };
+const fmtPct = (v, digits) => { const t = Math.abs(v).toFixed(digits); return (Number(t) === 0 ? "" : v > 0 ? "+" : "-") + t + "%"; };
+const fundHead = x => {
+  const v = sortNum(x.op_profit_yoy);
+  if (v == null) return "—";
+  const word = own(FUND_BASIS_TEXT, x.op_profit_yoy_basis);
+  if (word) return word;
+  const src = [x.fund_source, x.fund_origin];
+  return fmtPct(v, !src.includes("yahoo") && (src.includes("dart") || !Number.isInteger(v)) ? 1 : 0);
+};
+// 종합이 아닌 정렬이면 그 값을 요약 줄 맨 앞에(등락률은 오른쪽에 이미 보여 붙이지 않는다). 순위는 '시총 07'처럼 두 자리.
+// 손절폭 정렬: 20일 저점 이탈 행은 값 대신 '20일 저점 이탈', B 는 뒤의 '손절 …'·'20일 저점 이탈'을 빼 한 줄에 두 번 쓰지 않는다.
+const rowSummary = (x, k) => {
+  const base = baseSummary(x);
+  if (!isAbcRow(x)) return base;                                  // 검토제외·데이터대기: 어느 정렬에서도 지금 문구
+  if (k === "op_profit_yoy") return "펀더 " + fundHead(x) + " · " + base;
+  if (k === "rank") return "시총 " + String(x.rank).padStart(2, "0") + " · " + base;
+  if (k === "stop_loss_pct") {
+    const head = x.broke_low_20d ? "20일 저점 이탈" : "손절폭 " + (x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—");
+    return head + " · " + (tv3Of(x) === "B" ? `유형B · 회복 ${recCount(x)}/2` : base);
+  }
+  return base;
+};
+// 요약 줄 클래스: 펀더·손절폭 정렬에서 접두어가 붙는 행(A·B·C), 시총순의 이탈일 B 행, 점수가 있는 검토제외 행(어느 정렬이든)만
+// 두 줄까지(.drv.wrap) — 360px 에서 '펀더 … · 유형'·'손절폭 … · 유형'·'20일 저점 이탈 · 유형'·'시총 … · 유형B · 20일 저점 이탈'·
+// '검토제외 · 최근 20일 저점 이탈'·'검토제외 · 상장 1년 미만' 이 잘리지 않게.
+const drvClass = (x, k) => ((k === "op_profit_yoy" || k === "stop_loss_pct" || (k === "rank" && tv3Of(x) === "B" && x.broke_low_20d)) && isAbcRow(x))
+  || (tv3Of(x) === "EXCLUDE" && x.total != null) ? "drv wrap" : "drv";
+// 상세의 상한·환율 설명 줄(항목 칸 아래). 항목 합 = total_before_cap − fx_penalty(상세 항목 칸의 합).
+// 상한이 실제로 깎았거나(total_before_cap ≠ total) 환율 페널티가 있는 A·B·C 행만. 검토제외(미국 검토제외에도 fx_penalty 가 실린다)·
+// 데이터대기·새 필드가 없는 옛 데이터는 줄을 그리지 않는다.
+const CAP_TEXT = { B_RECOVERY_1_59: "회복초기 상한 59점 적용", A_MARKET_WEAK_69: "시장약세 상한 69점 적용" };
+const capLine = x => {
+  if (!isAbcRow(x) || sortNum(x.total_before_cap) == null) return null;
+  const fx = sortNum(x.fx_penalty) ?? 0;
+  const cap = x.total_before_cap !== x.total ? own(CAP_TEXT, x.cap_applied) : null;
+  if (!cap && !fx) return null;
+  let s = "항목 합 " + (x.total_before_cap - fx) + "점";
+  if (fx) s += (fx < 0 ? " − 환율 " : " + 환율 ") + Math.abs(fx) + "점 = " + x.total_before_cap + "점";
+  if (cap) s += " → " + cap;
+  return s;
+};
+// 상세 A 수급위험 칸 옆 메모(8번): 외국인 수급 자료가 없는 행(미국 · 그날 수급을 받지 못한 한국)은 중립 5점에 실제 가감만 —
+// '자료 없음(중립 5점, 변동성 -3)'. 가감은 엔진의 market_risk_adj 그대로 옮긴다(점수에서 거꾸로 짐작하지 않는다).
+// 수급을 받은 행·새 필드가 없는 옛 데이터는 메모 없음. 모르는 가감 코드가 오면 식을 단정하지 않고 '자료 없음'만.
+const RISK_ADJ_TEXT = { high_vol: "변동성 -3", defensive: "방어주 +2", import_heavy: "수입 비중 -2" };
+const riskNote = x => {
+  if (!x || x.market_risk_basis !== "no_flow_data") return null;
+  const adj = Array.isArray(x.market_risk_adj) ? x.market_risk_adj.map(a => own(RISK_ADJ_TEXT, a)) : [null];
+  return adj.indexOf(null) >= 0 ? "자료 없음" : "자료 없음(" + ["중립 5점"].concat(adj).join(", ") + ")";
+};
+// 상세 '펀더' 칸 옆 메모(4번): 실적 기간 종료일 — '2026-09-30 분기'(야후·DART 1분기·반기·3분기보고서), '2025-12-31 연간'(DART 사업보고서).
+// 기간이 낡았으면(fund_stale) ' · 실적 기간 오래됨'. 기간 종료일이 없는 행(옛 데이터·수동 입력·고정)은 메모 없음.
+const fundNote = x => {
+  if (!x || typeof x.fund_period_end !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(x.fund_period_end)) return null;
+  const s = x.fund_period_end + (String(x.fund_period || "").indexOf("사업보고서") >= 0 ? " 연간" : " 분기");
+  return x.fund_stale === true ? s + " · 실적 기간 오래됨" : s;
+};
+// 상세의 잠정 줄(6번): 거래일이 마지막 확정 세션이고 거래량·수급이 아직 바뀔 수 있는 한국 행(엔진의 vol_provisional).
+// 미국 행·필드가 없는 옛 데이터는 줄이 없다.
+const volNote = x => x && x.vol_provisional === true ? "거래량·수급은 잠정(확정 전 값일 수 있음)" : null;
+// ── 9번 점수 탭 순수 함수 끝 ──
 const Pill = ({
   gate,
   label
@@ -824,10 +937,9 @@ function App() {
   if (filter === "buy") scored = scored.filter(x => isBuyable(x.gate));
   if (filter === "hold") scored = scored.filter(x => !isBuyable(x.gate));
   if (filter === "watch") scored = scored.filter(x => E() && E().watch.has(x.ticker));
-  scored.sort((a, b) => sortKey === "total"
-    ? ((GATE_ORDER[gv(a)] ?? 9) - (GATE_ORDER[gv(b)] ?? 9)) || ((b.total ?? -1) - (a.total ?? -1))
-    : (b[sortKey] ?? -1) - (a[sortKey] ?? -1));
+  scored.sort(rowCmp(sortKey));
   const usFxPenalty = data ? (data.us || []).some(x => (x.fx_penalty || 0) < 0) : false;
+  const skipLine = skippedLine(data, market);
   return /*#__PURE__*/React.createElement("div", {
     className: "app-page"
   }, /*#__PURE__*/React.createElement("div", {
@@ -838,7 +950,7 @@ function App() {
     className: "hd-top"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     className: "kicker"
-  }, tab === "gems" ? "Hidden Gems · Beta" : tab === "brief" ? "Daily Market Brief · v3.1" : "Buy-Timing Score · v3.1"), /*#__PURE__*/React.createElement("div", {
+  }, tab === "gems" ? "Hidden Gems · Beta" : tab === "brief" ? "Daily Market Brief · v3.2" : "Buy-Timing Score · v3.2"), /*#__PURE__*/React.createElement("div", {
     className: "title"
   }, tab === "gems" ? "숨은 우량주 발굴" : tab === "brief" ? "오늘의 브리핑" : "매수타이밍 점수"), /*#__PURE__*/React.createElement("div", {
     className: "date"
@@ -946,7 +1058,7 @@ function App() {
     className: "brief-h"
   }, /*#__PURE__*/React.createElement("h3", null, "오늘의 요약"), /*#__PURE__*/React.createElement("span", {
     className: "vtag"
-  }, "v3.1")), /*#__PURE__*/React.createElement("div", {
+  }, "v3.2")), /*#__PURE__*/React.createElement("div", {
     className: "brief-b"
   }, market === "kr" ? /*#__PURE__*/React.createElement(React.Fragment, null, "환율 ", /*#__PURE__*/React.createElement("b", null, fmt(data.fx_usdkrw), "원"), " · 한국 상위 ", byRank.length, "종목 중 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 60 / B 70 / C 75점 이상). 참고용 정보예요.") : /*#__PURE__*/React.createElement(React.Fragment, null, "환율 ", /*#__PURE__*/React.createElement("b", null, fmt(data.fx_usdkrw), "원"), usFxPenalty ? "이라 미국주 환율 페널티 적용 중. 기준충족 " : " · 미국 상위 " + byRank.length + "종목 중 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 70 / B 65 / C 75점 이상).")), buyList.length > 0 && /*#__PURE__*/React.createElement("div", {
     className: "buychips"
@@ -955,7 +1067,10 @@ function App() {
     key: x.rank
   }, x.name, " ", x.total)))), /*#__PURE__*/React.createElement("div", {
     className: "seclabel"
-  }, "시총 순위"), /*#__PURE__*/React.createElement("div", {
+  }, "시총 순위"), skipLine && /*#__PURE__*/React.createElement("div", {
+    className: "skipline",
+    style: { margin: "2px 20px 4px" }
+  }, skipLine), /*#__PURE__*/React.createElement("div", {
     style: {
       padding: "0 12px 16px"
     }
@@ -992,15 +1107,23 @@ function App() {
     key: "s" + market + filter
   }, info && /*#__PURE__*/React.createElement("div", {
     className: "info"
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("b", null, "유형 A"), " (추세추종): 펀더 20 · 시장추세 15 · 정배열 15 · 이격도 15 · 거래량 15 · 모멘텀 10 · 수급위험 10 = 100점"), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("b", null, "유형 A"), " (추세추종): 펀더 20 · 시장추세 15 · 정배열 15 · 이격도 15 · 거래량 15 · 모멘텀 10 · 수급위험 10 = 100점 · 거래량 만점(오른 날)과 모멘텀 만점(-4~-1% 눌림일)은 같은 날 받을 수 없어 최대 98점(한국 방어주)·96점(한국 일반)·93점(미국)"), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6
     }
-  }, /*#__PURE__*/React.createElement("b", null, "유형 B"), " (바닥회복): 펀더 20 · 가격매력 25 · 회복확인 25 · 수급반전 10 · 시장안정 10 · 손절거리 10 = 100점"), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("b", null, "수급위험"), ": 미국 종목과 그날 외국인 수급을 받지 못한 한국 종목은 수급 자료가 없어 중립 5점에 변동성 -3 · 방어주 +2 · 수입 비중 -2(환율 1,520원 이상)만 반영 · 유형 A 상세의 수급위험 칸에 '자료 없음(중립 5점)'으로 표시"), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6
     }
-  }, /*#__PURE__*/React.createElement("b", null, "기준충족"), " = 유형 A: 한국 60점·미국 70점 이상. 유형 B: 회복신호 2개 이상에 한국 70점·손절폭 10% 이내, 미국 65점·손절폭 15% 이내(v3.1 — 시장별 기준). 유형 C: 75점 이상이면서 거래량을 동반해 박스 상단을 돌파한 경우. A·B·C 어디에도 해당하지 않으면 검토제외. 회복신호 0개는 대기, 1개는 회복초기. 유형 A 고점 과열은 과열주의. 미국 종목은 환율이 1,490원 이상일 때 페널티 차감(원화 약세=감점). 외부 차감이라 총점은 100을 넘지 않아요. (참고용 정보이며 투자 권유가 아닙니다.)"), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("b", null, "유형 B"), " (바닥회복): 펀더 20 · 가격매력 25 · 회복확인 25 · 수급반전 10 · 시장안정 10 · 손절거리 10 = 100점 · 20일 저점 이탈일(직전 20거래일 가장 낮은 저가보다 낮게 마감한 날)은 손절거리 0점"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 6
+    }
+  }, /*#__PURE__*/React.createElement("b", null, "회복확인"), ": 종가>5일선만 8점, 5일 등락률>0만 18점, 둘 다 25점 · 기준충족은 5일 등락률>0 필요"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 6
+    }
+  }, /*#__PURE__*/React.createElement("b", null, "기준충족"), " = 유형 A: 한국 60점·미국 70점 이상. 유형 B: 5일 등락률>0에 한국 70점·손절폭 10% 이내, 미국 65점·손절폭 15% 이내(v3.1부터 시장별 기준). 유형 C: 75점 이상이면서 거래량을 동반해 박스 상단을 돌파한 경우. A·B·C 어디에도 해당하지 않거나 상장 1년이 안 됐으면(52주 고저 기준 부족) 검토제외. 회복 조건 미충족은 대기, 종가>5일선만이면 회복초기(상한 59점). 유형 A 고점 과열은 과열주의. 미국 종목은 환율이 1,490원 이상일 때 페널티 차감(원화 약세=감점). 외부 차감이라 총점은 100을 넘지 않아요. (참고용 정보이며 투자 권유가 아닙니다.)"), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6
     }
@@ -1027,7 +1150,10 @@ function App() {
     className: "l"
   }, STATUS[g].label)))), /*#__PURE__*/React.createElement("div", {
     className: "ctx"
-  }, market === "kr" ? /*#__PURE__*/React.createElement(React.Fragment, null, "오늘 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 60 / B 70 / C 75점 이상). 투자 판단은 참고용으로만 활용하세요.") : /*#__PURE__*/React.createElement(React.Fragment, null, (usFxPenalty ? "환율 페널티 적용 중 (" : "환율 ("), fmt(data.fx_usdkrw), "원). 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 70 / B 65 / C 75점 이상).")), /*#__PURE__*/React.createElement("div", {
+  }, market === "kr" ? /*#__PURE__*/React.createElement(React.Fragment, null, "오늘 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 60 / B 70 / C 75점 이상). 투자 판단은 참고용으로만 활용하세요.") : /*#__PURE__*/React.createElement(React.Fragment, null, (usFxPenalty ? "환율 페널티 적용 중 (" : "환율 ("), fmt(data.fx_usdkrw), "원). 기준충족 ", /*#__PURE__*/React.createElement("b", null, buyN, "종목"), " (A 70 / B 65 / C 75점 이상)."), skipLine && /*#__PURE__*/React.createElement("div", {
+    className: "skipline",
+    style: { marginTop: 4 }
+  }, skipLine)), /*#__PURE__*/React.createElement("div", {
     className: "chips"
   }, [["all", "전체"], ["buy", "✅ 기준충족"], ["hold", "대기"], ["watch", "★ 관심" + (watchList.length ? " " + watchList.length : "")]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
     key: k,
@@ -1045,7 +1171,7 @@ function App() {
       fontSize: "11px",
       marginRight: "4px"
     }
-  }, "정렬"), [["total", "종합"], ["fundamental", "펀더"], ["disparity_score", "이격도"], ["alignment", "정배열"], ["volume", "거래량"], ["momentum", "모멘텀"], ["market_risk", "시장위험"], ["pos_52w", "52주위치"], ["drawdown", "낙폭"]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
+  }, "정렬"), SORT_MENU.map(([k, l]) => /*#__PURE__*/React.createElement("button", {
     key: k,
     className: `chip ${sortKey === k ? "on" : ""}`,
     onClick: () => setSortKey(k)
@@ -1056,10 +1182,10 @@ function App() {
   }, scored.map(x => {
     const id = x.ticker;
     const s = STATUS[x.gate_v3_0] || STATUS[x.gate] || STATUS.pending;
-    const star = x.disparity < -8;
     const tv3 = x.type_v3_0 || x.type;
-    const drv = x.total == null ? `데이터대기` : tv3 === "A" ? `유형A · 이격도 ${x.disparity_score}점 (${x.disparity}%)` : tv3 === "B" ? `유형B · 회복 ${x.recovery_signal_count ?? 0}/3 · 손절 ${x.stop_loss_pct != null ? x.stop_loss_pct + "%" : "—"}` : tv3 === "C" ? `유형C 박스권 · 폭 ${x.range20_pct ?? "—"}% · 위치 ${x.box_position_pct ?? "—"}%` : `검토제외 · ${x.exclude_reason || "조건 미달"}`;
-    const metrics = tv3 === "A" ? [["펀더", x.fundamental ?? "—", 20], ["시장추세", x.market_trend ?? "—", 15], ["정배열", x.alignment ?? "—", 15], ["이격도", x.disparity_score ?? "—", 15], ["거래량", x.volume ?? "—", 15], ["모멘텀", x.momentum ?? "—", 10], ["수급위험", x.market_risk ?? "—", 10]] : tv3 === "C" ? [["펀더", x.fundamental ?? "—", 15], ["가격안정", x.c_price_stability_score ?? "—", 20], ["박스안정", x.c_box_score ?? "—", 20], ["변동성수렴", x.c_contraction_score ?? "—", 15], ["거래량/돌파", x.c_volume_setup_score ?? "—", 15], ["시장안정", x.c_market_stability_score ?? "—", 10], ["손절", x.c_stop_risk_score ?? "—", 5]] : [["펀더", x.fundamental ?? "—", 20], ["가격매력", x.price_attraction ?? "—", 25], ["회복확인", x.recovery_score ?? "—", 25], ["수급반전", x.volume_flow ?? "—", 10], ["시장안정", x.market_stability ?? "—", 10], ["손절", x.stop_loss_score ?? "—", 10]];
+    const drv = rowSummary(x, sortKey);
+    const capNote = capLine(x);
+    const metrics = tv3 === "A" ? [["펀더", x.fundamental ?? "—", 20, fundNote(x)], ["시장추세", x.market_trend ?? "—", 15], ["정배열", x.alignment ?? "—", 15], ["이격도", x.disparity_score ?? "—", 15], ["거래량", x.volume ?? "—", 15], ["모멘텀", x.momentum ?? "—", 10], ["수급위험", x.market_risk ?? "—", 10, riskNote(x)]] : tv3 === "C" ? [["펀더", x.fundamental ?? "—", 15, fundNote(x)], ["가격안정", x.c_price_stability_score ?? "—", 20], ["박스안정", x.c_box_score ?? "—", 20], ["변동성수렴", x.c_contraction_score ?? "—", 15], ["거래량/돌파", x.c_volume_setup_score ?? "—", 15], ["시장안정", x.c_market_stability_score ?? "—", 10], ["손절", x.c_stop_risk_score ?? "—", 5]] : [["펀더", x.fundamental ?? "—", 20, fundNote(x)], ["가격매력", x.price_attraction ?? "—", 25], ["회복확인", x.recovery_score ?? "—", 25], ["수급반전", x.volume_flow ?? "—", 10], ["시장안정", x.market_stability ?? "—", 10], ["손절", x.stop_loss_score ?? "—", 10, tv3 === "B" && x.broke_low_20d ? "저점 이탈" : null]];
     return /*#__PURE__*/React.createElement("div", {
       key: id,
       id: "row-" + id
@@ -1080,14 +1206,12 @@ function App() {
       className: "mid"
     }, /*#__PURE__*/React.createElement("div", {
       className: "nm"
-    }, star && /*#__PURE__*/React.createElement("span", {
-      className: "star"
-    }, "★"), /*#__PURE__*/React.createElement("span", {
+    }, /*#__PURE__*/React.createElement("span", {
       className: "name"
     }, x.name), /*#__PURE__*/React.createElement("span", {
       className: `typetag ${tv3 === "A" ? "ta" : tv3 === "B" ? "tb" : "tc"}`
     }, x.type_v3_0 || x.type)), /*#__PURE__*/React.createElement("div", {
-      className: "drv"
+      className: drvClass(x, sortKey)
     }, drv)), /*#__PURE__*/React.createElement("div", {
       className: "right"
     }, /*#__PURE__*/React.createElement(Pill, {
@@ -1108,25 +1232,33 @@ function App() {
       className: "dtop"
     }, "종합 ", x.total ?? "—", "점 · 현재가 ", cur, fmt(x.close), " · 등락 ", x.chg_pct >= 0 ? "+" : "", x.chg_pct, "%"), candleData && candleData.stocks && candleData.stocks[x.ticker] && /*#__PURE__*/React.createElement(CandleChart, { ohlc: candleData.stocks[x.ticker] }), x.total != null && /*#__PURE__*/React.createElement("div", {
       className: "dgrid"
-    }, metrics.map(([k, v, mx]) => /*#__PURE__*/React.createElement("div", {
+    }, metrics.map(([k, v, mx, note]) => /*#__PURE__*/React.createElement("div", {
       className: "kv",
       key: k
     }, /*#__PURE__*/React.createElement("span", {
       className: "k"
     }, k), /*#__PURE__*/React.createElement("span", {
       className: "v"
-    }, v, "/", mx))), market === "us" && x.fx_penalty !== 0 && /*#__PURE__*/React.createElement("div", {
+    }, v, "/", mx), note && /*#__PURE__*/React.createElement("span", {
+      className: "k"
+    }, note))), market === "us" && x.fx_penalty !== 0 && /*#__PURE__*/React.createElement("div", {
       className: "kv"
     }, /*#__PURE__*/React.createElement("span", {
       className: "k"
     }, "환율"), /*#__PURE__*/React.createElement("span", {
       className: "v"
-    }, x.fx_penalty))), /*#__PURE__*/React.createElement("div", {
+    }, x.fx_penalty))), capNote && /*#__PURE__*/React.createElement("div", {
+      className: "dline"
+    }, capNote), tv3 === "B" && x.total != null && /*#__PURE__*/React.createElement("div", {
+      className: "dline"
+    }, recLine(x)), volNote(x) && /*#__PURE__*/React.createElement("div", {
+      className: "dline"
+    }, volNote(x)), /*#__PURE__*/React.createElement("div", {
       className: "dnote"
     }, x.gate_reason || (x.gate === "ok" && "✅ 기준충족 — 점수 기준을 충족했습니다(참고용).") || (x.gate === "hot" && "⚠️ 과열주의 — 종합점수는 높지만 이격도가 과열입니다.") || (x.gate === "below" && "대기 — 점수 기준 미달 구간.") || (x.gate === "pending" && "데이터대기 — 영업이익(펀더멘털) 데이터 산정 전."))));
   })), /*#__PURE__*/React.createElement("div", {
     className: "foot"
-  }, "시세·지수는 매 평일 자동 갱신. 점수는 v3.1 체계로 산출한 참고용 정보이며 투자 조언이 아닙니다. ", /*#__PURE__*/React.createElement("a", {
+  }, "시세·지수는 매 평일 자동 갱신. 점수는 v3.2 체계로 산출한 참고용 정보이며 투자 조언이 아닙니다. ", /*#__PURE__*/React.createElement("a", {
     href: "privacy.html",
     style: { color: "inherit", textDecoration: "underline" }
   }, "개인정보처리방침"))), /*#__PURE__*/React.createElement("div", {
