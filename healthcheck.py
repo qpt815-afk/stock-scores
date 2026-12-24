@@ -27,6 +27,8 @@ def main(path="scores.json"):
     print(f"as_of {d.get('as_of')} · 거래일 {d.get('trade_date')} · 세션 {d.get('session')}")
     for mk, q in (d.get("data_quality") or {}).items():
         print(f"[{mk}] {q.get('status')}" + (f" — {', '.join(q.get('reasons') or [])}" if q.get("reasons") else ""))
+    for w in (h.get("warnings") if isinstance(h.get("warnings"), list) else []):
+        print(f"::warning::{w}")                    # 비치명 경고(실적 기간 오래됨 등) — 출력만, 실패 조건과 상관없다
     streak, critical = h.get("streak", 0), h.get("critical") or []
     if streak >= FAIL_STREAK:
         for c in critical:

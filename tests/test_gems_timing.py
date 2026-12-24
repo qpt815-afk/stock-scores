@@ -184,7 +184,7 @@ def test_run_scores_gems_with_the_same_engine_as_score_tab(offline):
     assert out["status"] == {"kr": "ok", "us": "ok"}
     assert out["trade_date"] == {"kr": "2026-12-15", "us": "2026-12-15"}
     assert out["fx_usdkrw"] == 1450.0 and out["gems_generated_at"] == "2026-12-15T12:01:01+00:00"
-    assert out["version"] == gt.VERSION and out["score_version"] == "v3.1"
+    assert out["version"] == gt.VERSION and out["score_version"] == "v3.2"
     assert copy_guard.check_result({k: v for k, v in out.items() if k not in ("kr", "us")}) == []
     for mk in ("kr", "us"):
         for r in out[mk].values():
