@@ -35,6 +35,7 @@ EXIT_NO_LIST = 5
 ANALYST_MAX_FAILS = 6                 # 미국 애널리스트 자료: 이만큼 연달아 실패하면 그 실행에서는 더 묻지 않는다
 ANALYST_MAX_SECONDS = 40 * 60         # 그 자료를 묻는 데 이만큼 넘게 걸려도 더 묻지 않는다(보통은 몇 분이면 끝난다)
 ANALYST_MAX_FAIL_SHARE = 0.1          # 그 자료를 받지 못한 비율이 이보다 높으면 미국 목록을 새로 내지 않는다
+ANALYST_MIN_KNOWN_SHARE = 0.5         # 그 자료에 값이 있는 종목의 비율이 이에 못 미치면(평소는 열에 아홉) 통째로 빈 것으로 본다
 SUSPECT_EMPTY_FROM = 10               # 지난 목록에 이만큼 있던 갈래가 통째로 비면 수집 고장으로 본다
 
 
@@ -280,10 +281,12 @@ def run_us(limit=None, app=None, today=None):
     # 종목 목록 · 시세 · 애널리스트 자료는 깃허브 러너에서 응답하는 곳에서 받는다(us_yahoo.py 머리말: api.nasdaq.com 은
     # 러너의 요청에 응답하지 않는다). 목록의 티커는 SEC 제출목록 · Yahoo 와 같은 표기다(종류주 BF-B)
     log("[US] 종목 목록(나스닥 트레이더 종목 디렉터리 + Yahoo 시세 · 시총)")
-    allrows = us_yahoo.fetch_list()
+    allrows = us_yahoo.fetch_list(log=log)
     funnel = {"listed": len(allrows)}
     rows = [r for r in allrows if not r["excluded_reason"]]
     funnel["common_stock"] = len(rows)
+    # 시세나 시총이 오지 않은 종목은 아래 시총 하한에서 빠진다. 몇 종목이 그랬는지 남긴다(평소에는 서른 개 안팎이다)
+    funnel["mcap_unknown"] = sum(1 for r in rows if r["mcap"] is None)
     rows = [r for r in rows if (r["mcap"] or 0) >= C.US_MIN_MCAP_USD]
     funnel["mcap_ok"] = len(rows)
     if C.EXCLUDE_APP_UNIVERSE:
@@ -375,6 +378,17 @@ def run_us(limit=None, app=None, today=None):
         raise CollectError(f"애널리스트 자료 {analyst.asked}건 중 {lost}건을 받지 못했다"
                            + (f"({analyst.why})" if analyst.stopped else "")
                            + ". 그 자료 없이 판정한 목록은 쓰지 않는다")
+    # 응답은 정상 모양으로 왔는데 값이 통째로 빈 날에도 그 목록은 쓰지 않는다(자료 제공이 끊겼거나 칸의 뜻이 바뀐 날의 모습).
+    # 요청 실패도 읽기 오류도 0건이라 위 기준에는 걸리지 않고, 그대로 두면 모든 종목에 '관심 밖' 표시가 붙고 A 갈래가
+    # 최근 실적 증가율로만 판정된다. 평소에는 열에 아홉 종목에 값이 있다. 예상 EPS 는 종목 전체에서, 의견 수는 답을 받은
+    # 종목에서 센다(요청이 실패한 종목의 의견 수는 '0명'이 아니라 '모름'이다). --limit 시험 실행은 몇 종목만 보므로 뺀다.
+    with_fc = sum(isinstance(x, dict) for x in fcs)
+    answered = [x for x in covs if isinstance(x, dict)]
+    covered = sum(x["n"] > 0 for x in answered)
+    log(f"  애널리스트 자료: 예상 EPS 가 있는 종목 {with_fc}/{len(stage)} · 의견을 낸 애널리스트가 있는 종목 {covered}/{len(answered)}")
+    if not limit and (with_fc < len(stage) * ANALYST_MIN_KNOWN_SHARE or covered < len(answered) * ANALYST_MIN_KNOWN_SHARE):
+        raise CollectError(f"애널리스트 자료가 통째로 비어 왔다(예상 EPS 가 있는 종목 {with_fc}/{len(stage)} · 의견을 낸 애널리스트가 "
+                           f"있는 종목 {covered}/{len(answered)}. 평소에는 열에 아홉이다). 그 자료 없이 판정한 목록은 쓰지 않는다")
     cands = {"A": [], "B": []}
     n_pass = n_prov = n_liq = 0
     for (r, f), hist, fc, cov in zip(stage, hists, fcs, covs):
@@ -410,7 +424,8 @@ def run_us(limit=None, app=None, today=None):
                 cands[t].append(candidate(r, f, ev, t, extra))
     funnel.update({"liquidity_fail": n_liq, "health_pass": n_pass, "health_provisional": n_prov,
                    "track_a": len(cands["A"]), "track_b": len(cands["B"]),
-                   "analyst_asked": analyst.asked, "analyst_failed": lost})
+                   "analyst_asked": analyst.asked, "analyst_failed": lost,
+                   "analyst_with_forecast": with_fc, "analyst_covered": covered})
     return cands, funnel, evaluated
 
 

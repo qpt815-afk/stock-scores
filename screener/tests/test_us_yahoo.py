@@ -74,6 +74,7 @@ def test_symbol_directory_host_is_asked_with_the_identifying_user_agent(tmp_path
     session = Session()
     monkeypatch.setattr(net, "_session", lambda: session)
     monkeypatch.setattr(net, "CACHE_ROOT", tmp_path / "cache")
+    monkeypatch.setattr(net, "_throttle", lambda host: None)        # 호스트별 요청 간격은 이 시험이 보는 것이 아니다
     net.get_bytes("https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt", kind="t")
     net.get_json("https://query1.finance.yahoo.com/v8/finance/chart/T1", kind="t")
     assert seen["https://www.nasdaqtrader.com/dynamic/symdir/nasdaqlisted.txt"]["User-Agent"] == config.SEC_USER_AGENT
@@ -85,45 +86,71 @@ INVALID_CRUMB = {"finance": {"result": None, "error": {"code": "Unauthorized", "
 INVALID_COOKIE = '{"finance":{"result":null,"error":{"code":"Unauthorized","description":"Invalid Cookie"}}}'
 
 
-def _yahoo_site(monkeypatch, tmp_path, crumb_replies, respond=None):
-    """Yahoo 를 대신한다: us_yahoo.auth 가 여는 세션을 바꿔 끼운다. 쿠키 주소는 실제처럼 404 를 주고,
-    crumb 주소는 crumb_replies 의 (상태 코드, 본문)을 차례로 준다(다 쓰면 마지막 것). 그 밖의 주소(자료 요청)는
-    respond(url, params) 가 답한다: 본문(HTTP 200), 상태 코드를 정한 _FakeResponse, 또는 예외.
-    반환: 온 요청 목록. 쿠키 · crumb 요청은 주소만, 자료 요청은 (주소, 매개변수)."""
-    from screener import us_yahoo
-    asked = []
+class _YahooSite:
+    """Yahoo 를 대신한다: us_yahoo.auth 가 여는 세션(requests.Session)을 바꿔 끼운다. 실제 Yahoo 처럼 군다.
+    - 쿠키 주소는 404 를 주면서 그 세션에 쿠키를 준다.
+    - crumb 주소는 쿠키가 없는 세션에는 401(Invalid Cookie)을, 있는 세션에는 crumb_replies 의 (상태 코드, 본문)을 차례로 준다
+      (다 쓰면 마지막 것). 200 으로 준 crumb 은 그 세션에 묶인다.
+    - 자료 요청은 crumb 이 그 세션에 묶인 것이 아니거나 revoked 에 든 것이면 401(Invalid Crumb)을 준다. 아니면
+      respond(url, params) 가 답한다: 본문(HTTP 200), 상태 코드를 정한 _FakeResponse, 또는 예외.
+    asked: 온 요청 목록. 쿠키 · crumb 요청은 주소만, 자료 요청은 (주소, 매개변수)."""
 
-    class Reply:
-        def __init__(self, status, text):
-            self.status_code, self.text = status, text
+    def __init__(self, monkeypatch, tmp_path, crumb_replies, respond=None, crumb_takes=0.0):
+        import threading
+        from screener import us_yahoo
+        site, self.asked, self.revoked, issued = self, [], set(), {}
 
-    class Session:
-        def get(self, url, params=None, headers=None, timeout=None):
-            if url == us_yahoo.COOKIE:
-                asked.append(url)
-                return Reply(404, "")
-            if url == us_yahoo.CRUMB:
-                asked.append(url)
-                return Reply(*crumb_replies[min(asked.count(url), len(crumb_replies)) - 1])
-            asked.append((url, params))
-            r = respond(url, params)
-            if isinstance(r, Exception):
-                raise r
-            return r if isinstance(r, _FakeResponse) else _FakeResponse(r)
+        class Reply:
+            def __init__(self, status, text):
+                self.status_code, self.text = status, text
 
-    monkeypatch.setattr(us_yahoo.requests, "Session", Session)
-    monkeypatch.setattr(net, "CACHE_ROOT", tmp_path / "cache")
-    monkeypatch.setattr(net.time, "sleep", lambda s: None)
-    return asked
+        class Session:
+            def __init__(self):
+                self.cookie = False
+
+            def get(self, url, params=None, headers=None, timeout=None):
+                if url == us_yahoo.COOKIE:
+                    site.asked.append(url)
+                    self.cookie = True
+                    return Reply(404, "")
+                if url == us_yahoo.CRUMB:
+                    site.asked.append(url)
+                    if not self.cookie:
+                        return Reply(401, INVALID_COOKIE)
+                    status, text = crumb_replies[min(site.asked.count(url), len(crumb_replies)) - 1]
+                    if crumb_takes:
+                        threading.Event().wait(crumb_takes)             # crumb 을 받는 데 시간이 걸린다(나란히 온 요청 시험용)
+                    if status == 200:
+                        issued[text] = self
+                    return Reply(status, text)
+                site.asked.append((url, params))
+                crumb = (params or {}).get("crumb")
+                if issued.get(crumb) is not self or crumb in site.revoked:
+                    return _FakeResponse(INVALID_CRUMB, status=401)
+                r = respond(url, params)
+                if isinstance(r, Exception):
+                    raise r
+                return r if isinstance(r, _FakeResponse) else _FakeResponse(r)
+
+        monkeypatch.setattr(us_yahoo.requests, "Session", Session)
+        monkeypatch.setattr(net, "CACHE_ROOT", tmp_path / "cache")
+        monkeypatch.setattr(net.time, "sleep", lambda s: None)
+
+    def data_requests(self):
+        return [a for a in self.asked if isinstance(a, tuple)]
+
+
+def _yahoo_site(monkeypatch, tmp_path, crumb_replies, respond=None, **kw):
+    return _YahooSite(monkeypatch, tmp_path, crumb_replies, respond, **kw)
 
 
 def test_auth_gets_a_cookie_then_a_crumb_once_per_run(tmp_path, monkeypatch):
     from screener import us_yahoo
-    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "aBcDeFgH1jK")])
+    site = _yahoo_site(monkeypatch, tmp_path, [(200, "aBcDeFgH1jK")])
     session, crumb = us_yahoo.auth()
     again = us_yahoo.auth()
     assert crumb == "aBcDeFgH1jK" and again == (session, crumb) and session is not None
-    assert asked == [us_yahoo.COOKIE, us_yahoo.CRUMB]       # 쿠키가 먼저다(crumb 은 그 쿠키에 묶인다). 두 번째 호출은 묻지 않는다
+    assert site.asked == [us_yahoo.COOKIE, us_yahoo.CRUMB]  # 쿠키가 먼저다(crumb 은 그 쿠키에 묶인다). 두 번째 호출은 묻지 않는다
 
 
 def test_auth_rejects_replies_that_are_not_a_crumb(tmp_path, monkeypatch):
@@ -132,10 +159,10 @@ def test_auth_rejects_replies_that_are_not_a_crumb(tmp_path, monkeypatch):
     for status, body in ((401, INVALID_COOKIE), (200, "<html><body>Too Many Requests</body></html>"), (200, ""),
                          (200, "x" * 41), (200, "two words"), (429, "aBcDeFgH1jK")):
         us_yahoo._reset_auth()
-        asked = _yahoo_site(monkeypatch, tmp_path, [(status, body)])
+        site = _yahoo_site(monkeypatch, tmp_path, [(status, body)])
         with pytest.raises(net.FetchError, match="crumb"):
             us_yahoo.auth()
-        assert asked == [us_yahoo.COOKIE, us_yahoo.CRUMB] * 3, (status, body)      # 세 번까지 새 쿠키로 다시 해 본다
+        assert site.asked == [us_yahoo.COOKIE, us_yahoo.CRUMB] * 3, (status, body)  # 세 번까지 새 쿠키로 다시 해 본다
 
 
 def test_auth_that_failed_is_tried_again_by_the_next_caller(tmp_path, monkeypatch):
@@ -149,52 +176,74 @@ def test_auth_that_failed_is_tried_again_by_the_next_caller(tmp_path, monkeypatc
 
 def test_auth_recovers_within_its_retries(tmp_path, monkeypatch):
     from screener import us_yahoo
-    asked = _yahoo_site(monkeypatch, tmp_path, [(429, "Too Many Requests"), (200, "aBcDeFgH1jK")])
+    site = _yahoo_site(monkeypatch, tmp_path, [(429, "Too Many Requests"), (200, "aBcDeFgH1jK")])
     assert us_yahoo.auth()[1] == "aBcDeFgH1jK"
-    assert asked == [us_yahoo.COOKIE, us_yahoo.CRUMB] * 2
+    assert site.asked == [us_yahoo.COOKIE, us_yahoo.CRUMB] * 2
 
 
 def test_rejected_crumb_is_renewed_once(tmp_path, monkeypatch):
-    # 실행 도중 crumb 이 거절되면(HTTP 401) 한 번 새로 받아 같은 요청을 다시 보낸다.
+    # 실행 도중 crumb 이 거절되면(HTTP 401) 한 번 새로 받아 같은 요청을 다시 보낸다. 새 crumb 은 새 쿠키(세션)의 것이므로
+    # 다시 보내는 요청도 그 세션으로 나가야 한다(옛 세션에 새 crumb 을 실으면 또 거절된다).
     from screener import us_yahoo
     url = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/T1?modules=financialData"
-    replies = iter([_FakeResponse(INVALID_CRUMB, status=401), {"answer": 42}])
-    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002")], lambda u, params: next(replies))
-    assert us_yahoo._get(url, params={"a": "1"}, kind="t") == {"answer": 42}
-    assert asked == [us_yahoo.COOKIE, us_yahoo.CRUMB, (url, {"a": "1", "crumb": "oldCrumb001"}),
-                     us_yahoo.COOKIE, us_yahoo.CRUMB, (url, {"a": "1", "crumb": "newCrumb002"})]
+    site = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002")], lambda u, params: {"answer": 42})
+    assert us_yahoo._get(url, params={"a": "1"}, kind="t") == {"answer": 42}          # 처음 받은 crumb 으로 통한다
+    site.revoked.add("oldCrumb001")                                                  # 그 뒤 Yahoo 가 그 crumb 을 더는 받지 않는다
+    assert us_yahoo._get(url, params={"a": "2"}, kind="t") == {"answer": 42}
+    assert site.asked == [us_yahoo.COOKIE, us_yahoo.CRUMB, (url, {"a": "1", "crumb": "oldCrumb001"}),
+                          (url, {"a": "2", "crumb": "oldCrumb001"}),
+                          us_yahoo.COOKIE, us_yahoo.CRUMB, (url, {"a": "2", "crumb": "newCrumb002"})]
+    assert us_yahoo._get(url, params={"a": "3"}, kind="t") == {"answer": 42}          # 그 뒤로는 새 crumb 으로 바로 통한다
+    assert site.asked[-1] == (url, {"a": "3", "crumb": "newCrumb002"}) and site.asked.count(us_yahoo.CRUMB) == 2
 
 
 def test_crumb_rejected_twice_is_a_failure(tmp_path, monkeypatch):
     # 새로 받은 crumb 도 거절되면 요청 실패다. 끝없이 다시 받지 않는다.
     from screener import us_yahoo
     url = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/T1?modules=financialData"
-    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002")],
-                        lambda u, params: _FakeResponse(INVALID_CRUMB, status=401))
+    site = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002")], lambda u, params: {"answer": 42})
+    site.revoked.update({"oldCrumb001", "newCrumb002"})
     with pytest.raises(net.FetchError, match="HTTP 401"):
         us_yahoo._get(url, kind="t")
-    assert [a for a in asked if isinstance(a, tuple)] == [(url, {"crumb": "oldCrumb001"}), (url, {"crumb": "newCrumb002"})]
-    assert asked.count(us_yahoo.CRUMB) == 2
+    assert site.data_requests() == [(url, {"crumb": "oldCrumb001"}), (url, {"crumb": "newCrumb002"})]
+    assert site.asked.count(us_yahoo.CRUMB) == 2
 
 
 def test_other_failures_do_not_renew_the_crumb(tmp_path, monkeypatch):
     # crumb 을 새로 받는 것은 crumb 이 거절됐을 때(401)뿐이다. 다른 실패마다 새로 받으면 막힌 날에 요청이 곱절이 된다.
     from screener import us_yahoo
-    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002")],
-                        lambda u, params: _FakeResponse({"error": "Not Found"}, status=404))
+    site = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002")],
+                       lambda u, params: _FakeResponse({"error": "Not Found"}, status=404))
     with pytest.raises(net.FetchError, match="HTTP 404"):
         us_yahoo._get("https://query2.finance.yahoo.com/v10/finance/quoteSummary/T1?modules=financialData", kind="t")
-    assert asked.count(us_yahoo.CRUMB) == 1 and len([a for a in asked if isinstance(a, tuple)]) == 1
+    assert site.asked.count(us_yahoo.CRUMB) == 1 and len(site.data_requests()) == 1
 
 
 def test_crumb_already_renewed_by_another_request_is_not_asked_for_again(tmp_path, monkeypatch):
     # 요청은 둘씩 나란히 나간다. 둘 다 같은 옛 crumb 으로 401 을 받아도 새 crumb 은 한 번만 받는다.
     from screener import us_yahoo
-    asked = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002"), (200, "thirdCrumb3")])
+    site = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002"), (200, "thirdCrumb3")])
     assert us_yahoo.auth()[1] == "oldCrumb001"
     assert us_yahoo.auth(stale="oldCrumb001")[1] == "newCrumb002"
     assert us_yahoo.auth(stale="oldCrumb001")[1] == "newCrumb002"       # 이미 바뀌었다 → 묻지 않는다
-    assert asked.count(us_yahoo.CRUMB) == 2
+    assert site.asked.count(us_yahoo.CRUMB) == 2
+
+
+def test_two_requests_whose_crumb_was_rejected_at_once_renew_it_once(tmp_path, monkeypatch):
+    # 실제로 둘이 동시에 거절당했을 때: 한쪽이 새로 받는 동안 다른 쪽은 기다렸다가 그 crumb 을 쓴다.
+    # 둘 다 새로 받으면 나중 것이 앞의 것을 덮어, 앞의 crumb 으로 나간 요청이 또 거절된다.
+    import threading
+    from screener import us_yahoo
+    site = _yahoo_site(monkeypatch, tmp_path, [(200, "oldCrumb001"), (200, "newCrumb002"), (200, "thirdCrumb3")],
+                       crumb_takes=0.05)
+    assert us_yahoo.auth()[1] == "oldCrumb001"
+    got = []
+    workers = [threading.Thread(target=lambda: got.append(us_yahoo.auth(stale="oldCrumb001")[1])) for _ in range(2)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    assert got == ["newCrumb002"] * 2 and site.asked.count(us_yahoo.CRUMB) == 2
 
 
 # ── 종목 디렉터리(나스닥 트레이더): 미국 거래소에 상장된 증권 전체 ──────────────
@@ -287,9 +336,11 @@ def test_symbol_directory_without_its_last_line_is_a_failure_and_is_not_cached(t
 def test_symbol_directory_cut_short_is_a_failure(tmp_path, monkeypatch):
     # 정상은 파일마다 5,500 · 7,700행 안팎이다. 3천 행에 못 미치면 온전한 목록이 아니다.
     from screener import us_yahoo
-    _symdir_site(monkeypatch, tmp_path, nasdaq=_nasdaq_file(filler=2999))
-    with pytest.raises(net.FetchError, match="nasdaqlisted.txt"):
-        us_yahoo.symbol_directory()
+    sent = _symdir_site(monkeypatch, tmp_path, nasdaq=_nasdaq_file(filler=2999))
+    for n in (1, 2, 3):
+        with pytest.raises(net.FetchError, match="nasdaqlisted.txt"):
+            us_yahoo.symbol_directory()
+        assert len(sent) == n                                                   # 모자란 파일은 캐시에 남기지 않고 매번 다시 묻는다
 
 
 def test_symbol_directory_at_the_minimum_size_is_accepted(tmp_path, monkeypatch):
@@ -422,6 +473,59 @@ def test_quote_reply_of_another_shape_is_a_failure_and_is_not_cached(tmp_path, m
         with pytest.raises(net.FetchError, match="시세"):
             us_yahoo.quotes(["T000", "T001"])
         assert len(sent) == n                                                    # 캐시에 남기지 않고 다시 묻는다
+
+
+def test_quote_batch_that_came_short_is_not_cached(tmp_path, monkeypatch):
+    # 모자라게 온 묶음을 캐시에 두면, 수집 실패 뒤 다시 돌려도 캐시가 살아 있는 6시간 동안 같은 응답을 꺼내 같은 실패가 난다.
+    # 물은 종목의 97% 이상이 온 묶음만 캐시한다.
+    from screener import us_yahoo
+    monkeypatch.setattr(us_yahoo, "auth", lambda stale=None: (None, "crumb"))
+    tickers = [f"T{i:03d}" for i in range(600)]
+    came = {"T000": 194, "T200": 193, "T400": 200}                  # 묶음의 첫 종목 → 그 묶음에서 돌아오는 종목 수
+
+    def respond(url, params):
+        asked = params["symbols"].split(",")
+        return {"quoteResponse": {"result": [{"symbol": t, **_quote()} for t in asked[:came[asked[0]]]], "error": None}}
+
+    sent = _fake_transport(monkeypatch, tmp_path, respond)
+    assert len(us_yahoo.quotes(tickers)) == 194 + 193 + 200 and len(sent) == 3
+    came["T200"] = 200
+    assert len(us_yahoo.quotes(tickers)) == 194 + 200 + 200
+    assert [p["symbols"].split(",")[0] for _, p in sent[3:]] == ["T200"]      # 193종목(97% 미만)만 왔던 묶음만 다시 물었다
+
+
+def test_quote_batch_with_market_caps_missing_wholesale_is_not_cached(tmp_path, monkeypatch):
+    # 시총이 통째로 빠진 묶음도 같다(온 보통주의 90% 이상에 시총이 실린 묶음만 캐시한다).
+    from screener import us_yahoo
+    monkeypatch.setattr(us_yahoo, "auth", lambda stale=None: (None, "crumb"))
+    tickers = [f"T{i:03d}" for i in range(400)]
+    bare = {"T000": 20, "T200": 21}                                 # 묶음의 첫 종목 → 그 묶음에서 시총이 빠진 종목 수
+
+    def respond(url, params):
+        asked = params["symbols"].split(",")
+        return {"quoteResponse": {"result": [{"symbol": t, **_quote(**({"marketCap": ...} if i < bare[asked[0]] else {}))}
+                                             for i, t in enumerate(asked)], "error": None}}
+
+    sent = _fake_transport(monkeypatch, tmp_path, respond)
+    us_yahoo.quotes(tickers)
+    us_yahoo.quotes(tickers)
+    assert [p["symbols"].split(",")[0] for _, p in sent] == ["T000", "T200", "T200"]     # 21종목(10% 초과)에 시총이 없던 묶음만 다시 물었다
+
+
+def test_list_reports_how_many_quotes_and_market_caps_came(tmp_path, monkeypatch):
+    # 기준에 못 미칠 만큼은 아니어도 시세나 시총이 빠진 종목은 그 주의 목록에서 조용히 빠진다(시총 하한).
+    # 몇 종목이 빠졌는지 로그에 남아야 그 주의 목록을 설명할 수 있다. 수집 실패로 끝나는 날에도 남는다.
+    from screener import us_yahoo
+    said, gone = [], {"n": 2}
+    _us_site(monkeypatch, tmp_path, quote=lambda t: (None if t.startswith("F") and int(t[1:]) < gone["n"]
+                                                     else _quote(marketCap=...) if t == "G0000" else _quote()))
+    us_yahoo.fetch_list(log=said.append)
+    assert len(said) == 1 and all(n in said[0] for n in ("6,000", "5,998", "5,997")), said    # 물은 수 · 온 수 · 시총이 실린 수
+    gone["n"] = 181
+    monkeypatch.setattr(net, "CACHE_ROOT", tmp_path / "again")
+    with pytest.raises(net.FetchError, match="시세"):
+        us_yahoo.fetch_list(log=said.append)
+    assert len(said) == 2 and "5,819" in said[1], said
 
 
 def test_list_rows_have_the_shape_run_us_reads(tmp_path, monkeypatch):
@@ -607,8 +711,7 @@ def test_forecast_reads_this_year_and_next_year(tmp_path, monkeypatch):
     assert sent == [(SUMMARY_URL.format("AAON", "earningsTrend"), {"crumb": "crumb"})]
 
 
-@pytest.mark.parametrize("end, label", [("2027-09-30", "Sep 2027"), ("2028-01-31", "Jan 2028"), ("2027-03-31", "Mar 2027"),
-                                        (None, None), ("", None), ("2027-13-01", None)])
+@pytest.mark.parametrize("end, label", [("2027-09-30", "Sep 2027"), ("2028-01-31", "Jan 2028"), ("2027-03-31", "Mar 2027")])
 def test_fiscal_year_label_is_month_and_year(tmp_path, monkeypatch, end, label):
     from screener import us_yahoo
     trend = {"trend": [_trend("0y", "2026-12-31", 1.0, 3), _trend("+1y", end, 1.5, 3)], "maxAge": 1}
@@ -736,12 +839,66 @@ def test_forecast_reply_without_the_list_of_periods_is_a_failure(tmp_path, monke
     assert (streak.asked, streak.failed, len(sent)) == (2, 2, 2)
 
 
-def test_forecast_reply_with_no_periods_is_a_stock_without_estimates(tmp_path, monkeypatch):
-    # 기간 목록이 비어 오는 종목이 있다(기초 자료가 없는 증권). 예상치가 없는 것이지 요청 실패가 아니다.
+@pytest.mark.parametrize("end", [None, "", "2027-13-01", "next year"], ids=["null", "empty", "month-13", "text"])
+def test_forecast_with_an_estimate_but_no_readable_fiscal_year_is_not_published(tmp_path, monkeypatch, end):
+    # 연도 표기는 화면 문구에 그대로 들어간다('애널리스트 Dec 2027 EPS +25% 예상'). 예상치는 있는데 날짜를 읽지 못하면
+    # '애널리스트 None EPS …'가 공개된다 → 그 응답은 읽지 못한 응답이다.
     from screener import us_yahoo
-    _summary_site(monkeypatch, tmp_path, lambda url, params: _summary_reply(earningsTrend={"trend": [], "maxAge": 1}))
-    streak = net.FailStreak(limit=6)
-    assert us_yahoo.analyst_forecast("T1", streak) is None and (streak.asked, streak.failed) == (1, 0)
+    trend = {"trend": [_trend("0y", "2026-12-31", 1.0, 3), _trend("+1y", end, 1.5, 3)], "maxAge": 1}
+    _summary_site(monkeypatch, tmp_path, lambda url, params: _summary_reply(earningsTrend=trend))
+    with pytest.raises(ValueError, match="회계연도"):
+        us_yahoo.analyst_forecast("T1")
+
+
+def test_fiscal_year_of_a_year_without_an_estimate_may_be_unreadable(tmp_path, monkeypatch):
+    # 예상치가 없는 해의 날짜는 쓰이지 않는다. 그 날짜가 비었다고 있는 쪽 예상치까지 버리지 않는다.
+    from screener import us_yahoo
+    trend = {"trend": [_trend("0y", None), _trend("+1y", "2027-12-31", 1.5, 3)], "maxAge": 1}
+    _summary_site(monkeypatch, tmp_path, lambda url, params: _summary_reply(earningsTrend=trend))
+    got = us_yahoo.analyst_forecast("T1")
+    assert (got["fy0"], got["eps0"], got["fy1"], got["eps1"]) == (None, None, "Dec 2027", 1.5)
+
+
+@pytest.mark.parametrize("cell", [{"value": 7, "fmt": "7"}, {"fmt": "7"}, {"raw": "7"}, {"raw": True}, {"raw": None, "fmt": None}],
+                         ids=["renamed-key", "no-raw", "text", "bool", "null"])
+def test_cell_of_another_shape_is_not_read_as_empty(tmp_path, monkeypatch, cell):
+    # 값이 없는 칸은 빈 표({})로 온다. 값이 있는데 읽을 수 없는 칸(열쇠 이름이 바뀜 · 숫자가 아님)을 '없음'으로 읽으면
+    # 모든 종목이 '의견을 낸 애널리스트 0명' · '예상치 없음'이 되고, 실패로 세어지지도 않아 그 목록이 정상처럼 공개된다.
+    from screener import us_yahoo
+    year = _trend("+1y", "2027-12-31", 1.5, 3)
+    year["earningsEstimate"]["avg"] = cell
+    replies = {"financialData": _summary_reply(financialData={**AAON_FIN, "numberOfAnalystOpinions": cell}),
+               "earningsTrend": _summary_reply(earningsTrend={"trend": [_trend("0y", "2026-12-31", 1.0, 3), year], "maxAge": 1})}
+    _summary_site(monkeypatch, tmp_path, lambda url, params: replies[url.rsplit("=", 1)[-1]])
+    with pytest.raises(ValueError, match="숫자 칸"):
+        us_yahoo.analyst_coverage("T1")
+    with pytest.raises(ValueError, match="숫자 칸"):
+        us_yahoo.analyst_forecast("T1")
+
+
+@pytest.mark.parametrize("trend", [
+    [],
+    [_trend("0q", "2026-12-31", 0.5, 3), _trend("+1q", "2027-03-31", 0.6, 3)],
+    [_trend("0y", "2026-12-31", 2.0, 3)],
+    [_trend("FY0", "2026-12-31", 2.0, 3), _trend("FY1", "2027-12-31", 2.5, 3)],
+], ids=["empty", "quarters-only", "one-year-only", "renamed"])
+def test_forecast_reply_without_both_fiscal_years_is_not_read_as_no_estimates(tmp_path, monkeypatch, trend):
+    # 애널리스트가 없는 종목에도 올해(0y) · 내년(+1y) 칸은 온다(값만 빈다). 두 칸이 없으면 응답의 모양이 바뀐 것이다.
+    # (기간 이름이 바뀌었는데 '예상치 없음'으로 읽으면 A 갈래가 통째로 최근 실적 증가율로만 판정된다)
+    from screener import us_yahoo
+    _summary_site(monkeypatch, tmp_path, lambda url, params: _summary_reply(earningsTrend={"trend": trend, "maxAge": 1}))
+    with pytest.raises(KeyError):
+        us_yahoo.analyst_forecast("T1")
+
+
+def test_forecast_reply_without_the_estimate_cell_is_not_read_as_no_estimates(tmp_path, monkeypatch):
+    from screener import us_yahoo
+    year = _trend("+1y", "2027-12-31", 1.5, 3)
+    del year["earningsEstimate"]["avg"]
+    trend = {"trend": [_trend("0y", "2026-12-31", 1.0, 3), year], "maxAge": 1}
+    _summary_site(monkeypatch, tmp_path, lambda url, params: _summary_reply(earningsTrend=trend))
+    with pytest.raises(KeyError):
+        us_yahoo.analyst_forecast("T1")
 
 
 def test_reply_that_is_normal_outside_but_unreadable_inside_raises(tmp_path, monkeypatch):

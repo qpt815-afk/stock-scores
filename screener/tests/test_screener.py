@@ -1265,10 +1265,11 @@ def test_fetch_error_text_is_one_line(tmp_path, monkeypatch):
 
 
 # ── 애널리스트 자료가 막혀도 실행 시간을 다 쓰지 않는다 (screener/us_yahoo.py · net.FailStreak) ──
-def _yahoo_reply(url, opinions=None, **over):
+def _yahoo_reply(url, opinions=None, eps=(None, None), **over):
     """Yahoo 요약(quoteSummary) 본문 — 정상 응답. 주소가 묻는 모듈(earningsTrend · financialData)에 맞춰 만든다.
     기본은 애널리스트가 없는 종목이다: 칸은 다 있고 값만 빈 표({})로 온다('자료 없음'인 정상 응답).
-    opinions 를 주면 의견을 낸 애널리스트 수(평균 목표가 12.5). over 로 모듈 안의 칸을 바꾼다(안쪽 모양이 바뀐 응답)."""
+    opinions 를 주면 의견을 낸 애널리스트 수(평균 목표가 12.5), eps 를 주면 (올해, 내년) 예상 EPS.
+    over 로 모듈 안의 칸을 바꾼다(안쪽 모양이 바뀐 응답)."""
     def cell(v):
         return {} if v is None else {"raw": v, "fmt": str(v)}
 
@@ -1280,11 +1281,18 @@ def _yahoo_reply(url, opinions=None, **over):
     else:
         body = {"maxAge": 1, "trend": [
             {"maxAge": 1, "period": period, "endDate": end, "growth": {},
-             "earningsEstimate": {"avg": {}, "low": {}, "high": {}, "yearAgoEps": {}, "numberOfAnalysts": {}, "growth": {}},
+             "earningsEstimate": {"avg": cell(avg), "low": {}, "high": {}, "yearAgoEps": {},
+                                  "numberOfAnalysts": cell(None if avg is None else 6), "growth": {}},
              "epsRevisions": {"upLast7days": {}, "upLast30days": {}, "downLast30days": {}}}
-            for period, end in (("0q", "2026-12-31"), ("+1q", "2027-03-31"), ("0y", "2026-12-31"), ("+1y", "2027-12-31"))]}
+            for period, end, avg in (("0q", "2026-12-31", None), ("+1q", "2027-03-31", None),
+                                     ("0y", "2026-12-31", eps[0]), ("+1y", "2027-12-31", eps[1]))]}
     body.update(over)
     return {"quoteSummary": {"result": [{module: body}], "error": None}}
+
+
+def _yahoo_covered(url):
+    """애널리스트가 있는 평범한 종목: 의견 5명, 예상 EPS 올해 2.0 · 내년 2.2."""
+    return _yahoo_reply(url, opinions=5, eps=(2.0, 2.2))
 
 
 def _yahoo_unreadable(url):
@@ -1622,10 +1630,11 @@ def test_trial_run_with_limit_is_not_judged_by_the_emptiness_guards(tmp_path, mo
 def _stub_us_sources(monkeypatch, run, symbols, exchanges=("NASDAQ",), analyst_fails=(), analyst_reply=None):
     """run_us 가 묻는 원천(종목 목록·SEC·주가·애널리스트)을 바꿔 끼운다. 회사마다 재무는 facts_fixture(건전),
     주가 자료는 없다. analyst_fails 에 든 종목의 애널리스트 요청은 실패한다(재시도 소진).
-    그 밖의 애널리스트 응답은 analyst_reply(본문, 또는 주소를 받아 본문을 돌려주는 함수), 안 주면 '자료 없음'(정상 응답)이다."""
+    그 밖의 애널리스트 응답은 analyst_reply(본문, 또는 주소를 받아 본문을 돌려주는 함수)다. 안 주거나 함수가 None 을 돌려주면
+    애널리스트가 있는 평범한 종목(_yahoo_covered)이다. 애널리스트가 없는 종목은 _yahoo_reply 를 그대로 돌려주면 된다."""
     from screener import net
     ciks = {f"{i:010d}": s for i, s in enumerate(symbols, 1)}
-    monkeypatch.setattr(run.us_yahoo, "fetch_list", lambda: [
+    monkeypatch.setattr(run.us_yahoo, "fetch_list", lambda log=None: [
         {"market": "us", "ticker": s, "name": f"{s} Inc.", "price": 10.0, "mcap": 1e9, "volume": 1e6,
          "sector": "", "industry": "", "country": "", "ipo_year": "", "excluded_reason": None}
         for s in symbols])
@@ -1640,7 +1649,7 @@ def _stub_us_sources(monkeypatch, run, symbols, exchanges=("NASDAQ",), analyst_f
     def get_json(url, **kw):                                      # 애널리스트 두 주소만 이 길로 온다
         if _asked_symbol(url) in analyst_fails:
             raise net.FetchError(f"재시도 소진: {url} (Read timed out. (read timeout=30))")
-        return (analyst_reply(url) if callable(analyst_reply) else analyst_reply) or _yahoo_reply(url)
+        return (analyst_reply(url) if callable(analyst_reply) else analyst_reply) or _yahoo_covered(url)
 
     monkeypatch.setattr(net, "get_json", get_json)
 
@@ -1660,6 +1669,26 @@ def test_us_run_reads_its_list_and_analyst_data_from_the_new_sources(monkeypatch
     assert sorted(asked) == sorted(summary + sym + end for sym in ("TDS", "BF-B") for end in (FORECAST, COVERAGE))
     assert not any("nasdaq" in url for url in asked)
     assert sorted(charted) == ["BF-B", "TDS"]                       # 주가 이력도 목록의 티커 그대로 묻는다
+
+
+def test_us_run_records_how_many_common_stocks_have_no_market_cap(monkeypatch, capsys):
+    # 시세나 시총이 오지 않은 종목은 시총 하한에서 조용히 빠진다. 몇 종목이었는지 깔때기에 남기고,
+    # 목록을 받으며 남기는 건수 줄(us_yahoo.fetch_list 의 log)도 실행 로그로 나가게 한다.
+    from screener import run
+    _stub_us_sources(monkeypatch, run, ["S00", "S01", "S02"])
+    rows = run.us_yahoo.fetch_list()
+    rows[1].update(price=None, mcap=None)                                                   # 시세가 오지 않은 종목
+    rows.append({**rows[0], "ticker": "S99W", "mcap": None, "excluded_reason": "보통주 아님"})   # 제외한 증권은 세지 않는다
+
+    def fetch_list(log=None):
+        log("  종목 디렉터리 4행(ETF 제외) · 시세를 물은 3종목 가운데 2종목 응답")
+        return rows
+
+    monkeypatch.setattr(run.us_yahoo, "fetch_list", fetch_list)
+    cands, funnel, evaluated = run.run_us()
+    assert (funnel["listed"], funnel["common_stock"], funnel["mcap_unknown"], funnel["mcap_ok"]) == (4, 3, 1, 2)
+    assert sorted(e["ticker"] for e in evaluated) == ["S00", "S02"]
+    assert "시세를 물은 3종목 가운데 2종목 응답" in capsys.readouterr().out
 
 
 def test_us_run_survives_null_in_sec_exchanges(monkeypatch):
@@ -1988,13 +2017,11 @@ def test_analyst_forecast_reaches_the_judgment(monkeypatch):
     import pytest
     from screener import run
 
-    def year(period, end, eps):
-        return {"period": period, "endDate": end, "epsRevisions": {},
-                "earningsEstimate": {"avg": {"raw": eps, "fmt": str(eps)}, "numberOfAnalysts": {"raw": 6, "fmt": "6"}}}
-
     def reply(url):
         if "/S02" + FORECAST in url:
-            return _yahoo_reply(url, trend=[year("0y", "2026-12-31", 2.0), year("+1y", "2027-12-31", 2.5)])
+            return _yahoo_reply(url, eps=(2.0, 2.5))
+        if "/S03" + FORECAST in url:
+            return _yahoo_reply(url)                                # 예상치가 없는 종목
 
     _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=reply)
     seen, real = {}, run.evaluate
@@ -2013,10 +2040,61 @@ def test_analyst_forecast_reaches_the_judgment(monkeypatch):
     assert seen["S03"]["fwd_eps_g"] is None and seen["S03"]["fwd_eps_label"] is None    # 예상치가 없는 종목
 
 
+def test_us_list_is_not_published_when_analyst_data_comes_back_empty_for_most_stocks(monkeypatch, capsys):
+    # 응답의 모양은 정상인데 값이 통째로 빈 날(자료 제공이 끊겼거나 칸의 뜻이 바뀐 날의 모습): 요청 실패도 읽기 오류도 0건이라
+    # 다른 기준에는 걸리지 않고, 그대로 두면 모든 종목에 '증권사 분석 적음'이 붙고 A 갈래가 최근 실적으로만 판정된 목록이
+    # 정상처럼 공개된다. 평소에는 열에 아홉 종목에 자료가 있다. 절반에 못 미치면 수집 고장으로 본다.
+    import pytest
+    from screener import run
+    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=_yahoo_reply)   # 전 종목 '애널리스트 없음'
+    with pytest.raises(run.CollectError, match="애널리스트 자료가 통째로"):
+        run.run_us()
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "예상 EPS 가 있는 종목" in ln]
+    assert len(lines) == 1 and "0/20" in lines[0], lines            # 몇 종목에 자료가 있었는지 로그에 남는다
+
+
+def test_analyst_emptiness_guard_starts_below_half(monkeypatch):
+    # 기준은 '절반에 못 미치면'이다. 예상 EPS 와 의견 수를 따로 본다: 한쪽만 통째로 비어도 그 목록은 쓰지 않는다.
+    import pytest
+    from screener import run
+    for end in (FORECAST, COVERAGE):
+        for have, published in ((10, True), (9, False)):
+            def reply(url, end=end, have=have):
+                if url.endswith(end) and int(_asked_symbol(url)[1:]) >= have:
+                    return _yahoo_reply(url)                        # 이 종목부터는 값이 빈 응답
+            _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=reply)
+            if published:
+                cands, funnel, evaluated = run.run_us()
+                with_forecast, covered = (have, 20) if end == FORECAST else (20, have)
+                assert (funnel["analyst_with_forecast"], funnel["analyst_covered"]) == (with_forecast, covered), (end, have)
+            else:
+                with pytest.raises(run.CollectError, match="애널리스트 자료가 통째로"):
+                    run.run_us()
+
+
+def test_analyst_emptiness_guard_counts_opinions_only_among_answered_requests(monkeypatch):
+    # 의견 수는 답을 받은 종목 가운데서 센다(요청이 실패한 종목은 '모름'이지 '0명'이 아니다).
+    # 20종목 중 2종목은 요청 실패(10%: 통과), 남은 18종목 가운데 9종목에 애널리스트가 있다(절반: 통과).
+    from screener import run
+    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_fails=["S18", "S19"],
+                     analyst_reply=lambda url: _yahoo_reply(url) if url.endswith(COVERAGE) and int(_asked_symbol(url)[1:]) >= 9 else None)
+    cands, funnel, evaluated = run.run_us()
+    assert (funnel["analyst_covered"], funnel["analyst_failed"]) == (9, 4)
+
+
+def test_trial_run_with_limit_is_not_judged_by_the_analyst_emptiness_guard(monkeypatch):
+    # --limit 시험 실행은 몇 종목만 본다. 그 몇 종목에 애널리스트가 없다고 수집 고장은 아니다.
+    from screener import run
+    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=_yahoo_reply)
+    cands, funnel, evaluated = run.run_us(limit=5)
+    assert len(evaluated) == 5 and (funnel["analyst_with_forecast"], funnel["analyst_covered"]) == (0, 0)
+
+
 def test_stock_whose_coverage_request_failed_is_not_marked_as_outside_market_attention(monkeypatch):
     # 받지 못한 것과 '의견을 낸 애널리스트 없음'은 다르다. 요청이 실패한 종목에는 '관심 밖' 표시를 붙이지 않는다.
     from screener import run
-    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_fails=["S07"])
+    _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_fails=["S07"],
+                     analyst_reply=lambda url: _yahoo_reply(url) if _asked_symbol(url) == "S06" else None)
     seen, real = {}, run.evaluate
 
     def spy(f, quote, px, extra=None):
@@ -2028,6 +2106,7 @@ def test_stock_whose_coverage_request_failed_is_not_marked_as_outside_market_att
     run.run_us()
     assert seen["S07"]["uncovered"] is False and seen["S07"]["hidden_note"] is None
     assert seen["S06"]["uncovered"] is True and "애널리스트 없음" in seen["S06"]["hidden_note"]     # 정상 '자료 없음'(값이 빈 응답)
+    assert seen["S05"]["uncovered"] is False                                                       # 애널리스트 5명
 
 
 def test_stock_is_marked_as_outside_market_attention_only_up_to_two_analysts(monkeypatch):
