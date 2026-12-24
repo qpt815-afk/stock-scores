@@ -203,10 +203,13 @@ def gems_doc(kr=(69, 56), us=(16, 32), gen="2026-12-20T01:24:59+00:00"):
     return {"version": "gems-0.3", "generated_at": gen, "generated_at_by_market": by, "kr": market(kr), "us": market(us)}
 
 
-def timing_doc(status=None, counts=None, as_of="2026-12-23 19:32"):
+def timing_doc(status=None, counts=None, as_of="2026-12-23 19:32", trade_date=None, confirmed=None):
     return {"version": "gems-timing-1", "as_of": as_of,
             "status": status or {"kr": "ok", "us": "ok"},
-            "counts": counts or {"kr": {"listed": 125, "scored": 125}, "us": {"listed": 48, "scored": 48}}}
+            "counts": counts or {"kr": {"listed": 125, "scored": 125}, "us": {"listed": 48, "scored": 48}},
+            "trade_date": trade_date or {"kr": "2026-12-23", "us": "2026-12-22"},
+            "session": {m: {"confirmed": d, "intraday": False}
+                        for m, d in (confirmed or {"kr": "2026-12-23", "us": "2026-12-22"}).items()}}
 
 
 def candles_doc(tickers):
@@ -368,13 +371,31 @@ class GemsTiming(unittest.TestCase):
             self.assertEqual(r["data.gems_timing.us"].status, sc.FAIL, st)
             self.assertEqual(r["data.gems_timing.kr"].status, sc.OK, st)
 
-    def test_timing_carry_and_partial_scored_warn(self):
-        t = timing_doc(status={"kr": "carry", "us": "ok"},
-                       counts={"kr": {"listed": 125, "scored": 125}, "us": {"listed": 48, "scored": 40}})
+    def test_timing_partial_scored_warn(self):
+        t = timing_doc(counts={"kr": {"listed": 125, "scored": 125}, "us": {"listed": 48, "scored": 40}})
         r = by_id(sc.check_gems_timing(t, candles_doc(self.ALL), gems_doc(), self.NOW))
-        self.assertEqual(r["data.gems_timing.kr"].status, sc.WARN)
+        self.assertEqual(r["data.gems_timing.kr"].status, sc.OK)
         self.assertEqual(r["data.gems_timing.us"].status, sc.WARN)
         self.assertIn("40/48", r["data.gems_timing.us"].detail)
+
+    def test_timing_carry_on_latest_session_is_ok(self):
+        # 2026-12-24 새벽 실제 상태: 밤사이 새 수집이 거꾸로 가서 직전 값을 지킨 것(carry) — 거래일은 확정 세션과 같다
+        t = timing_doc(status={"kr": "carry", "us": "ok"}, as_of="2026-12-24 05:57")
+        c = by_id(sc.check_gems_timing(t, candles_doc(self.ALL), gems_doc(), kst(2026, 12, 24, 6, 0)))["data.gems_timing.kr"]
+        self.assertEqual(c.status, sc.OK)
+        self.assertIn("직전 값 유지", c.detail)
+
+    def test_timing_carry_behind_confirmed_session_warns(self):
+        t = timing_doc(status={"kr": "carry", "us": "ok"}, trade_date={"kr": "2026-12-22", "us": "2026-12-22"})
+        c = by_id(sc.check_gems_timing(t, candles_doc(self.ALL), gems_doc(), self.NOW))["data.gems_timing.kr"]
+        self.assertEqual(c.status, sc.WARN)              # 지킨 값이 확정 거래일보다 옛날이면 진짜 뒤처진 것
+        self.assertIn("2026-12-22", c.detail)
+        self.assertIn("2026-12-23", c.detail)
+        for junk in ({"trade_date": {"kr": None, "us": None}}, {"confirmed": {"kr": None, "us": None}}):
+            t = timing_doc(status={"kr": "carry", "us": "ok"}, **junk)
+            t["trade_date"] = junk.get("trade_date", t["trade_date"])
+            c = by_id(sc.check_gems_timing(t, candles_doc(self.ALL), gems_doc(), self.NOW))["data.gems_timing.kr"]
+            self.assertEqual(c.status, sc.WARN, junk)    # 거래일을 알 수 없으면 주의로 남긴다
 
     def test_timing_stale(self):
         t = sc.parse_kst("2026-12-23 19:32")
