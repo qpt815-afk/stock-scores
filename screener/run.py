@@ -35,7 +35,7 @@ EXIT_NO_LIST = 5
 ANALYST_MAX_FAILS = 6                 # 미국 애널리스트 자료: 이만큼 연달아 실패하면 그 실행에서는 더 묻지 않는다
 ANALYST_MAX_SECONDS = 40 * 60         # 그 자료를 묻는 데 이만큼 넘게 걸려도 더 묻지 않는다(보통은 몇 분이면 끝난다)
 ANALYST_MAX_FAIL_SHARE = 0.1          # 그 자료를 받지 못한 비율이 이보다 높으면 미국 목록을 새로 내지 않는다
-ANALYST_MIN_KNOWN_SHARE = 0.5         # 그 자료에 값이 있는 종목의 비율이 이에 못 미치면(평소는 열에 아홉) 통째로 빈 것으로 본다
+ANALYST_MIN_KNOWN_SHARE = 0.5         # 그 자료에 값이 있는 종목의 비율이 이에 못 미치면 통째로 빈 것으로 본다(2026-12-24 실행: 96%)
 SUSPECT_EMPTY_FROM = 10               # 지난 목록에 이만큼 있던 갈래가 통째로 비면 수집 고장으로 본다
 
 
@@ -285,7 +285,8 @@ def run_us(limit=None, app=None, today=None):
     funnel = {"listed": len(allrows)}
     rows = [r for r in allrows if not r["excluded_reason"]]
     funnel["common_stock"] = len(rows)
-    # 시세나 시총이 오지 않은 종목은 아래 시총 하한에서 빠진다. 몇 종목이 그랬는지 남긴다(평소에는 서른 개 안팎이다)
+    # 시세나 시총이 오지 않은 종목은 아래 시총 하한에서 빠진다. 몇 종목이 그랬는지 남긴다. Yahoo 는 같은 종목의 시총을 실행에 따라
+    # 싣기도 하고 빼기도 한다(2026-12-24 의 러너 실행들에서는 30종목인 실행도 86종목인 실행도 있었다. README '데이터 출처')
     funnel["mcap_unknown"] = sum(1 for r in rows if r["mcap"] is None)
     rows = [r for r in rows if (r["mcap"] or 0) >= C.US_MIN_MCAP_USD]
     funnel["mcap_ok"] = len(rows)
@@ -380,7 +381,7 @@ def run_us(limit=None, app=None, today=None):
                            + ". 그 자료 없이 판정한 목록은 쓰지 않는다")
     # 응답은 정상 모양으로 왔는데 값이 통째로 빈 날에도 그 목록은 쓰지 않는다(자료 제공이 끊겼거나 칸의 뜻이 바뀐 날의 모습).
     # 요청 실패도 읽기 오류도 0건이라 위 기준에는 걸리지 않고, 그대로 두면 모든 종목에 '관심 밖' 표시가 붙고 A 갈래가
-    # 최근 실적 증가율로만 판정된다. 평소에는 열에 아홉 종목에 값이 있다. 예상 EPS 는 종목 전체에서, 의견 수는 답을 받은
+    # 최근 실적 증가율로만 판정된다. 2026-12-24 실행에서는 301종목 가운데 288 · 290종목에 값이 있었다. 예상 EPS 는 종목 전체에서, 의견 수는 답을 받은
     # 종목에서 센다(요청이 실패한 종목의 의견 수는 '0명'이 아니라 '모름'이다). --limit 시험 실행은 몇 종목만 보므로 뺀다.
     with_fc = sum(isinstance(x, dict) for x in fcs)
     answered = [x for x in covs if isinstance(x, dict)]
@@ -389,7 +390,7 @@ def run_us(limit=None, app=None, today=None):
     if not limit and (with_fc < len(stage) * ANALYST_MIN_KNOWN_SHARE or covered < len(answered) * ANALYST_MIN_KNOWN_SHARE):
         us_yahoo.forget_analyst(x[0]["ticker"] for x in stage)     # 캐시에 두면 다시 돌려도 같은 응답을 꺼낸다 → 새로 묻게 한다
         raise CollectError(f"애널리스트 자료가 통째로 비어 왔다(예상 EPS 가 있는 종목 {with_fc}/{len(stage)} · 의견을 낸 애널리스트가 "
-                           f"있는 종목 {covered}/{len(answered)}. 평소에는 열에 아홉이다). 그 자료 없이 판정한 목록은 쓰지 않는다")
+                           f"있는 종목 {covered}/{len(answered)}. 평소에는 거의 전부다). 그 자료 없이 판정한 목록은 쓰지 않는다")
     cands = {"A": [], "B": []}
     n_pass = n_prov = n_liq = 0
     for (r, f), hist, fc, cov in zip(stage, hists, fcs, covs):

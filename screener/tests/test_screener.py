@@ -2043,7 +2043,7 @@ def test_analyst_forecast_reaches_the_judgment(monkeypatch):
 def test_us_list_is_not_published_when_analyst_data_comes_back_empty_for_most_stocks(monkeypatch, capsys):
     # 응답의 모양은 정상인데 값이 통째로 빈 날(자료 제공이 끊겼거나 칸의 뜻이 바뀐 날의 모습): 요청 실패도 읽기 오류도 0건이라
     # 다른 기준에는 걸리지 않고, 그대로 두면 모든 종목에 '증권사 분석 적음'이 붙고 A 갈래가 최근 실적으로만 판정된 목록이
-    # 정상처럼 공개된다. 평소에는 열에 아홉 종목에 자료가 있다. 절반에 못 미치면 수집 고장으로 본다.
+    # 정상처럼 공개된다. 평소에는 거의 모든 종목에 자료가 있다(2026-12-24 실행: 301종목 가운데 288 · 290종목). 절반에 못 미치면 수집 고장으로 본다.
     import pytest
     from screener import run
     _stub_us_sources(monkeypatch, run, [f"S{i:02d}" for i in range(20)], analyst_reply=_yahoo_reply)   # 전 종목 '애널리스트 없음'
@@ -2191,7 +2191,12 @@ def test_collection_failure_thresholds_are_the_documented_ones():
                  f"빠르게 실패한 요청이 {(run.ANALYST_MAX_FAILS - 1) * 2}건 이하",
                  # 미국 종목 목록(종목 디렉터리 + Yahoo 시세)이 온전한지 가리는 기준
                  f"{us_yahoo.SYMDIR_MIN_ROWS:,}행 미만", f"물은 종목의 {us_yahoo.QUOTE_MIN_SHARE:.0%} 에 못 미치",
-                 f"시총이 실린 것이 {us_yahoo.MCAP_MIN_SHARE:.0%} 에 못 미치", f"{us_yahoo.QUOTE_BATCH}종목씩"):
+                 f"시총이 실린 것이 {us_yahoo.MCAP_MIN_SHARE:.0%} 에 못 미치", f"{us_yahoo.QUOTE_BATCH}종목씩",
+                 # 모자라게 온 시세 묶음을 캐시하지 않는 기준(위 두 비율을 묶음마다 본다)
+                 f"물은 종목의 {us_yahoo.QUOTE_MIN_SHARE:.0%} 미만이 왔거나", f"보통주의 {us_yahoo.MCAP_MIN_SHARE:.0%} 미만에 시총이",
+                 # 애널리스트 자료가 통째로 빈 날을 가리는 기준(예상 EPS · 의견 수 따로)
+                 f"예상 EPS 가 있는 종목이 {run.ANALYST_MIN_KNOWN_SHARE:.0%} 에 못 미치",
+                 f"애널리스트가 있는 종목이 {run.ANALYST_MIN_KNOWN_SHARE:.0%} 에 못 미치"):
         assert said in readme, said
     weekly = (root / ".github" / "workflows" / "gems-weekly.yml").read_text(encoding="utf-8")
     # 작업(job) 수준의 제한만 본다. 단계에 따로 건 제한이나 줄 끝 주석을 더해도 이 시험이 깨지지 않게 한다
