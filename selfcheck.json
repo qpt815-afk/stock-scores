@@ -1,0 +1,633 @@
+{
+ "v": 1,
+ "checked_at": "2026-12-26T10:22:35+00:00",
+ "checked_at_kst": "2026-12-26 19:22",
+ "overall": "warn",
+ "counts": {
+  "ok": 34,
+  "warn": 1,
+  "fail": 0
+ },
+ "checks": [
+  {
+   "id": "data.scores.file",
+   "group": "데이터",
+   "title": "점수 파일",
+   "status": "ok",
+   "detail": "읽힘",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.scores.age",
+   "group": "데이터",
+   "title": "점수 갱신 시각",
+   "status": "ok",
+   "detail": "마지막 갱신 12/26(토) 19:16 (7분 전) · 기준 16시간 주의 / 26시간 문제",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.scores.health",
+   "group": "데이터",
+   "title": "점수 엔진 자체 경고",
+   "status": "ok",
+   "detail": "없음",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.scores.kr",
+   "group": "데이터",
+   "title": "한국 점수",
+   "status": "ok",
+   "detail": "50종목 · 반영 거래일 2026-12-24",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.scores.us",
+   "group": "데이터",
+   "title": "미국 점수",
+   "status": "ok",
+   "detail": "50종목 · 반영 거래일 2026-12-24",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.candles",
+   "group": "데이터",
+   "title": "차트 파일",
+   "status": "ok",
+   "detail": "100종목",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.gems.file",
+   "group": "데이터",
+   "title": "발굴 파일",
+   "status": "ok",
+   "detail": "읽힘",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.gems.kr",
+   "group": "데이터",
+   "title": "발굴 한국편",
+   "status": "ok",
+   "detail": "124종목 · 생성 12/24(목) 18:26",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.gems.us",
+   "group": "데이터",
+   "title": "발굴 미국편",
+   "status": "ok",
+   "detail": "48종목 · 생성 12/24(목) 18:26",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.gems_timing.file",
+   "group": "데이터",
+   "title": "발굴 타이밍 파일",
+   "status": "ok",
+   "detail": "읽힘",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.gems_timing.age",
+   "group": "데이터",
+   "title": "발굴 타이밍 점수 갱신 시각",
+   "status": "ok",
+   "detail": "마지막 갱신 12/26(토) 19:22 (1분 전) · 기준 16시간 주의 / 26시간 문제",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.gems_timing.kr",
+   "group": "데이터",
+   "title": "발굴 한국편 타이밍 점수",
+   "status": "ok",
+   "detail": "100/100종목",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.gems_timing.us",
+   "group": "데이터",
+   "title": "발굴 미국편 타이밍 점수",
+   "status": "ok",
+   "detail": "44/44종목",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.gems_candles",
+   "group": "데이터",
+   "title": "발굴 차트 파일",
+   "status": "ok",
+   "detail": "144종목",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "data.inventory",
+   "group": "데이터",
+   "title": "앱이 쓰는 데이터 파일 목록",
+   "status": "ok",
+   "detail": "5개 모두 점검 중",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "threads.post.2026-W51-3",
+   "group": "스레드",
+   "title": "스레드 예약 글 2026-W51-3 게시 실패",
+   "status": "warn",
+   "detail": "예약 12/25(금) 20:30 · 오류 HTTP 400: Fatal",
+   "impact": "",
+   "hint": "promo/threads_queue.json 에서 그 글의 status 를 지우면 다시 올림 — 클로드에게 \"실패한 스레드 글 확인해 줘\"",
+   "since": "2026-12-25T17:22:58+00:00"
+  },
+  {
+   "id": "robot.daily-scores.yml",
+   "group": "로봇",
+   "title": "점수 갱신 로봇",
+   "status": "ok",
+   "detail": "마지막 성공 12/26(토) 19:13 (10분 전)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "robot.daily-scores.yml.ontime",
+   "group": "로봇",
+   "title": "점수 갱신 정시 실행",
+   "status": "ok",
+   "detail": "최근 26시간에 3회 (05:47 · 19:13 KST)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "robot.push-alerts.yml",
+   "group": "로봇",
+   "title": "푸시 알림 로봇",
+   "status": "ok",
+   "detail": "마지막 성공 12/26(토) 19:16 (6분 전)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "robot.gems-timing.yml",
+   "group": "로봇",
+   "title": "발굴 타이밍 로봇",
+   "status": "ok",
+   "detail": "마지막 성공 12/26(토) 19:16 (6분 전)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "robot.gems-weekly.yml",
+   "group": "로봇",
+   "title": "주간 발굴 로봇",
+   "status": "ok",
+   "detail": "마지막 성공 12/24(목) 18:25 (2일 0시간 전)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "robot.threads-post.yml",
+   "group": "로봇",
+   "title": "스레드 예약 글 로봇",
+   "status": "ok",
+   "detail": "마지막 성공 12/26(토) 19:16 (6분 전)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "robot.web-smoke.yml",
+   "group": "로봇",
+   "title": "코드 검사 로봇",
+   "status": "ok",
+   "detail": "마지막 성공 12/24(목) 16:12",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "robot.gems-tests.yml",
+   "group": "로봇",
+   "title": "발굴 시험 로봇",
+   "status": "ok",
+   "detail": "마지막 성공 12/24(목) 18:25",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "robot.pages-build-deployment",
+   "group": "로봇",
+   "title": "웹앱 배포 로봇",
+   "status": "ok",
+   "detail": "마지막 성공 12/26(토) 19:16",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "site.home",
+   "group": "바깥",
+   "title": "첫 화면(maesuscouter.kr)",
+   "status": "ok",
+   "detail": "열림 (10639바이트)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "site.web",
+   "group": "바깥",
+   "title": "앱 안내 페이지(/web/)",
+   "status": "ok",
+   "detail": "열림 (3084바이트)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "site.shortlink",
+   "group": "바깥",
+   "title": "짧은 링크(/ytc)",
+   "status": "ok",
+   "detail": "열림 (3112바이트)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "site.appads",
+   "group": "바깥",
+   "title": "app-ads.txt",
+   "status": "ok",
+   "detail": "열림 (59바이트)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "site.privacy",
+   "group": "바깥",
+   "title": "개인정보처리방침",
+   "status": "ok",
+   "detail": "열림 (6078바이트)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "site.webapp",
+   "group": "바깥",
+   "title": "웹앱(github.io)",
+   "status": "ok",
+   "detail": "열림 (211490바이트)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "site.play",
+   "group": "바깥",
+   "title": "플레이스토어 등록 페이지",
+   "status": "ok",
+   "detail": "열림",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "site.supabase",
+   "group": "바깥",
+   "title": "Supabase",
+   "status": "ok",
+   "detail": "응답함(HTTP 403 · 403 이면 정상)",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "site.cert",
+   "group": "바깥",
+   "title": "maesuscouter.kr 인증서",
+   "status": "ok",
+   "detail": "만료까지 31일",
+   "impact": "",
+   "hint": ""
+  },
+  {
+   "id": "cdn",
+   "group": "바깥",
+   "title": "앱이 받는 데이터 주소",
+   "status": "ok",
+   "detail": "5개 파일 모두 열리고 읽힘",
+   "impact": "",
+   "hint": ""
+  }
+ ],
+ "open": {
+  "threads.post.2026-W51-3": {
+   "group": "스레드",
+   "title": "스레드 예약 글 2026-W51-3 게시 실패",
+   "status": "warn",
+   "detail": "예약 12/25(금) 20:30 · 오류 HTTP 400: Fatal",
+   "impact": "",
+   "hint": "promo/threads_queue.json 에서 그 글의 status 를 지우면 다시 올림 — 클로드에게 \"실패한 스레드 글 확인해 줘\"",
+   "since": "2026-12-25T17:22:58+00:00",
+   "last_seen": "2026-12-26T10:22:35+00:00"
+  }
+ },
+ "resolved": [
+  {
+   "id": "data.gems_timing.kr",
+   "title": "발굴 한국편 타이밍 점수가 직전 값 그대로",
+   "was": "warn",
+   "since": "2026-12-23T17:26:09+00:00",
+   "resolved_at": "2026-12-24T01:09:58+00:00"
+  },
+  {
+   "id": "threads.post.2026-W51-3",
+   "title": "스레드 예약 글 2026-W51-3 게시 실패",
+   "was": "warn",
+   "since": "2026-12-23T14:23:51+00:00",
+   "resolved_at": "2026-12-24T05:28:17+00:00"
+  },
+  {
+   "id": "data.gems.us",
+   "title": "발굴 미국편이 8일째 그대로",
+   "was": "warn",
+   "since": "2026-12-23T14:23:51+00:00",
+   "resolved_at": "2026-12-24T09:44:44+00:00"
+  }
+ ],
+ "history": [
+  {
+   "t": "2026-12-23T14:23:51+00:00",
+   "overall": "fail",
+   "fail": [
+    "data.gems.us"
+   ],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-23T17:20:47+00:00",
+   "overall": "fail",
+   "fail": [
+    "data.gems.us"
+   ],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-23T17:26:09+00:00",
+   "overall": "fail",
+   "fail": [
+    "data.gems.us"
+   ],
+   "warn": [
+    "data.gems_timing.kr",
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-23T20:51:54+00:00",
+   "overall": "fail",
+   "fail": [
+    "data.gems.us"
+   ],
+   "warn": [
+    "data.gems_timing.kr",
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-23T20:57:47+00:00",
+   "overall": "fail",
+   "fail": [
+    "data.gems.us"
+   ],
+   "warn": [
+    "data.gems_timing.kr",
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-24T01:04:48+00:00",
+   "overall": "fail",
+   "fail": [
+    "data.gems.us"
+   ],
+   "warn": [
+    "data.gems_timing.kr",
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-24T01:09:58+00:00",
+   "overall": "fail",
+   "fail": [
+    "data.gems.us"
+   ],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-24T02:24:31+00:00",
+   "overall": "fail",
+   "fail": [
+    "data.gems.us"
+   ],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-24T05:28:17+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "data.gems.us"
+   ]
+  },
+  {
+   "t": "2026-12-24T09:44:44+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-24T10:17:36+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-24T10:29:10+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-24T17:23:16+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-24T17:29:34+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-24T17:55:10+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-24T20:55:19+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-24T21:02:06+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-25T01:00:10+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-25T01:10:33+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-25T02:24:26+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-25T10:21:54+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-25T10:33:36+00:00",
+   "overall": "ok",
+   "fail": [],
+   "warn": []
+  },
+  {
+   "t": "2026-12-25T17:22:58+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-25T17:33:54+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-25T17:55:27+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-25T20:56:04+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-25T21:01:45+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-26T00:47:31+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-26T00:56:42+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-26T02:12:35+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-26T10:16:52+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  },
+  {
+   "t": "2026-12-26T10:22:35+00:00",
+   "overall": "warn",
+   "fail": [],
+   "warn": [
+    "threads.post.2026-W51-3"
+   ]
+  }
+ ],
+ "metrics": {
+  "gems.kr.count": 124,
+  "gems.us.count": 48
+ },
+ "scopes": [
+  "selfcheck.internal.",
+  "data.scores.",
+  "data.candles",
+  "data.gems.",
+  "data.gems_timing.",
+  "data.gems_candles",
+  "data.inventory",
+  "threads.",
+  "robot.",
+  "site.",
+  "cdn"
+ ]
+}
